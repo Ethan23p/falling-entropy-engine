@@ -219,11 +219,12 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
     // where I have room for it, or, holding a particle that moves, to be struck by it where it is
     // closing on me. Selected by how directly it points at me, times its mass.
     // A particle that can move on doesn't tie itself up: it proposes only while its own tripling
-    // offers it nowhere to transfer.
+    // offers it nowhere to transfer (a climb it can't pay for counts as nowhere).
     let open = live.material.moves()
-        && [live.velocity.ccw(), live.velocity.cw()]
-            .iter()
-            .any(|&d| physics.transfers(live.material, seen[d as usize].material));
+        && [live.velocity.ccw(), live.velocity.cw()].iter().any(|&d| {
+            physics.transfers(live.material, seen[d as usize].material)
+                && physics.climbs(live.material, live.velocity, d)
+        });
     if !live.material.is_static() && !open {
         // Every other phase or so, by my seed, my particle listens for strikes; otherwise it's free
         // to act as origin, so a crowd that's always being struck still moves.
