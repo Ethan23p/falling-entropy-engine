@@ -6,7 +6,7 @@
 //! A cell's free-flowing energy is counted in the same units.
 
 use super::State;
-use super::velocity::{AXIAL, SECTOR, Velocity};
+use super::velocity::{AXIAL, SECTOR, Velocity, dot2};
 use crate::{Dir, Material};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,19 +71,20 @@ impl Physics {
         m.moves() && self.has_capacity(holding) && (m.is_substantial() || holding == Material::Vacuum)
     }
 
-    /// A physical move of `origin`'s particle toward `d`, into `target`. Gravity adds `mass * g` to
-    /// the downward velocity on a move down and takes it away on a move up (half on a diagonal), then
+    /// A physical move of `origin`'s particle toward `d`, into `target`. Gravity adds `mass * g` of
+    /// downward velocity on each move (half on a diagonal): gained on a move down, taken away on a
+    /// move up. Then
     /// drag takes its share of momentum; the energy drag removes is split between origin and target.
     /// An air particle displaced from the target becomes energy in the origin. `lean_cw` breaks a
     /// heading that lands precisely on a neighbor.
     pub fn moved(&self, origin: &State, d: Dir, target: &State, lean_cw: bool) -> Move {
         let m = origin.material;
-        // Half-cells of downward travel: 2 straight down, 1 on a diagonal down, negative going up.
+        // Gravity always pulls down: a move down gains speed from it, a move up loses speed to it. Its
+        // impulse scales with the move's vertical travel: 2 half-cells straight up or down, 1 on a
+        // diagonal.
         let down = match d {
-            Dir::Down => 2,
-            Dir::DownLeft | Dir::DownRight => 1,
-            Dir::UpLeft | Dir::UpRight => -1,
-            Dir::Up => -2,
+            Dir::Down | Dir::Up => 2,
+            _ => 1,
         };
         let impulse = (self.gravity.min(64) * self.mass(m)) as i32 * SECTOR as i32 * down / 2;
         let (dq, dr) = AXIAL[Dir::Down as usize];
@@ -99,5 +100,79 @@ impl Physics {
             State { material: Material::Vacuum, velocity: Velocity::down(lean_cw), proposal: None, ..*origin }
         };
         Move { left, arrived, origin_gain: lost / 2 + displaced, target_gain: lost - lost / 2 }
+    }
+}
+
+/// What a deflection does to each side: the change to its velocity (axial units, scaled by
+/// `SECTOR`), and its share of the energy.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Deflection {
+    pub origin_dv: (i32, i32),
+    pub target_dv: (i32, i32),
+    /// Each side's share of the energy: the change in its kinetic energy this deflection assumes,
+    /// plus the free-flowing energy it gains. The two always sum to zero.
+    pub origin_share: i64,
+    pub target_share: i64,
+}
+
+impl Physics {
+    /// A rejected proposal: the origin's particle deflects off its target toward `d`. Momentum is
+    /// exchanged along the line between the two cells (the sideways part is kept), by their mass
+    /// ratio: equal masses pass it through, a heavier origin pushes the target on, a lighter one
+    /// rebounds. A static target (`None`) is infinite mass: the origin reflects. Drag takes its share
+    /// of the closing momentum, and the energy lost is split between origin and target. `leans` breaks
+    /// a velocity landing precisely on a neighbor, for the origin and the target.
+    pub fn deflected(&self, origin: &State, d: Dir, target: Option<&State>, leans: (bool, bool)) -> Deflection {
+        let n = AXIAL[d as usize];
+        let v1 = origin.velocity.vector();
+        let v2 = target.map_or((0, 0), |t| t.velocity.vector());
+        // Normal components, scaled: a unit step's own dot2 is 2.
+        let w = |v: (i32, i32)| (v.0 as i64, v.1 as i64);
+        let (u1, u2) = (dot2(w(v1), w(n)) / 2, dot2(w(v2), w(n)) / 2);
+        let closing = u1 - u2;
+        if closing <= 0 {
+            return Deflection::default();
+        }
+        let e = self.drag.min(256) as i64;
+        let m1 = self.mass(origin.material).max(1) as i64;
+        let (j1, j2) = match target {
+            // Infinite mass: the origin's normal part reverses, scaled by drag.
+            None => (closing * (256 + e) / 256, 0),
+            Some(t) => {
+                let m2 = self.mass(t.material).max(1) as i64;
+                // The impulse, in momentum: m1 m2 (1 + e) closing / (m1 + m2).
+                let j = m1 * m2 * (256 + e) * closing / (256 * (m1 + m2));
+                (j / m1, j / m2)
+            }
+        };
+        let origin_dv = ((-j1 * n.0 as i64) as i32, (-j1 * n.1 as i64) as i32);
+        let target_dv = ((j2 * n.0 as i64) as i32, (j2 * n.1 as i64) as i32);
+        let ke = |m: Material, v: Velocity| self.kinetic(m, v) as i64;
+        let o_change = ke(origin.material, origin.velocity.impelled(origin_dv.0, origin_dv.1, leans.0))
+            - ke(origin.material, origin.velocity);
+        let t_change = target.map_or(0, |t| {
+            ke(t.material, t.velocity.impelled(target_dv.0, target_dv.1, leans.1)) - ke(t.material, t.velocity)
+        });
+        // What drag took, split between the two; against a static target, all the origin's.
+        let lost = -(o_change + t_change);
+        let (origin_gain, target_gain) = match target {
+            Some(_) => (lost / 2, lost - lost / 2),
+            None => (lost, 0),
+        };
+        Deflection { origin_dv, target_dv, origin_share: o_change + origin_gain, target_share: t_change + target_gain }
+    }
+
+    /// The rest point: a deflected particle whose momentum no longer beats gravity's pull, `mass *
+    /// g`, settles with its heading down, leaning the side `lean_cw` picks.
+    pub fn settled(&self, m: Material, v: Velocity, lean_cw: bool) -> Velocity {
+        if (v.momentum as u32) >= self.gravity * self.mass(m) { v } else { Velocity::down(lean_cw) }
+    }
+
+    /// The closing speed of `o` on `t`, along the step `d` from `o` to `t`, scaled: positive when
+    /// they approach.
+    pub fn closing(&self, o: Velocity, t: Velocity, d: Dir) -> i64 {
+        let n = AXIAL[d as usize];
+        let w = |v: (i32, i32)| (v.0 as i64, v.1 as i64);
+        (dot2(w(o.vector()), w(n)) - dot2(w(t.vector()), w(n))) / 2
     }
 }

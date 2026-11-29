@@ -20,8 +20,8 @@ mod world;
 #[cfg(test)]
 mod tests;
 
-pub use physics::{Move, Physics};
-pub use update::{Report, choice, next};
+pub use physics::{Deflection, Move, Physics};
+pub use update::{Report, Verdict, choice, next};
 pub use velocity::{Side, Velocity};
 pub use world::World;
 

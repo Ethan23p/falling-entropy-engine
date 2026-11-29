@@ -3,14 +3,17 @@
 //! Each phase every cell publishes its state, its seed, and at most one proposal it authored as a
 //! target. The next phase, every member of a tripling (the origin and its two targets, which are
 //! all neighbors of one another) reads the same published state, so each derives the origin's
-//! choice independently with `choice`: the origin to give its particle, the chosen target to receive
-//! it, the other to let its proposal go.
+//! choice independently with `choice`, and each executes the chosen proposal on its own side:
+//! - **accepted**, when the target can take the particle: it transfers onward;
+//! - **rejected**, when it can't: the particle deflects off the target, exchanging momentum by their
+//!   mass ratio. A static neighbor can't author anything and has nothing to change, so it stands as
+//!   a proposal that is always there and always rejected: the origin reflects off it on its own.
 //!
-//! Targets deduce from the origin's published state; the origin evaluates on its live state. The two
-//! differ only when the origin's own resolve changed it (a cell holding air received a particle):
-//! then the origin's proposals no longer qualify and it rejects them, while the target that deduced
-//! acceptance from published state receives the published air. That is the model's leak; `Report`
-//! counts it.
+//! A proposal ties up what it deals in: a target with a proposal out can't transfer away as origin
+//! that phase (it can still deflect), and every member of its tripling sees that in its published
+//! state. So targets, deducing from the origin's published state, and the origin, evaluating on its
+//! live state, agree: a cell can't receive and leave at once, and a struck particle stays to be
+//! struck. `Report::leak` counts any disagreement, and the tests hold it at zero.
 
 use super::physics::Physics;
 use super::velocity::{SECTOR, Side};
@@ -21,40 +24,75 @@ use crate::random::mix;
 /// What one update measured.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Report {
-    /// This cell, as origin, rejected a proposal its targets deduce it accepted.
+    /// A proposal this cell's tripling deduced one way executed another on this side.
     pub leak: bool,
     /// This cell received a particle.
     pub received: bool,
+    /// This cell's particle deflected, as origin.
+    pub deflected: bool,
+    /// Energy the books owed this cell that its free-flowing energy couldn't pay.
+    pub shortfall: u64,
+}
+
+/// How a proposal is executed, once chosen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    /// The particle transfers into the target.
+    Accepted,
+    /// The particle deflects off the target.
+    Rejected,
 }
 
 fn rotate(d: Dir, steps: usize) -> Dir {
     Dir::ALL[(d as usize + steps) % 6]
 }
 
-/// Whether the target toward `d` of the origin `o` proposed to it, viably: its published proposal
-/// names the origin, and it can take the origin's particle.
-fn proposed(physics: &Physics, o: &State, target: &State, d: Dir) -> bool {
-    target.proposal == Some(d.opposite()) && physics.transfers(o.material, target.material)
+/// The proposal the target toward `d` of origin `o` stands for, if any, and how it would be
+/// executed: accepted where it can take the particle, rejected where it holds a particle that
+/// moves. A static target stands for a rejected one without authoring it.
+fn proposal(physics: &Physics, o: &State, target: &State, d: Dir) -> Option<Verdict> {
+    if target.material.is_static() {
+        return Some(Verdict::Rejected);
+    }
+    if target.proposal != Some(d.opposite()) {
+        return None;
+    }
+    if physics.transfers(o.material, target.material) {
+        Some(Verdict::Accepted)
+    } else if target.material.moves() {
+        Some(Verdict::Rejected)
+    } else {
+        None
+    }
 }
 
-/// The origin's choice, from its state and its tripling's published proposals: the target it gives
-/// its particle to, weighted by how directly its heading points there and drawn with its seed, or
-/// none when neither target proposed viably.
-pub fn choice(physics: &Physics, o: &State, ccw: &State, cw: &State) -> Option<Side> {
+/// The origin's choice, from its state and its tripling's published proposals: one of them,
+/// weighted by how directly its heading points there and drawn with its seed, or none.
+pub fn choice(physics: &Physics, o: &State, ccw: &State, cw: &State) -> Option<(Side, Verdict)> {
+    // A cell with a proposal out has its particle or its capacity tied up in it. Tied up in being
+    // struck, its particle can still deflect as origin this phase, but not transfer away; a cell
+    // with capacity (air) may be receiving, so it makes no choice at all.
+    let committed = o.proposal.is_some();
+    if !o.material.moves() || (committed && physics.has_capacity(o.material)) {
+        return None;
+    }
+    let open = |v: Option<Verdict>| v.filter(|&v| !(committed && v == Verdict::Accepted));
     let (a, b) = (o.velocity.ccw(), o.velocity.cw());
-    let w_ccw = if proposed(physics, o, ccw, a) { o.velocity.alignment(Side::Ccw) } else { 0 };
-    let w_cw = if proposed(physics, o, cw, b) { o.velocity.alignment(Side::Cw) } else { 0 };
+    let pa = open(proposal(physics, o, ccw, a));
+    let pb = open(proposal(physics, o, cw, b));
+    let w_ccw = if pa.is_some() { o.velocity.alignment(Side::Ccw) } else { 0 };
+    let w_cw = if pb.is_some() { o.velocity.alignment(Side::Cw) } else { 0 };
     let total = w_ccw + w_cw;
     if total == 0 {
         return None;
     }
-    if mix(o.seed ^ SALT_EVALUATE) % total < w_ccw { Some(Side::Ccw) } else { Some(Side::Cw) }
+    if mix(o.seed ^ SALT_EVALUATE) % total < w_ccw { pa.map(|v| (Side::Ccw, v)) } else { pb.map(|v| (Side::Cw, v)) }
 }
 
-/// Whether the origin's particle leaning clockwise breaks a tie: one bit of its seed, so every member
-/// of the tripling computes the same move.
-fn lean(o: &State) -> bool {
-    mix(o.seed ^ SALT_LEAN) & 1 == 1
+/// Whether a velocity landing precisely on a neighbor leans clockwise: one bit of the particle's
+/// cell's seed, so every member of the tripling computes the same thing.
+fn lean(s: &State) -> bool {
+    mix(s.seed ^ SALT_LEAN) & 1 == 1
 }
 
 /// One cell's update: its next published state from its own published state and its neighbors'
@@ -63,9 +101,14 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
     let mut report = Report::default();
     // Read: the live state starts as my published state, its proposal settled below.
     let mut live = State { proposal: None, ..me };
+    // Impulses on my particle this phase, summed: each is one side of a deflection.
+    let mut dv = (0, 0);
+    let mut struck = false;
+    // My side's energy shares from deflections, summed.
+    let mut share = 0i64;
 
     // Resolve: the proposal I authored last phase, as target. Deduce the origin's choice from its
-    // published state and the other target's published proposal.
+    // published state and the other target's published proposal, and execute my side.
     if let Some(d) = me.proposal {
         let o = seen[d as usize];
         let at = d.opposite(); // where I am, relative to the origin
@@ -80,39 +123,86 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
                 Side::Ccw => (me, other),
                 Side::Cw => (other, me),
             };
-            if choice(physics, &o, &ccw, &cw) == Some(side) {
-                let mv = physics.moved(&o, at, &me, lean(&o));
-                live.material = o.material;
-                live.velocity = mv.arrived;
-                live.energy = live.energy.saturating_add(mv.target_gain);
-                report.received = true;
+            match choice(physics, &o, &ccw, &cw) {
+                Some((s, Verdict::Accepted)) if s == side => {
+                    let mv = physics.moved(&o, at, &me, lean(&o));
+                    live.material = o.material;
+                    live.velocity = mv.arrived;
+                    live.energy = live.energy.saturating_add(mv.target_gain);
+                    report.received = true;
+                }
+                Some((s, Verdict::Rejected)) if s == side => {
+                    let x = physics.deflected(&o, at, Some(&me), (lean(&o), lean(&me)));
+                    dv = (dv.0 + x.target_dv.0, dv.1 + x.target_dv.1);
+                    share += x.target_share;
+                    struck = true;
+                }
+                _ => {}
             }
         }
     }
 
-    // Evaluate: the proposals citing me as origin, from my tripling.
+    // Evaluate: the proposals of my tripling, as origin.
     let (a, b) = (me.velocity.ccw(), me.velocity.cw());
-    if let Some(side) = choice(physics, &me, &seen[a as usize], &seen[b as usize]) {
+    if let Some((side, verdict)) = choice(physics, &me, &seen[a as usize], &seen[b as usize]) {
+        let d = me.velocity.target(side);
+        let t = seen[d as usize];
         if report.received {
             // My live state no longer holds the particle these proposals were for: they disqualify.
-            report.leak = true;
-        } else {
-            let d = me.velocity.target(side);
-            let mv = physics.moved(&me, d, &seen[d as usize], lean(&me));
+            // A leak only where the target's side changed something.
+            report.leak = verdict == Verdict::Accepted
+                || physics.deflected(&me, d, (!t.material.is_static()).then_some(&t), (lean(&me), lean(&t))).target_dv
+                    != (0, 0);
+        } else if verdict == Verdict::Accepted {
+            let mv = physics.moved(&me, d, &t, lean(&me));
             live = State { energy: live.energy.saturating_add(mv.origin_gain), ..mv.left };
+            report.leak |= struck;
+        } else {
+            let x = physics.deflected(&me, d, (!t.material.is_static()).then_some(&t), (lean(&me), lean(&t)));
+            dv = (dv.0 + x.origin_dv.0, dv.1 + x.origin_dv.1);
+            share += x.origin_share;
+            report.deflected = true;
         }
+    }
+    if struck || report.deflected {
+        let before = physics.kinetic(me.material, me.velocity) as i64;
+        if dv != (0, 0) {
+            live.velocity = live.velocity.impelled(dv.0, dv.1, lean(&me));
+        }
+        if report.deflected {
+            // The rest point: a deflection too weak to beat gravity settles, heading down.
+            live.velocity = physics.settled(live.material, live.velocity, lean(&me));
+        }
+        // Free-flowing energy takes what my shares assumed and my kinetic energy did not show:
+        // drag's part, and the difference where two deflections met on my particle or it settled.
+        let after = physics.kinetic(live.material, live.velocity) as i64;
+        let energy = live.energy as i64 + share - (after - before);
+        report.shortfall = (-energy).max(0) as u64;
+        live.energy = energy.max(0) as u32;
     }
 
     // Evolve: no natural proposals yet.
 
-    // Propose: with capacity, author one proposal to a neighbor whose tripling includes me and whose
-    // particle could transfer here, selected by how directly it points at me, times its mass.
-    if physics.has_capacity(live.material) {
+    // Propose: author one proposal to a neighbor whose tripling includes me: to take its particle
+    // where I have room for it, or, holding a particle that moves, to be struck by it where it is
+    // closing on me. Selected by how directly it points at me, times its mass.
+    // A particle that can move on doesn't tie itself up: it proposes only while its own tripling
+    // offers it nowhere to transfer.
+    let open = live.material.moves()
+        && [live.velocity.ccw(), live.velocity.cw()]
+            .iter()
+            .any(|&d| physics.transfers(live.material, seen[d as usize].material));
+    if !live.material.is_static() && !open {
         let mut weights = [0u32; 6];
         for d in Dir::ALL {
             let n = &seen[d as usize];
-            if let Some(side) = n.velocity.side_of(d.opposite())
-                && physics.transfers(n.material, live.material)
+            if !n.material.moves() {
+                continue;
+            }
+            let at = d.opposite(); // me, relative to the neighbor
+            if let Some(side) = n.velocity.side_of(at)
+                && (physics.transfers(n.material, live.material)
+                    || (live.material.moves() && physics.closing(n.velocity, live.velocity, at) > 0))
             {
                 weights[d as usize] = n.velocity.alignment(side) * physics.mass(n.material).max(1);
             }

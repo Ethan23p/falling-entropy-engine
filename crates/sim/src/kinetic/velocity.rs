@@ -9,10 +9,30 @@
 //! nears the maximum, so it approaches the maximum and never reaches past it.
 //!
 //! For adding impulses, a velocity is a vector in axial units (see `lattice::to_axial`): `momentum`
-//! times a blend of its two bracketing unit steps, scaled by `SECTOR`. Its hex length is
+//! along a blend of its two bracketing unit steps, scaled by `SECTOR`. Its Euclidean length is
 //! `momentum * SECTOR`.
 
 use crate::Dir;
+
+/// Twice the Euclidean dot product of two axial vectors (unit steps are 1 long, 60° apart).
+pub fn dot2(a: (i64, i64), b: (i64, i64)) -> i64 {
+    2 * a.0 * b.0 + 2 * a.1 * b.1 + a.0 * b.1 + a.1 * b.0
+}
+
+/// The integer square root.
+pub fn isqrt64(n: i64) -> i64 {
+    if n <= 0 {
+        return 0;
+    }
+    let mut x = (n as f64).sqrt() as i64;
+    while x * x > n {
+        x -= 1;
+    }
+    while (x + 1) * (x + 1) <= n {
+        x += 1;
+    }
+    x
+}
 
 /// Heading steps per sixth of a turn: the resolution of directionality.
 pub const SECTOR: u32 = 64;
@@ -99,17 +119,23 @@ impl Velocity {
         }
     }
 
-    /// The vector, in axial units scaled by `SECTOR`.
+    /// The vector, in axial units scaled by `SECTOR`: `momentum * SECTOR` long, measured the
+    /// Euclidean way (unit steps are 1 long, 60° apart), pointing along the heading's blend of its
+    /// two bracketing unit steps.
     pub fn vector(self) -> (i32, i32) {
         let (a, b) = (AXIAL[self.sector()], AXIAL[(self.sector() + 1) % 6]);
-        let (m, lean) = (self.momentum as i32, self.lean() as i32);
-        let s = SECTOR as i32;
-        (m * ((s - lean) * a.0 + lean * b.0), m * ((s - lean) * a.1 + lean * b.1))
+        let lean = self.lean() as i64;
+        let s = SECTOR as i64;
+        let blend = ((s - lean) * a.0 as i64 + lean * b.0 as i64, (s - lean) * a.1 as i64 + lean * b.1 as i64);
+        // The blend's length, in 1024ths.
+        let len = isqrt64(dot2(blend, blend) / 2 * 1024 * 1024).max(1);
+        let m = self.momentum as i64 * s * 1024;
+        ((blend.0 * m / len) as i32, (blend.1 * m / len) as i32)
     }
 
     /// The velocity of a vector (axial units, scaled by `SECTOR`). The zero vector keeps
     /// `heading`. A vector pointing precisely at a neighbor leans off it clockwise when `lean_cw`,
-    /// counterclockwise otherwise. Momentum is clamped to the maximum.
+    /// counterclockwise otherwise. Momentum is its Euclidean length, clamped to the maximum.
     pub fn of_vector(q: i32, r: i32, heading: u16, lean_cw: bool) -> Velocity {
         for s in 0..6 {
             let (p, u) = (AXIAL[s], AXIAL[(s + 1) % 6]);
@@ -118,12 +144,15 @@ impl Velocity {
             let a = (q * u.1 - r * u.0) * det;
             let b = (p.0 * r - p.1 * q) * det;
             if a > 0 && b >= 0 {
-                let n = a + b;
-                let mut h = s as u32 * SECTOR + (SECTOR as i32 * b / n) as u32;
+                // Rounded to nearest, so neither side of a sector is favored.
+                let n = (a + b) as i64;
+                let mut h = s as u32 * SECTOR + ((2 * SECTOR as i64 * b as i64 + n) / (2 * n)) as u32;
+                h %= HEADINGS;
                 if h.is_multiple_of(2) {
                     h = if lean_cw { h + 1 } else { h + HEADINGS - 1 } % HEADINGS;
                 }
-                let momentum = ((n + SECTOR as i32 / 2) / SECTOR as i32).min(MAX_MOMENTUM as i32);
+                let len = isqrt64(dot2((q as i64, r as i64), (q as i64, r as i64)) / 2);
+                let momentum = ((len + SECTOR as i64 / 2) / SECTOR as i64).min(MAX_MOMENTUM as i64);
                 return Velocity { heading: h as u16, momentum: momentum as u8 };
             }
         }
