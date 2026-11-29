@@ -103,7 +103,7 @@ fn under_ghost(p: vec2<i32>) -> bool {
             line = l;
         }
     }
-    let tie = (hash(a.x, a.y, 0u, 0x7e7bu) & 0xffffu) << 16u | u32(a.x & 255) << 8u | u32(a.y & 255);
+    let tie = ((hash(a.x, a.y, 0u, 0x7e7bu) & 0xffffu) << 16u) | (u32(a.x & 255) << 8u) | u32(a.y & 255);
     let t = vec3(view.threshold0, view.threshold1, u32(view.ghost[1].z));
     return hex < t.x || (hex == t.x && (line < t.y || (line == t.y && tie <= t.z)));
 }
