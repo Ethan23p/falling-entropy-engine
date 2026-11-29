@@ -23,6 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check shaders compile in browsers (Tint)
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/wgsl" webgpu@0.6.2
+          NODE_PATH="$RUNNER_TEMP/wgsl/node_modules" node tools/check-wgsl.cjs $(git ls-files '*.wgsl')
+
       - uses: actions/checkout@v4
         with:
           repository: Ethan23p/Phosphor-Sand

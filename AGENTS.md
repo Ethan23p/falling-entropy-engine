@@ -39,6 +39,7 @@ Ethan designs; Claude engineers (code, tooling, verification).
 - Strips: `cargo run -p sand -- strip SCENE... [--at 0,1,3,8] [--set ID=VALUE] [--tag NAME] [--note "..."]` writes `target/strips/`. `--set` takes numbers (toggles are 0 or 1).
 - Feel bench: `cargo run -p sand -- bench`.
 - Game: `cargo run -p sand [-- --scene NAME]`; web: `trunk serve` in `apps/sand/`.
+- Browser shader check: `npm install --no-save --prefix /tmp/wgsl webgpu@0.6.2`, then `NODE_PATH=/tmp/wgsl/node_modules node tools/check-wgsl.cjs $(git ls-files '*.wgsl')`. naga accepts some WGSL that browsers reject (e.g. `<<` mixed with `|` unparenthesized); PRs and deploys run this check.
 - Deploy: every push to `main` builds the web app (`.github/workflows/pages.yml`) and publishes it to sand.contra-ethos.com, with Phosphor Sand at `/phosphor/`. Merging to `main` is deploying.
 - Keep runs fast and give each a timeout; a run that hangs is a bug.
 - WGSL rejects reserved words (`target`) and names that shadow built-ins (`read`).
