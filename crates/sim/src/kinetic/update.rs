@@ -176,9 +176,10 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics, height: i64) -> (St
             report.deflected = true;
         }
     }
-    // The apex: a particle whose speed can no longer pay for a climb toward either of its targets,
-    // and that nothing else moved, turns over: gravity reverses its rise, its speed kept, as a ball
-    // tossed up comes back down.
+    // The apex: a particle in flight whose speed can no longer pay for a climb toward either of its
+    // targets, and that nothing else moved, turns over: gravity reverses its rise, its speed kept, as
+    // a ball tossed up comes back down. A particle packed in, with no room toward either target, isn't
+    // in flight: its rise is a push it's waiting to pass on, and it keeps it.
     let (a, b) = (me.velocity.ccw(), me.velocity.cw());
     if !report.received
         && !struck
@@ -188,6 +189,7 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics, height: i64) -> (St
         && me.velocity.momentum > 0
         && !physics.climbs(me.material, me.velocity, a)
         && !physics.climbs(me.material, me.velocity, b)
+        && [a, b].iter().any(|&d| physics.transfers(me.material, seen[d as usize].material))
     {
         let h = (HEADINGS as i32 / 2 - me.velocity.heading as i32).rem_euclid(HEADINGS as i32);
         live.velocity = Velocity { heading: h as u16, ..me.velocity };
