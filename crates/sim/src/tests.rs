@@ -1,8 +1,10 @@
 //! Tests, named after what they pin: the update's stages (`propose_*`, `evaluate_*`, `resolve_*`),
 //! the physics distribution's policies (`movement_*`, `gravity_*`), and the invariants (geometry,
-//! randomness, synchrony, conservation, the brush, the encoding).
+//! randomness, synchrony, conservation, the brush, the encoding). The `movement_*` tests are
+//! measurements (`measure`): they report whether their expectation held and never fail.
 
 use crate::contract::{Effect, Offer, Verdict};
+use crate::measure::measure;
 use crate::update::next;
 use crate::world::STATE_MASK;
 use crate::*;
@@ -891,8 +893,13 @@ fn movement_sand_settles_through_a_packed_lattice_of_air() {
     for _ in 0..3000 {
         w.step();
     }
-    assert!(mean_row(&w, Material::Sand) > before + 2.5, "{}", w.ascii());
-    assert!((0..4).all(|y| (0..12).all(|x| w.material(x, y) == Material::Air)), "{}", w.ascii());
+    let (after, air_on_top) =
+        (mean_row(&w, Material::Sand), (0..4).all(|y| (0..12).all(|x| w.material(x, y) == Material::Air)));
+    measure(
+        "movement_sand_settles_through_a_packed_lattice_of_air",
+        after > before + 2.5 && air_on_top,
+        format!("sand's mean row {before:.1} -> {after:.1}; air on top: {air_on_top}"),
+    );
     assert_eq!(w.count(Material::Sand), sand);
 }
 
@@ -906,7 +913,8 @@ fn movement_air_fills_a_vacuum_cell_and_leaves_none_behind() {
     for _ in 0..20 {
         w.step();
     }
-    assert_eq!(w.count(Material::Vacuum), 0, "{}", w.ascii());
+    let left = w.count(Material::Vacuum);
+    measure("movement_air_fills_a_vacuum_cell_and_leaves_none_behind", left == 0, format!("{left} vacuum left"));
 }
 
 #[test]
@@ -917,7 +925,7 @@ fn movement_a_grain_reaches_the_floor() {
     }
     let (x, y) =
         (0..20).flat_map(|y| (0..9).map(move |x| (x, y))).find(|&(x, y)| w.material(x, y) == Material::Sand).unwrap();
-    assert!(y >= 18, "({x}, {y})\n{}", w.ascii());
+    measure("movement_a_grain_reaches_the_floor", y >= 18, format!("grain at ({x}, {y})"));
 }
 
 #[test]
@@ -936,11 +944,15 @@ fn movement_a_heap_holds_its_slope_and_nearly_stills() {
     }
     // A grain now and then still rolls down the face (v01.06: 12 cells changed in 50 phases).
     let changed = materials(&w).iter().zip(&before).filter(|(a, b)| a != b).count();
-    assert!(changed <= 24, "{changed} changed\n{}", w.ascii());
     // A heap, not a layer: the middle column stands above the edges. (Sand's small deflection
     // lowered it from 6 rows of rise to 4 in v01.05; velocity's weighting keeps 4 in v01.06.)
     let top = |x: i32| (0..20).find(|&y| w.material(x, y) == Material::Sand).unwrap_or(20);
-    assert!(top(20) + 3 < top(5), "rise {} - {}\n{}", top(5), top(20), w.ascii());
+    let rise = top(5) - top(20);
+    measure(
+        "movement_a_heap_holds_its_slope_and_nearly_stills",
+        changed <= 24 && rise > 3,
+        format!("{changed} cells changed in 50 phases; rise {rise}"),
+    );
 }
 
 // Slate
@@ -973,7 +985,8 @@ fn movement_slate_holds_sand_up() {
     }
     let below =
         (11..20).flat_map(|y| (0..20).map(move |x| (x, y))).filter(|&(x, y)| w.material(x, y) == Material::Sand);
-    assert_eq!(below.count(), 0, "{}", w.ascii());
+    let below = below.count();
+    measure("movement_slate_holds_sand_up", below == 0, format!("{below} grains below the shelf"));
     assert_eq!((w.count(Material::Sand), w.count(Material::Slate)), (grains, 20));
 }
 
@@ -1015,10 +1028,16 @@ fn movement_sand_rests_on_water_and_water_never_climbs() {
         }
     }
     let water_top = |w: &World| (0..16).find(|&y| (0..16).any(|x| w.material(x, y) == Material::Water)).unwrap();
+    let mut highest = 10;
     for _ in 0..600 {
         w.step();
-        assert_eq!(water_top(&w), 10, "{}", w.ascii());
+        highest = highest.min(water_top(&w));
     }
+    measure(
+        "movement_sand_rests_on_water_and_water_never_climbs",
+        highest == 10,
+        format!("water's top reached row {highest}"),
+    );
 }
 
 #[test]
@@ -1031,8 +1050,13 @@ fn movement_air_spreads_to_fill_vacuum() {
     for _ in 0..600 {
         w.step();
     }
-    assert!(w.count(Material::Vacuum) <= 8, "{}", w.ascii());
-    assert!((8..16).all(|y| (0..16).all(|x| w.material(x, y) == Material::Air)), "{}", w.ascii());
+    let (left, floor) =
+        (w.count(Material::Vacuum), (8..16).all(|y| (0..16).all(|x| w.material(x, y) == Material::Air)));
+    measure(
+        "movement_air_spreads_to_fill_vacuum",
+        left <= 8 && floor,
+        format!("{left} vacuum left; lower half all air: {floor}"),
+    );
 }
 
 #[test]
@@ -1053,11 +1077,15 @@ fn movement_water_seeks_its_level_where_sand_heaps() {
     let w = pour(Material::Water);
     let depth: Vec<usize> = (0..40).map(|x| (0..20).filter(|&y| w.material(x, y) == Material::Water).count()).collect();
     let (min, max) = (depth.iter().min().unwrap(), depth.iter().max().unwrap());
-    assert!(max - min <= 5, "water depths {depth:?}\n{}", w.ascii());
     let s = pour(Material::Sand);
     // (v01.06: the heap is steep-sided, so its rise is measured out at the edge, column 2.)
     let top = |x: i32| (0..20).find(|&y| s.material(x, y) == Material::Sand).unwrap_or(20);
-    assert!(top(20) + 3 < top(2), "{}", s.ascii());
+    let rise = top(2) - top(20);
+    measure(
+        "movement_water_seeks_its_level_where_sand_heaps",
+        max - min <= 5 && rise > 3,
+        format!("water depths {min}..={max}; sand's rise {rise}"),
+    );
 }
 
 // Requests

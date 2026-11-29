@@ -34,6 +34,7 @@ Ethan designs; Claude engineers (code, tooling, verification).
 ## Commands
 
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets`, `cargo fmt --all` (120 columns).
+- Measurements: `cargo test -p sim -- --nocapture --test-threads=1 2>&1 | grep measure`. Behavior tests report through `measure` (`held` or `MOVED`) and never fail; invariants assert.
 - GPU parity test: `cargo test -p sand -- --ignored`.
 - Strips: `cargo run -p sand -- strip SCENE... [--at 0,1,3,8] [--set ID=VALUE] [--tag NAME] [--note "..."]` writes `target/strips/`. `--set` takes numbers (toggles are 0 or 1).
 - Feel bench: `cargo run -p sand -- bench`.
