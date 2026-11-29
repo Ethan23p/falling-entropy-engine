@@ -1,0 +1,20 @@
+# Compiles every WGSL file with Tint, the compiler browsers use, so a shader that only naga accepts is
+# caught on the PR instead of as a black screen on the site. Pages runs the same check before deploying.
+name: Shaders
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shaders compile in browsers (Tint)
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/wgsl" webgpu@0.6.2
+          NODE_PATH="$RUNNER_TEMP/wgsl/node_modules" node tools/check-wgsl.cjs $(git ls-files '*.wgsl')
