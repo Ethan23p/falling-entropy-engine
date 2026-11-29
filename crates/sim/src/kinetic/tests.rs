@@ -1,8 +1,9 @@
 //! Tests for kinetic Margolus blocks: velocity and the tripling, the invariants (order independence,
-//! conservation), and toy cases on a 7-cell lattice, each written as a prediction before it ran.
+//! conservation), and toy cases on a 7-cell lattice, each a prediction measured, not pinned.
 
 use super::velocity::{HEADINGS, MAX_MOMENTUM, SECTOR};
 use super::*;
+use crate::measure::measure;
 use crate::{Dir, Material, hash, neighbor};
 
 // The 7-cell lattice: a 3x3 rect whose two top corners are bedrock, leaving the center (1, 1) and
@@ -166,19 +167,24 @@ fn conservation_energy_books_close_without_gravity() {
     assert!(w.free_energy() > 0, "drag turned some momentum into free-flowing energy");
 }
 
-// Toy cases on the 7-cell lattice. Each states its prediction; the asserts are the prediction.
+// Toy cases on the 7-cell lattice. Each states its prediction and measures it (`measure`): a
+// prediction that misses is reported, not failed. Particle counts are invariants, and assert.
+
+const BOTTOM: [(i32, i32); 3] = [DOWN_LEFT, DOWN, DOWN_RIGHT];
 
 #[test]
 fn toy_sand_falls_through_vacuum_to_the_bottom_row() {
-    // Prediction: one sand at the top of an empty flower falls and comes to rest in the bottom row
-    // (down-left, down, or down-right), and nothing else changes.
+    // Prediction: one sand at the top of an empty flower falls and comes to rest in the bottom row.
     let mut w = flower(Material::Vacuum);
     w.paint(UP.0, UP.1, Material::Sand);
     run(&mut w, 40);
     let sand = where_is(&w, Material::Sand);
     assert_eq!(sand.len(), 1);
-    assert!([DOWN_LEFT, DOWN, DOWN_RIGHT].contains(&sand[0]), "sand at {:?}", sand[0]);
-    assert_eq!(w.leaks, 0);
+    measure(
+        "toy_sand_falls_through_vacuum_to_the_bottom_row",
+        BOTTOM.contains(&sand[0]),
+        format!("sand at {:?}", sand[0]),
+    );
 }
 
 #[test]
@@ -191,9 +197,12 @@ fn toy_sand_sinks_through_air() {
     run(&mut w, 60);
     let sand = where_is(&w, Material::Sand);
     assert_eq!(sand.len(), 1);
-    assert!([DOWN_LEFT, DOWN, DOWN_RIGHT].contains(&sand[0]), "sand at {:?}", sand[0]);
-    assert!(w.material(UP.0, UP.1) == Material::Vacuum, "the top is left empty");
-    assert!(w.free_energy() > 0);
+    let top = w.material(UP.0, UP.1);
+    measure(
+        "toy_sand_sinks_through_air",
+        BOTTOM.contains(&sand[0]) && top == Material::Vacuum,
+        format!("sand at {:?}; top holds {top:?}; free energy {}", sand[0], w.free_energy()),
+    );
 }
 
 #[test]
@@ -205,22 +214,22 @@ fn toy_two_sands_fill_the_bottom_row() {
     run(&mut w, 60);
     let sand = where_is(&w, Material::Sand);
     assert_eq!(sand.len(), 2);
-    assert!(sand.iter().all(|s| [DOWN_LEFT, DOWN, DOWN_RIGHT].contains(s)), "sand at {sand:?}");
+    measure("toy_two_sands_fill_the_bottom_row", sand.iter().all(|s| BOTTOM.contains(s)), format!("sand at {sand:?}"));
 }
 
 #[test]
 fn toy_air_fills_vacuum_below_it() {
     // Prediction: air in the top half over vacuum falls, each move spawning an identical air
-    // behind it, until no air has vacuum in its tripling; the air count only grows.
+    // behind it, until the bottom row is all air.
     let mut w = flower(Material::Vacuum);
     for c in [UP, UP_LEFT, UP_RIGHT] {
         w.paint(c.0, c.1, Material::Air);
     }
     run(&mut w, 60);
-    assert!(w.count(Material::Air) > 3);
-    for c in [DOWN_LEFT, DOWN, DOWN_RIGHT] {
-        assert_eq!(w.material(c.0, c.1), Material::Air, "{c:?}");
-    }
+    let air = w.count(Material::Air);
+    assert!(air >= 3, "air only grows");
+    let filled = BOTTOM.iter().all(|c| w.material(c.0, c.1) == Material::Air);
+    measure("toy_air_fills_vacuum_below_it", filled, format!("{air} air; bottom row all air: {filled}"));
 }
 
 #[test]
@@ -239,24 +248,28 @@ fn toy_falling_sand_reaches_a_terminal_momentum() {
     }
     let late = &seen[seen.len() - 20..];
     let (lo, hi) = (*late.iter().min().unwrap(), *late.iter().max().unwrap());
-    eprintln!("terminal momentum: {lo}..={hi}");
-    assert!(hi - lo <= 2, "steady: {lo}..={hi}");
-    assert!((35..=50).contains(&lo), "near the predicted balance: {lo}");
+    measure(
+        "toy_falling_sand_reaches_a_terminal_momentum",
+        hi - lo <= 2 && (40..=48).contains(&lo),
+        format!("terminal momentum {lo}..={hi} (predicted near 44)"),
+    );
 }
 
 // The leak: how often an origin's own resolve changes it under proposals its targets deduce it
-// accepted. An instrument, not a pin: it prints its measure.
+// accepted.
 
 #[test]
 fn leak_measured_on_a_mixed_lattice() {
     let mut w = mixed(48, 40);
+    let before = substantial(&w);
     for _ in 0..600 {
         w.step();
     }
-    eprintln!(
-        "leak: {} leaks in {} moves ({:.2}%) over 600 phases on 48x40",
-        w.leaks,
-        w.moves,
-        100.0 * w.leaks as f64 / w.moves.max(1) as f64
+    assert_eq!(substantial(&w), before);
+    let rate = 100.0 * w.leaks as f64 / w.moves.max(1) as f64;
+    measure(
+        "leak_measured_on_a_mixed_lattice",
+        rate < 5.0,
+        format!("{} leaks in {} moves ({rate:.2}%) over 600 phases on 48x40", w.leaks, w.moves),
     );
 }

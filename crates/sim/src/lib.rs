@@ -41,3 +41,6 @@ pub use world::{PHASE_MASK, WORDS, World};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod measure;
