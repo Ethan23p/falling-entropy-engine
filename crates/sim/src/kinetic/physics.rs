@@ -6,13 +6,13 @@
 //! A cell's free-flowing energy is counted in the same units.
 
 use super::State;
-use super::velocity::{AXIAL, SECTOR, Velocity, dot2};
+use super::velocity::{AXIAL, MAX_MOMENTUM, SECTOR, Velocity, dot2, eased, isqrt64};
 use crate::{Dir, Material};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Physics {
-    /// Gravity's impulse per unit of mass, in momentum, on a move straight down (or, taken away,
-    /// straight up). A diagonal move is half as vertical, so half as much.
+    /// Gravity: the energy a unit of mass gains falling half a cell (loses rising), in half units.
+    /// The same for every mass, so squared momentum gains `gravity` per half-cell of drop.
     pub gravity: u32,
     /// The share of momentum a physical interaction keeps, in 256ths. The rest is drag, and its
     /// energy becomes free-flowing energy in the origin and the target.
@@ -35,7 +35,7 @@ impl Default for Physics {
         ] {
             mass[m as usize] = v;
         }
-        Physics { gravity: 3, drag: 230, mass }
+        Physics { gravity: 100, drag: 250, mass }
     }
 }
 
@@ -47,9 +47,11 @@ pub struct Move {
     pub arrived: Velocity,
     pub origin_gain: u32,
     pub target_gain: u32,
-    /// The motion gravity gave (negative: took), drag took, and the target's air held, displaced.
+    /// The height gravity turned into motion (negative: motion into height); the motion drag, and the
+    /// speed limit with rounding, kept; and what the target's air held, displaced.
     pub gravity: i64,
     pub drag: u32,
+    pub limit: u32,
     pub displaced: u32,
 }
 
@@ -75,57 +77,98 @@ impl Physics {
         m.moves() && self.has_capacity(holding) && (m.is_substantial() || holding == Material::Vacuum)
     }
 
-    /// A particle of `m` moving toward `d`, with gravity's pull added: `mass * g` of downward
-    /// velocity on each move straight down (or, taken away, straight up), half on a diagonal.
-    pub fn pulled(&self, m: Material, v: Velocity, d: Dir, lean_cw: bool) -> Velocity {
-        // Its impulse scales with the move's vertical travel: 2 half-cells straight up or down, 1 on
-        // a diagonal.
-        let down = match d {
-            Dir::Down | Dir::Up => 2,
-            _ => 1,
-        };
-        let impulse = (self.gravity.min(64) * self.mass(m)) as i32 * SECTOR as i32 * down / 2;
-        let (dq, dr) = AXIAL[Dir::Down as usize];
-        v.impelled(dq * impulse, dr * impulse, lean_cw)
+    /// A move toward `d` drops this many half-cells (negative: rises). Columns alternate half a cell,
+    /// so a diagonal step changes height by half a cell, a vertical one by a whole.
+    pub fn drop(d: Dir) -> i64 {
+        match d {
+            Dir::Down => 2,
+            Dir::DownLeft | Dir::DownRight => 1,
+            Dir::UpLeft | Dir::UpRight => -1,
+            Dir::Up => -2,
+        }
     }
 
-    /// Whether a particle of `m` moving at `v` can make the move toward `d`: any move but a climb,
-    /// and a climb only while its speed pays for it, so gravity's pull leaves it still rising (or
-    /// level). A particle that can't climb has reached its apex.
-    pub fn climbs(&self, m: Material, v: Velocity, d: Dir) -> bool {
-        if !matches!(d, Dir::Up | Dir::UpLeft | Dir::UpRight) {
+    /// A particle's potential energy at `height` half-cells above the floor, in half units:
+    /// `mass * gravity * height`. Static particles never fall, and hold none.
+    pub fn potential(&self, m: Material, height: i64) -> i64 {
+        if m.moves() { (self.mass(m) * self.gravity) as i64 * height } else { 0 }
+    }
+
+    /// A velocity's vertical part (scaled by `SECTOR`, positive down) and the rest, its horizontal
+    /// part.
+    fn split(v: Velocity) -> (i64, (i64, i64)) {
+        let (q, r) = v.vector();
+        let (nq, nr) = AXIAL[Dir::Down as usize];
+        let a = dot2((q as i64, r as i64), (nq as i64, nr as i64)) / 2;
+        (a, (q as i64 - a * nq as i64, r as i64 - a * nr as i64))
+    }
+
+    /// Whether a particle of `m` moving at `v` can make the move toward `d`: any move down, and a
+    /// climb only while its rising motion pays for the height (`gravity` per half-cell, per unit of
+    /// mass). A particle that can't climb has reached its apex.
+    pub fn climbs(&self, _m: Material, v: Velocity, d: Dir) -> bool {
+        let drop = Self::drop(d);
+        if drop > 0 {
             return true;
         }
-        let w = |v: (i32, i32)| (v.0 as i64, v.1 as i64);
-        let after = self.pulled(m, v, d, false);
-        after.momentum == 0 || dot2(w(after.vector()), w(AXIAL[Dir::Down as usize])) <= 0
+        let (a, _) = Self::split(v);
+        let s = SECTOR as i64;
+        a < 0 && a * a >= self.gravity as i64 * -drop * s * s
     }
 
-    /// A physical move of `origin`'s particle toward `d`, into `target`. Gravity pulls (`pulled`):
-    /// speed gained on a move down, taken away on a move up. Then drag takes its share of momentum; the energy drag removes is split between origin and target.
-    /// An air particle displaced from the target becomes energy in the origin. `lean_cw` breaks a
+    /// Gravity on a move toward `d`: height turns into motion (or, on a climb, motion into height),
+    /// `gravity * drop` of squared momentum, the same for every mass. Only the vertical part of the
+    /// velocity changes; the horizontal part is kept, as a projectile's. Returns the velocity, and the
+    /// kinetic energy the speed limit and rounding kept from it (half units).
+    pub fn fall(&self, m: Material, v: Velocity, d: Dir, lean_cw: bool) -> (Velocity, u32) {
+        let drop = Self::drop(d);
+        let p0 = v.momentum as i64;
+        let p2 = (p0 * p0 + self.gravity as i64 * drop).max(0);
+        let s = SECTOR as i64;
+        let (_, h) = Self::split(v);
+        let hh = dot2(h, h) / 2;
+        let a = isqrt64((p2 * s * s - hh).max(0)) * drop.signum();
+        let (nq, nr) = AXIAL[Dir::Down as usize];
+        let heading =
+            Velocity::of_vector((h.0 + a * nq as i64) as i32, (h.1 + a * nr as i64) as i32, v.heading, lean_cw).heading;
+        let raw = isqrt64(p2).min(MAX_MOMENTUM as i64) as u32;
+        let p = eased(p0 as u32, raw);
+        let kept = self.mass(m) as i64 * (p2 - (p * p) as i64);
+        (Velocity { heading, momentum: p as u8 }, kept as u32)
+    }
+
+    /// A physical move of `origin`'s particle toward `d`, into `target`, which stands `height`
+    /// half-cells above the floor. Gravity turns height into motion, or motion into height (`fall`);
+    /// then drag takes its share of momentum. What the speed limit, rounding and drag keep from the
+    /// motion is split between origin and target as free-flowing energy. An air particle displaced
+    /// from the target becomes energy in the origin, its height's energy with it. `lean_cw` breaks a
     /// heading that lands precisely on a neighbor.
-    pub fn moved(&self, origin: &State, d: Dir, target: &State, lean_cw: bool) -> Move {
+    pub fn moved(&self, origin: &State, d: Dir, target: &State, height: i64, lean_cw: bool) -> Move {
         let m = origin.material;
-        let fallen = self.pulled(m, origin.velocity, d, lean_cw);
+        let (fallen, limit) = self.fall(m, origin.velocity, d, lean_cw);
         let kept = fallen.momentum as u32 * self.drag.min(256) / 256;
         let arrived = Velocity { momentum: kept as u8, ..fallen };
-        let lost = self.kinetic(m, fallen) - self.kinetic(m, arrived);
-        let displaced = if target.material == Material::Air { self.kinetic(Material::Air, target.velocity) } else { 0 };
+        let drag = self.kinetic(m, fallen) - self.kinetic(m, arrived);
+        let lost = drag + limit;
+        let displaced = if target.material == Material::Air {
+            self.kinetic(Material::Air, target.velocity) + self.potential(Material::Air, height) as u32
+        } else {
+            0
+        };
         let left = if m == Material::Air && target.material == Material::Vacuum {
             // Air into vacuum: an identical air spawns in the origin.
             State { proposal: None, ..*origin }
         } else {
             State { material: Material::Vacuum, velocity: Velocity::down(lean_cw), proposal: None, ..*origin }
         };
-        let gravity = self.kinetic(m, fallen) as i64 - self.kinetic(m, origin.velocity) as i64;
         Move {
             left,
             arrived,
             origin_gain: lost / 2 + displaced,
             target_gain: lost - lost / 2,
-            gravity,
-            drag: lost,
+            gravity: self.mass(m) as i64 * self.gravity as i64 * Self::drop(d),
+            drag,
+            limit,
             displaced,
         }
     }
@@ -214,10 +257,10 @@ impl Physics {
         256u32.saturating_sub(loss * k)
     }
 
-    /// The rest point: a deflected particle whose momentum no longer beats gravity's pull, `mass *
-    /// g`, settles with its heading down, leaning the side `lean_cw` picks.
-    pub fn settled(&self, m: Material, v: Velocity, lean_cw: bool) -> Velocity {
-        if (v.momentum as u32) >= self.gravity * self.mass(m) { v } else { Velocity::down(lean_cw) }
+    /// The rest point: a deflected particle whose motion couldn't lift it half a cell (squared
+    /// momentum below `gravity`) settles with its heading down, leaning the side `lean_cw` picks.
+    pub fn settled(&self, v: Velocity, lean_cw: bool) -> Velocity {
+        if (v.momentum as u32).pow(2) >= self.gravity { v } else { Velocity::down(lean_cw) }
     }
 
     /// The closing speed of `o` on `t`, along the step `d` from `o` to `t`, scaled: positive when

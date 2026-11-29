@@ -22,17 +22,20 @@ impl Stats {
     fn ledger(&mut self, scene: &str, w: &World) {
         let l: Ledger = w.ledger;
         for (name, v) in [
-            ("energy.gravity", l.gravity),
+            ("energy.height_to_motion", l.gravity),
             ("energy.spawned", l.spawned),
             ("energy.brush", l.brush),
             ("energy.shortfall", l.shortfall),
             ("heat.drag", l.drag),
+            ("heat.limit", l.limit),
             ("heat.impact", l.impact),
             ("heat.displaced", l.displaced),
             ("heat.settled", l.settled),
             ("refused.trimmed", l.trimmed),
             ("energy.total", w.energy() as i64),
-            ("energy.motion", (w.energy() - w.free_energy()) as i64),
+            ("energy.height", w.potential() as i64),
+            ("energy.motion", (w.energy() - w.free_energy() - w.potential()) as i64),
+            ("energy.heat", w.free_energy() as i64),
         ] {
             self.note(scene, name, v as f64);
         }

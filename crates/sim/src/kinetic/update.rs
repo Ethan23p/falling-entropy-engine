@@ -98,8 +98,8 @@ fn lean(s: &State) -> bool {
 }
 
 /// One cell's update: its next published state from its own published state and its neighbors'
-/// (outside the lattice reads as bedrock).
-pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) {
+/// (outside the lattice reads as bedrock), standing `height` half-cells above the floor.
+pub fn next(me: State, seen: &[State; 6], physics: &Physics, height: i64) -> (State, Report) {
     let mut report = Report::default();
     // Read: the live state starts as my published state, its proposal settled below.
     let mut live = State { proposal: None, ..me };
@@ -127,13 +127,14 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
             };
             match choice(physics, &o, &ccw, &cw) {
                 Some((s, Verdict::Accepted)) if s == side => {
-                    let mv = physics.moved(&o, at, &me, lean(&o));
+                    let mv = physics.moved(&o, at, &me, height, lean(&o));
                     live.material = o.material;
                     live.velocity = mv.arrived;
                     live.energy = live.energy.saturating_add(mv.target_gain);
                     // The move's books are kept on this side, once.
                     report.ledger.gravity += mv.gravity;
                     report.ledger.drag += mv.drag as i64;
+                    report.ledger.limit += mv.limit as i64;
                     report.ledger.displaced += mv.displaced as i64;
                     report.received = true;
                 }
@@ -160,11 +161,12 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
                 || physics.deflected(&me, d, (!t.material.is_static()).then_some(&t), (lean(&me), lean(&t))).target_dv
                     != (0, 0);
         } else if verdict == Verdict::Accepted {
-            let mv = physics.moved(&me, d, &t, lean(&me));
+            let mv = physics.moved(&me, d, &t, height - Physics::drop(d), lean(&me));
             live = State { energy: live.energy.saturating_add(mv.origin_gain), ..mv.left };
             if live.material.moves() {
                 // Air into vacuum: an air appeared in my cell.
-                report.ledger.spawned += physics.kinetic(live.material, live.velocity) as i64;
+                report.ledger.spawned +=
+                    physics.kinetic(live.material, live.velocity) as i64 + physics.potential(live.material, height);
             }
             report.leak |= struck;
         } else {
@@ -200,7 +202,7 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
         if report.deflected && !struck && physics.slip(live.material) < 256 {
             // The rest point: a deflection too weak to beat gravity settles, heading down.
             let moving = physics.kinetic(live.material, live.velocity) as i64;
-            live.velocity = physics.settled(live.material, live.velocity, lean(&me));
+            live.velocity = physics.settled(live.velocity, lean(&me));
             settled = moving - physics.kinetic(live.material, live.velocity) as i64;
         }
         // Free-flowing energy takes what my shares assumed and my kinetic energy did not show:

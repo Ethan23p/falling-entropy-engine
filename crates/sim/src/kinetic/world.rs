@@ -95,7 +95,7 @@ impl World {
 
     /// Overwrites the cell's current published state. Energy it adds or removes is the brush's.
     pub fn put(&mut self, x: i32, y: i32, s: State) {
-        self.ledger.brush += self.held(&s) - self.held(&self.cell(x, y));
+        self.ledger.brush += self.held(&s, x, y) - self.held(&self.cell(x, y), x, y);
         let i = self.index(x, y);
         let p = (self.phases[i] & 1) as usize;
         self.cells[i][p] = s;
@@ -118,7 +118,7 @@ impl World {
             }
             seen[d as usize] = self.cells[n][p];
         }
-        let (s, report) = next(self.cells[i][p], &seen, &self.physics);
+        let (s, report) = next(self.cells[i][p], &seen, &self.physics, self.height_of(x, y));
         self.cells[i][1 - p] = s;
         self.phases[i] = phase + 1;
         self.leaks += report.leak as u64;
@@ -153,17 +153,27 @@ impl World {
         (0..self.height).map(|y| (0..self.width).filter(|&x| self.material(x, y) == m).count()).sum()
     }
 
-    /// Total energy, in half units: every particle's kinetic energy plus every cell's free-flowing
-    /// energy.
+    /// Total energy, in half units: every particle's kinetic and potential energy plus every cell's
+    /// free-flowing energy.
     pub fn energy(&self) -> u64 {
-        let mut total = 0u64;
+        let mut total = 0i64;
         for y in 0..self.height {
             for x in 0..self.width {
-                let s = self.cell(x, y);
-                total += s.energy as u64 + self.physics.kinetic(s.material, s.velocity) as u64;
+                total += self.held(&self.cell(x, y), x, y);
             }
         }
-        total
+        total as u64
+    }
+
+    /// The potential energy alone.
+    pub fn potential(&self) -> u64 {
+        let mut total = 0i64;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                total += self.physics.potential(self.material(x, y), self.height_of(x, y));
+            }
+        }
+        total as u64
     }
 
     /// Total momentum, `mass * velocity` summed as axial vectors (scaled by `SECTOR`).
@@ -182,9 +192,17 @@ impl World {
         total
     }
 
-    /// What a cell's state holds: its particle's kinetic energy and its free-flowing energy.
-    fn held(&self, s: &State) -> i64 {
-        s.energy as i64 + self.physics.kinetic(s.material, s.velocity) as i64
+    /// How high a cell stands above the floor, in half-cells: odd columns sit half a cell lower.
+    pub fn height_of(&self, x: i32, y: i32) -> i64 {
+        (2 * (self.height - 1 - y) + 1 - (x & 1)) as i64
+    }
+
+    /// What a cell's state holds: its particle's kinetic and potential energy, and its free-flowing
+    /// energy.
+    fn held(&self, s: &State, x: i32, y: i32) -> i64 {
+        s.energy as i64
+            + self.physics.kinetic(s.material, s.velocity) as i64
+            + self.physics.potential(s.material, self.height_of(x, y))
     }
 
     /// The total less what the ledger says entered it: energy no cause accounts for. Zero when the

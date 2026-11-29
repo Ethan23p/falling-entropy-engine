@@ -167,12 +167,18 @@ impl Velocity {
         let raw = Velocity::of_vector(q + iq, r + ir, self.heading, lean_cw);
         let before = self.momentum as u32;
         let after = raw.momentum as u32;
-        // The ease is 1 - (momentum / max)^4: barely felt at everyday speeds, steep near the
-        // maximum. Rounded to nearest: truncating would drop every gain of one, grinding small motion
-        // away.
-        let full = (MAX_MOMENTUM as u64).pow(4);
-        let eased = |gain: u32| ((gain as u64 * (full - (before as u64).pow(4)) + full / 2) / full) as u32;
-        let momentum = if after > before { before + eased(after - before) } else { after };
-        Velocity { momentum: momentum as u8, ..raw }
+        Velocity { momentum: eased(before, after) as u8, ..raw }
     }
+}
+
+/// The speed limit: momentum going from `before` to `after`, a gain eased by how near the maximum it
+/// already is. The ease is 1 - (momentum / max)^4: barely felt at everyday speeds, steep near the
+/// maximum. Rounded to nearest: truncating would drop every gain of one, grinding small motion away.
+pub fn eased(before: u32, after: u32) -> u32 {
+    if after <= before {
+        return after;
+    }
+    let full = (MAX_MOMENTUM as u64).pow(4);
+    let gain = (after - before) as u64;
+    before + ((gain * (full - (before.min(MAX_MOMENTUM) as u64).pow(4)) + full / 2) / full) as u32
 }

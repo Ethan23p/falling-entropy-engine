@@ -7,9 +7,11 @@ use std::ops::AddAssign;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Ledger {
-    /// Into or out of the total. Motion gravity gave on moves down, less what it took on climbs.
+    /// Height turned into motion by falls, less motion turned into height by climbs. Within the
+    /// total: gravity converts, it doesn't add.
     pub gravity: i64,
-    /// Air that appeared in the wake of air moving into vacuum: its motion.
+    /// Into or out of the total. Air that appeared in the wake of air moving into vacuum: its motion
+    /// and its height.
     pub spawned: i64,
     /// What placing and erasing particles from outside added, net (the brush, scenes, tests).
     pub brush: i64,
@@ -17,6 +19,8 @@ pub struct Ledger {
     pub shortfall: i64,
     /// Within the total: motion into free-flowing energy. Drag on moves.
     pub drag: i64,
+    /// The speed limit and rounding on moves: motion gravity offered that the particle didn't take.
+    pub limit: i64,
     /// Deflections, net: inelastic hits, the speed limit, rounding (negative where rounding gave).
     pub impact: i64,
     /// Air a substantial particle displaced.
@@ -31,12 +35,12 @@ pub struct Ledger {
 impl Ledger {
     /// What entered the total, net: the total should be exactly this.
     pub fn entered(&self) -> i64 {
-        self.gravity + self.spawned + self.brush + self.shortfall
+        self.spawned + self.brush + self.shortfall
     }
 
     /// Motion turned to free-flowing energy, net.
     pub fn heated(&self) -> i64 {
-        self.drag + self.impact + self.displaced + self.settled
+        self.drag + self.limit + self.impact + self.displaced + self.settled
     }
 }
 
@@ -47,6 +51,7 @@ impl AddAssign for Ledger {
         self.brush += o.brush;
         self.shortfall += o.shortfall;
         self.drag += o.drag;
+        self.limit += o.limit;
         self.impact += o.impact;
         self.displaced += o.displaced;
         self.settled += o.settled;
