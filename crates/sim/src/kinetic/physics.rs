@@ -177,12 +177,13 @@ impl Physics {
 
     /// How slippery a particle is, in 256ths: the share of closing momentum a deflection gives back
     /// (its bounce, `e`), and the share of the sideways slide it lets pass (the rest is grip). Mass
-    /// stands in for it: `256 - (256 - drag) * (mass - 1)²`. Air is elastic as a gas, water
-    /// slippery, sand gripping.
+    /// stands in for it: `256 - (256 - drag) * 2 (mass - 1)(mass - 2)`. Air and water are
+    /// elastic (water keeps its jostle), sand gripping.
     pub fn slip(&self, m: Material) -> u32 {
         let loss = 256 - self.drag.min(256);
-        let k = self.mass(m).saturating_sub(1);
-        256u32.saturating_sub(loss * k * k)
+        let m = self.mass(m);
+        let k = 2 * m.saturating_sub(1) * m.saturating_sub(2);
+        256u32.saturating_sub(loss * k)
     }
 
     /// The rest point: a deflected particle whose momentum no longer beats gravity's pull, `mass *
