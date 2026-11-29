@@ -17,6 +17,9 @@ pub struct World {
     /// Measurements, summed over every update so far.
     pub leaks: u64,
     pub moves: u64,
+    pub deflections: u64,
+    /// Energy owed to cells whose free-flowing energy couldn't pay it: drift in the books.
+    pub shortfall: u64,
 }
 
 impl World {
@@ -37,7 +40,17 @@ impl World {
             }
         }
         let phases = vec![0; (width * height) as usize];
-        World { width, height, cells, phases, physics: Physics::default(), leaks: 0, moves: 0 }
+        World {
+            width,
+            height,
+            cells,
+            phases,
+            physics: Physics::default(),
+            leaks: 0,
+            moves: 0,
+            deflections: 0,
+            shortfall: 0,
+        }
     }
 
     pub fn width(&self) -> i32 {
@@ -109,6 +122,8 @@ impl World {
         self.phases[i] = phase + 1;
         self.leaks += report.leak as u64;
         self.moves += report.received as u64;
+        self.deflections += report.deflected as u64;
+        self.shortfall += report.shortfall;
         true
     }
 
@@ -145,6 +160,22 @@ impl World {
             for x in 0..self.width {
                 let s = self.cell(x, y);
                 total += s.energy as u64 + self.physics.kinetic(s.material, s.velocity) as u64;
+            }
+        }
+        total
+    }
+
+    /// Total momentum, `mass * velocity` summed as axial vectors (scaled by `SECTOR`).
+    pub fn momentum(&self) -> (i64, i64) {
+        let mut total = (0i64, 0i64);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let s = self.cell(x, y);
+                if s.material.moves() {
+                    let (q, r) = s.velocity.vector();
+                    let m = self.physics.mass(s.material) as i64;
+                    total = (total.0 + m * q as i64, total.1 + m * r as i64);
+                }
             }
         }
         total
