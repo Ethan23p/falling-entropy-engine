@@ -31,6 +31,7 @@ pub(crate) const SALT_EVALUATE: u32 = 0x51;
 pub(crate) const SALT_PROPOSE: u32 = 0x52;
 pub(crate) const SALT_LEAN: u32 = 0x53;
 pub(crate) const SALT_SEED: u32 = 0x54;
+pub(crate) const SALT_LISTEN: u32 = 0x55;
 
 /// A cell's published state: its live particle (vacuum when it holds nothing), its free-flowing
 /// energy, its seed, and the proposal it authored as target, naming the direction of its origin.

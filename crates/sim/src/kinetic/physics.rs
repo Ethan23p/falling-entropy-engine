@@ -71,24 +71,39 @@ impl Physics {
         m.moves() && self.has_capacity(holding) && (m.is_substantial() || holding == Material::Vacuum)
     }
 
-    /// A physical move of `origin`'s particle toward `d`, into `target`. Gravity adds `mass * g` of
-    /// downward velocity on each move (half on a diagonal): gained on a move down, taken away on a
-    /// move up. Then
-    /// drag takes its share of momentum; the energy drag removes is split between origin and target.
-    /// An air particle displaced from the target becomes energy in the origin. `lean_cw` breaks a
-    /// heading that lands precisely on a neighbor.
-    pub fn moved(&self, origin: &State, d: Dir, target: &State, lean_cw: bool) -> Move {
-        let m = origin.material;
-        // Gravity always pulls down: a move down gains speed from it, a move up loses speed to it. Its
-        // impulse scales with the move's vertical travel: 2 half-cells straight up or down, 1 on a
-        // diagonal.
+    /// A particle of `m` moving toward `d`, with gravity's pull added: `mass * g` of downward
+    /// velocity on each move straight down (or, taken away, straight up), half on a diagonal.
+    pub fn pulled(&self, m: Material, v: Velocity, d: Dir, lean_cw: bool) -> Velocity {
+        // Its impulse scales with the move's vertical travel: 2 half-cells straight up or down, 1 on
+        // a diagonal.
         let down = match d {
             Dir::Down | Dir::Up => 2,
             _ => 1,
         };
         let impulse = (self.gravity.min(64) * self.mass(m)) as i32 * SECTOR as i32 * down / 2;
         let (dq, dr) = AXIAL[Dir::Down as usize];
-        let fallen = origin.velocity.impelled(dq * impulse, dr * impulse, lean_cw);
+        v.impelled(dq * impulse, dr * impulse, lean_cw)
+    }
+
+    /// Whether a particle of `m` moving at `v` can make the move toward `d`: any move but a climb,
+    /// and a climb only while its speed pays for it, so gravity's pull leaves it still rising (or
+    /// level). A particle that can't climb has reached its apex.
+    pub fn climbs(&self, m: Material, v: Velocity, d: Dir) -> bool {
+        if !matches!(d, Dir::Up | Dir::UpLeft | Dir::UpRight) {
+            return true;
+        }
+        let w = |v: (i32, i32)| (v.0 as i64, v.1 as i64);
+        let after = self.pulled(m, v, d, false);
+        after.momentum == 0 || dot2(w(after.vector()), w(AXIAL[Dir::Down as usize])) <= 0
+    }
+
+    /// A physical move of `origin`'s particle toward `d`, into `target`. Gravity pulls (`pulled`):
+    /// speed gained on a move down, taken away on a move up. Then drag takes its share of momentum; the energy drag removes is split between origin and target.
+    /// An air particle displaced from the target becomes energy in the origin. `lean_cw` breaks a
+    /// heading that lands precisely on a neighbor.
+    pub fn moved(&self, origin: &State, d: Dir, target: &State, lean_cw: bool) -> Move {
+        let m = origin.material;
+        let fallen = self.pulled(m, origin.velocity, d, lean_cw);
         let kept = fallen.momentum as u32 * self.drag.min(256) / 256;
         let arrived = Velocity { momentum: kept as u8, ..fallen };
         let lost = self.kinetic(m, fallen) - self.kinetic(m, arrived);

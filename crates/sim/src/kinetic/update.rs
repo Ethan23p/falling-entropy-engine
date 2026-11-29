@@ -16,8 +16,8 @@
 //! struck. `Report::leak` counts any disagreement, and the tests hold it at zero.
 
 use super::physics::Physics;
-use super::velocity::{SECTOR, Side, isqrt64};
-use super::{SALT_EVALUATE, SALT_LEAN, SALT_PROPOSE, State};
+use super::velocity::{SECTOR, Side, Velocity, isqrt64};
+use super::{SALT_EVALUATE, SALT_LEAN, SALT_LISTEN, SALT_PROPOSE, State};
 use crate::Dir;
 use crate::random::mix;
 
@@ -60,7 +60,8 @@ fn proposal(physics: &Physics, o: &State, target: &State, d: Dir) -> Option<Verd
         return None;
     }
     if physics.transfers(o.material, target.material) {
-        Some(Verdict::Accepted)
+        // A climb its speed can't pay for isn't taken.
+        physics.climbs(o.material, o.velocity, d).then_some(Verdict::Accepted)
     } else if target.material.moves() {
         Some(Verdict::Rejected)
     } else {
@@ -75,7 +76,7 @@ pub fn choice(physics: &Physics, o: &State, ccw: &State, cw: &State) -> Option<(
     // struck, its particle can still deflect as origin this phase, but not transfer away; a cell
     // with capacity (air) may be receiving, so it makes no choice at all.
     let committed = o.proposal.is_some();
-    if !o.material.moves() || (committed && physics.has_capacity(o.material)) {
+    if !o.material.moves() || committed {
         return None;
     }
     let open = |v: Option<Verdict>| v.filter(|&v| !(committed && v == Verdict::Accepted));
@@ -166,12 +167,29 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
             report.deflected = true;
         }
     }
+    // The apex: a particle whose speed can no longer pay for a climb toward either of its targets,
+    // and that nothing else moved, turns over, heading down; its kinetic energy becomes
+    // free-flowing energy.
+    let (a, b) = (me.velocity.ccw(), me.velocity.cw());
+    if !report.received
+        && !struck
+        && !report.deflected
+        && live.material == me.material
+        && me.material.moves()
+        && me.velocity.momentum > 0
+        && !physics.climbs(me.material, me.velocity, a)
+        && !physics.climbs(me.material, me.velocity, b)
+    {
+        let ke = physics.kinetic(me.material, me.velocity);
+        live.velocity = Velocity::down(lean(&me));
+        live.energy = live.energy.saturating_add(ke);
+    }
     if struck || report.deflected {
         let before = physics.kinetic(me.material, me.velocity) as i64;
         if dv != (0, 0) {
             live.velocity = live.velocity.impelled(dv.0, dv.1, lean(&me));
         }
-        if report.deflected {
+        if report.deflected && !struck && physics.slip(live.material) < 256 {
             // The rest point: a deflection too weak to beat gravity settles, heading down.
             live.velocity = physics.settled(live.material, live.velocity, lean(&me));
         }
@@ -207,6 +225,9 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
             .iter()
             .any(|&d| physics.transfers(live.material, seen[d as usize].material));
     if !live.material.is_static() && !open {
+        // Every other phase or so, by my seed, my particle listens for strikes; otherwise it's free
+        // to act as origin, so a crowd that's always being struck still moves.
+        let listen = mix(me.seed ^ SALT_LISTEN) & 1 == 1;
         let mut weights = [0u32; 6];
         for d in Dir::ALL {
             let n = &seen[d as usize];
@@ -216,7 +237,7 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
             let at = d.opposite(); // me, relative to the neighbor
             if let Some(side) = n.velocity.side_of(at)
                 && (physics.transfers(n.material, live.material)
-                    || (live.material.moves() && physics.closing(n.velocity, live.velocity, at) > 0))
+                    || (listen && live.material.moves() && physics.closing(n.velocity, live.velocity, at) > 0))
             {
                 weights[d as usize] = n.velocity.alignment(side) * physics.mass(n.material).max(1);
             }
