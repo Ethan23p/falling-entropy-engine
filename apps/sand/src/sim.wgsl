@@ -694,7 +694,7 @@ fn shape_key(centres: array<vec2<i32>, 4>, pieces: u32, a: vec2<i32>) -> vec3<u3
             line = l;
         }
     }
-    let tie = (hash(a.x, a.y, 0u, SALT_TIE) & 0xffffu) << 16u | u32(a.x & 255) << 8u | u32(a.y & 255);
+    let tie = ((hash(a.x, a.y, 0u, SALT_TIE) & 0xffffu) << 16u) | (u32(a.x & 255) << 8u) | u32(a.y & 255);
     return vec3(hex, line, tie);
 }
 
