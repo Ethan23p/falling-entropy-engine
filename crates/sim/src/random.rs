@@ -2,7 +2,7 @@
 //! so every cell computes the same thing in any order.
 
 /// One round of the lowbias32 integer hash (Chris Wellons).
-fn mix(mut v: u32) -> u32 {
+pub(crate) fn mix(mut v: u32) -> u32 {
     v ^= v >> 16;
     v = v.wrapping_mul(0x7feb_352d);
     v ^= v >> 15;

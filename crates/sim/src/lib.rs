@@ -21,6 +21,7 @@ mod brush;
 mod cell;
 pub mod contract;
 pub mod debug;
+pub mod kinetic;
 mod lattice;
 mod particle;
 pub mod physics;
