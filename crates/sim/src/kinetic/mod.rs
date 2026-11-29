@@ -11,15 +11,20 @@
 //! | Cell: phase, live particle, live proposal, seed, published state | `State`, `world` |
 //! | Material constants, gravity, movement, drag, mass interactions | `physics` |
 //! | Update cycle | `update` |
+//! | Energy, by cause | `ledger` |
 
+pub mod ledger;
 pub mod physics;
 pub mod update;
 pub mod velocity;
 mod world;
 
 #[cfg(test)]
+mod report;
+#[cfg(test)]
 mod tests;
 
+pub use ledger::Ledger;
 pub use physics::{Deflection, Move, Physics};
 pub use update::{Report, Verdict, choice, next};
 pub use velocity::{Side, Velocity};

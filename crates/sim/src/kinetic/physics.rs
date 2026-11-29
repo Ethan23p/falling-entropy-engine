@@ -47,6 +47,10 @@ pub struct Move {
     pub arrived: Velocity,
     pub origin_gain: u32,
     pub target_gain: u32,
+    /// The motion gravity gave (negative: took), drag took, and the target's air held, displaced.
+    pub gravity: i64,
+    pub drag: u32,
+    pub displaced: u32,
 }
 
 impl Physics {
@@ -114,7 +118,16 @@ impl Physics {
         } else {
             State { material: Material::Vacuum, velocity: Velocity::down(lean_cw), proposal: None, ..*origin }
         };
-        Move { left, arrived, origin_gain: lost / 2 + displaced, target_gain: lost - lost / 2 }
+        let gravity = self.kinetic(m, fallen) as i64 - self.kinetic(m, origin.velocity) as i64;
+        Move {
+            left,
+            arrived,
+            origin_gain: lost / 2 + displaced,
+            target_gain: lost - lost / 2,
+            gravity,
+            drag: lost,
+            displaced,
+        }
     }
 }
 

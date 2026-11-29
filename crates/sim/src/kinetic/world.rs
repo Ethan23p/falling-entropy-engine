@@ -4,7 +4,7 @@
 
 use super::update::next;
 use super::velocity::Velocity;
-use super::{Physics, SALT_SEED, State};
+use super::{Ledger, Physics, SALT_SEED, State};
 use crate::{Dir, Material, hash, neighbor};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -18,10 +18,8 @@ pub struct World {
     pub leaks: u64,
     pub moves: u64,
     pub deflections: u64,
-    /// Kinetic energy impulses asked for that nothing paid for, and particles didn't take.
-    pub trimmed: u64,
-    /// Energy owed to cells that they didn't hold: drift in the books.
-    pub shortfall: u64,
+    /// The energy books, by cause, summed over every update and every placement so far.
+    pub ledger: Ledger,
 }
 
 impl World {
@@ -51,8 +49,7 @@ impl World {
             leaks: 0,
             moves: 0,
             deflections: 0,
-            trimmed: 0,
-            shortfall: 0,
+            ledger: Ledger::default(),
         }
     }
 
@@ -96,8 +93,9 @@ impl World {
         self.put(x, y, s);
     }
 
-    /// Overwrites the cell's current published state.
+    /// Overwrites the cell's current published state. Energy it adds or removes is the brush's.
     pub fn put(&mut self, x: i32, y: i32, s: State) {
+        self.ledger.brush += self.held(&s) - self.held(&self.cell(x, y));
         let i = self.index(x, y);
         let p = (self.phases[i] & 1) as usize;
         self.cells[i][p] = s;
@@ -126,8 +124,7 @@ impl World {
         self.leaks += report.leak as u64;
         self.moves += report.received as u64;
         self.deflections += report.deflected as u64;
-        self.shortfall += report.shortfall;
-        self.trimmed += report.trimmed;
+        self.ledger += report.ledger;
         true
     }
 
@@ -183,6 +180,17 @@ impl World {
             }
         }
         total
+    }
+
+    /// What a cell's state holds: its particle's kinetic energy and its free-flowing energy.
+    fn held(&self, s: &State) -> i64 {
+        s.energy as i64 + self.physics.kinetic(s.material, s.velocity) as i64
+    }
+
+    /// The total less what the ledger says entered it: energy no cause accounts for. Zero when the
+    /// books are honest.
+    pub fn unexplained(&self) -> i64 {
+        self.energy() as i64 - self.ledger.entered()
     }
 
     /// The free-flowing energy alone.

@@ -15,6 +15,7 @@
 //! live state, agree: a cell can't receive and leave at once, and a struck particle stays to be
 //! struck. `Report::leak` counts any disagreement, and the tests hold it at zero.
 
+use super::ledger::Ledger;
 use super::physics::Physics;
 use super::velocity::{HEADINGS, SECTOR, Side, Velocity, isqrt64};
 use super::{SALT_EVALUATE, SALT_LEAN, SALT_LISTEN, SALT_PROPOSE, State};
@@ -30,10 +31,8 @@ pub struct Report {
     pub received: bool,
     /// This cell's particle deflected, as origin.
     pub deflected: bool,
-    /// Kinetic energy impulses asked of this cell's particle that nothing paid for, so it didn't take it.
-    pub trimmed: u64,
-    /// Energy the books owed this cell that it didn't hold: drift in the books.
-    pub shortfall: u64,
+    /// The energy this update moved, by cause.
+    pub ledger: Ledger,
 }
 
 /// How a proposal is executed, once chosen.
@@ -132,6 +131,10 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
                     live.material = o.material;
                     live.velocity = mv.arrived;
                     live.energy = live.energy.saturating_add(mv.target_gain);
+                    // The move's books are kept on this side, once.
+                    report.ledger.gravity += mv.gravity;
+                    report.ledger.drag += mv.drag as i64;
+                    report.ledger.displaced += mv.displaced as i64;
                     report.received = true;
                 }
                 Some((s, Verdict::Rejected)) if s == side => {
@@ -159,6 +162,10 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
         } else if verdict == Verdict::Accepted {
             let mv = physics.moved(&me, d, &t, lean(&me));
             live = State { energy: live.energy.saturating_add(mv.origin_gain), ..mv.left };
+            if live.material.moves() {
+                // Air into vacuum: an air appeared in my cell.
+                report.ledger.spawned += physics.kinetic(live.material, live.velocity) as i64;
+            }
             report.leak |= struck;
         } else {
             let x = physics.deflected(&me, d, (!t.material.is_static()).then_some(&t), (lean(&me), lean(&t)));
@@ -188,9 +195,13 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
         if dv != (0, 0) {
             live.velocity = live.velocity.impelled(dv.0, dv.1, lean(&me));
         }
+        let held = live.energy as i64;
+        let mut settled = 0;
         if report.deflected && !struck && physics.slip(live.material) < 256 {
             // The rest point: a deflection too weak to beat gravity settles, heading down.
+            let moving = physics.kinetic(live.material, live.velocity) as i64;
             live.velocity = physics.settled(live.material, live.velocity, lean(&me));
+            settled = moving - physics.kinetic(live.material, live.velocity) as i64;
         }
         // Free-flowing energy takes what my shares assumed and my kinetic energy did not show:
         // drag's part, and the difference where two deflections met on my particle or it settled.
@@ -202,14 +213,16 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
         if after > affordable {
             let m = physics.mass(live.material).max(1) as i64;
             let momentum = isqrt64(affordable.max(0) / m);
-            report.trimmed = (after - affordable).max(0) as u64;
+            report.ledger.trimmed += after - affordable;
             live.velocity.momentum = momentum as u8;
             after = physics.kinetic(live.material, live.velocity) as i64;
         }
         // Where the shares took more than my particle and my free-flowing energy held (two
         // deflections each taking from the same motion), the books are short: count it.
-        report.shortfall += (after - affordable).max(0) as u64;
+        report.ledger.shortfall += (after - affordable).max(0);
         live.energy = (affordable - after).max(0) as u32;
+        report.ledger.settled += settled;
+        report.ledger.impact += live.energy as i64 - held - settled;
     }
 
     // Evolve: no natural proposals yet.
