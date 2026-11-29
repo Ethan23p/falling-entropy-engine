@@ -167,8 +167,9 @@ impl Velocity {
         let raw = Velocity::of_vector(q + iq, r + ir, self.heading, lean_cw);
         let before = self.momentum as u32;
         let after = raw.momentum as u32;
-        let momentum =
-            if after > before { before + (after - before) * (MAX_MOMENTUM - before) / MAX_MOMENTUM } else { after };
+        // Rounded to nearest: truncating would drop every gain of one, grinding small motion away.
+        let eased = |gain: u32| (gain * (MAX_MOMENTUM - before) + MAX_MOMENTUM / 2) / MAX_MOMENTUM;
+        let momentum = if after > before { before + eased(after - before) } else { after };
         Velocity { momentum: momentum as u8, ..raw }
     }
 }
