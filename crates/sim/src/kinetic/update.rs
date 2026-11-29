@@ -16,7 +16,7 @@
 //! struck. `Report::leak` counts any disagreement, and the tests hold it at zero.
 
 use super::physics::Physics;
-use super::velocity::{SECTOR, Side, Velocity, isqrt64};
+use super::velocity::{HEADINGS, SECTOR, Side, Velocity, isqrt64};
 use super::{SALT_EVALUATE, SALT_LEAN, SALT_LISTEN, SALT_PROPOSE, State};
 use crate::Dir;
 use crate::random::mix;
@@ -168,8 +168,8 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
         }
     }
     // The apex: a particle whose speed can no longer pay for a climb toward either of its targets,
-    // and that nothing else moved, turns over, heading down; its kinetic energy becomes
-    // free-flowing energy.
+    // and that nothing else moved, turns over: gravity reverses its rise, its speed kept, as a ball
+    // tossed up comes back down.
     let (a, b) = (me.velocity.ccw(), me.velocity.cw());
     if !report.received
         && !struck
@@ -180,9 +180,8 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
         && !physics.climbs(me.material, me.velocity, a)
         && !physics.climbs(me.material, me.velocity, b)
     {
-        let ke = physics.kinetic(me.material, me.velocity);
-        live.velocity = Velocity::down(lean(&me));
-        live.energy = live.energy.saturating_add(ke);
+        let h = (HEADINGS as i32 / 2 - me.velocity.heading as i32).rem_euclid(HEADINGS as i32);
+        live.velocity = Velocity { heading: h as u16, ..me.velocity };
     }
     if struck || report.deflected {
         let before = physics.kinetic(me.material, me.velocity) as i64;
