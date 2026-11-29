@@ -18,7 +18,9 @@ pub struct World {
     pub leaks: u64,
     pub moves: u64,
     pub deflections: u64,
-    /// Energy owed to cells whose free-flowing energy couldn't pay it: drift in the books.
+    /// Kinetic energy impulses asked for that nothing paid for, and particles didn't take.
+    pub trimmed: u64,
+    /// Energy owed to cells that they didn't hold: drift in the books.
     pub shortfall: u64,
 }
 
@@ -49,6 +51,7 @@ impl World {
             leaks: 0,
             moves: 0,
             deflections: 0,
+            trimmed: 0,
             shortfall: 0,
         }
     }
@@ -124,6 +127,7 @@ impl World {
         self.moves += report.received as u64;
         self.deflections += report.deflected as u64;
         self.shortfall += report.shortfall;
+        self.trimmed += report.trimmed;
         true
     }
 

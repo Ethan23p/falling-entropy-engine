@@ -16,7 +16,7 @@
 //! struck. `Report::leak` counts any disagreement, and the tests hold it at zero.
 
 use super::physics::Physics;
-use super::velocity::{SECTOR, Side};
+use super::velocity::{SECTOR, Side, isqrt64};
 use super::{SALT_EVALUATE, SALT_LEAN, SALT_PROPOSE, State};
 use crate::Dir;
 use crate::random::mix;
@@ -30,7 +30,9 @@ pub struct Report {
     pub received: bool,
     /// This cell's particle deflected, as origin.
     pub deflected: bool,
-    /// Energy the books owed this cell that its free-flowing energy couldn't pay.
+    /// Kinetic energy impulses asked of this cell's particle that nothing paid for, so it didn't take it.
+    pub trimmed: u64,
+    /// Energy the books owed this cell that it didn't hold: drift in the books.
     pub shortfall: u64,
 }
 
@@ -175,10 +177,22 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics) -> (State, Report) 
         }
         // Free-flowing energy takes what my shares assumed and my kinetic energy did not show:
         // drag's part, and the difference where two deflections met on my particle or it settled.
-        let after = physics.kinetic(live.material, live.velocity) as i64;
-        let energy = live.energy as i64 + share - (after - before);
-        report.shortfall = (-energy).max(0) as u64;
-        live.energy = energy.max(0) as u32;
+        let mut after = physics.kinetic(live.material, live.velocity) as i64;
+        // Where impulses met on my particle (struck and deflecting at once), their sum can ask for
+        // more kinetic energy than my shares and my free-flowing energy hold. My particle takes
+        // only the motion that's paid for: its momentum falls to what the energy affords.
+        let affordable = before + share + live.energy as i64;
+        if after > affordable {
+            let m = physics.mass(live.material).max(1) as i64;
+            let momentum = isqrt64(affordable.max(0) / m);
+            report.trimmed = (after - affordable).max(0) as u64;
+            live.velocity.momentum = momentum as u8;
+            after = physics.kinetic(live.material, live.velocity) as i64;
+        }
+        // Where the shares took more than my particle and my free-flowing energy held (two
+        // deflections each taking from the same motion), the books are short: count it.
+        report.shortfall += (after - affordable).max(0) as u64;
+        live.energy = (affordable - after).max(0) as u32;
     }
 
     // Evolve: no natural proposals yet.

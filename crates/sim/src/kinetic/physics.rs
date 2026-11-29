@@ -133,20 +133,33 @@ impl Physics {
         if closing <= 0 {
             return Deflection::default();
         }
-        let e = self.drag.min(256) as i64;
+        let slip = |m: Material| self.slip(m) as i64;
+        let e = match target {
+            Some(t) => (slip(origin.material) + slip(t.material)) / 2,
+            None => slip(origin.material),
+        };
+        let g = 256 - e;
+        // Sideways parts: what's left of each velocity off the line between the cells.
+        let side = |v: (i32, i32), u: i64| (v.0 as i64 - u * n.0 as i64, v.1 as i64 - u * n.1 as i64);
+        let (t1, t2) = (side(v1, u1), side(v2, u2));
+        let slide = (t1.0 - t2.0, t1.1 - t2.1);
         let m1 = self.mass(origin.material).max(1) as i64;
-        let (j1, j2) = match target {
-            // Infinite mass: the origin's normal part reverses, scaled by drag.
-            None => (closing * (256 + e) / 256, 0),
+        let ((j1, f1), (j2, f2)) = match target {
+            // Infinite mass: the origin's normal part reverses, scaled by the bounce, and grip takes
+            // its share of the slide.
+            None => ((closing * (256 + e) / 256, (slide.0 * g / 256, slide.1 * g / 256)), (0, (0, 0))),
             Some(t) => {
                 let m2 = self.mass(t.material).max(1) as i64;
-                // The impulse, in momentum: m1 m2 (1 + e) closing / (m1 + m2).
+                // The impulse, in momentum: m1 m2 (1 + e) closing / (m1 + m2); grip's, the same
+                // reduced mass times its share of the slide.
                 let j = m1 * m2 * (256 + e) * closing / (256 * (m1 + m2));
-                (j / m1, j / m2)
+                let k = |s: i64| m1 * m2 * g * s / (256 * (m1 + m2));
+                let f = (k(slide.0), k(slide.1));
+                ((j / m1, (f.0 / m1, f.1 / m1)), (j / m2, (f.0 / m2, f.1 / m2)))
             }
         };
-        let origin_dv = ((-j1 * n.0 as i64) as i32, (-j1 * n.1 as i64) as i32);
-        let target_dv = ((j2 * n.0 as i64) as i32, (j2 * n.1 as i64) as i32);
+        let origin_dv = ((-j1 * n.0 as i64 - f1.0) as i32, (-j1 * n.1 as i64 - f1.1) as i32);
+        let target_dv = ((j2 * n.0 as i64 + f2.0) as i32, (j2 * n.1 as i64 + f2.1) as i32);
         let ke = |m: Material, v: Velocity| self.kinetic(m, v) as i64;
         let o_change = ke(origin.material, origin.velocity.impelled(origin_dv.0, origin_dv.1, leans.0))
             - ke(origin.material, origin.velocity);
@@ -160,6 +173,16 @@ impl Physics {
             None => (lost, 0),
         };
         Deflection { origin_dv, target_dv, origin_share: o_change + origin_gain, target_share: t_change + target_gain }
+    }
+
+    /// How slippery a particle is, in 256ths: the share of closing momentum a deflection gives back
+    /// (its bounce, `e`), and the share of the sideways slide it lets pass (the rest is grip). Mass
+    /// stands in for it: `256 - (256 - drag) * (mass - 1)²`. Air is elastic as a gas, water
+    /// slippery, sand gripping.
+    pub fn slip(&self, m: Material) -> u32 {
+        let loss = 256 - self.drag.min(256);
+        let k = self.mass(m).saturating_sub(1);
+        256u32.saturating_sub(loss * k * k)
     }
 
     /// The rest point: a deflected particle whose momentum no longer beats gravity's pull, `mass *
