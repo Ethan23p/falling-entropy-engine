@@ -151,6 +151,8 @@ fn strip(args: &[String]) -> Result<(), String> {
         if a.heat {
             captures = heat::captures(scene, a.size, &times, end, a.cell);
         }
+        // The v01 run: skipped for a heatmap, which ran above.
+        #[allow(clippy::while_immutable_condition)]
         while !a.heat {
             let m = run.metrics();
             let seconds = run.phase as f32 / rate;
@@ -266,7 +268,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let look = Look { size, texel: 1.0, origin: [0.0, 0.0], edges: 0.22, bricks: false, ghost: None };
+        let look = Look { size, texel: 1.0, origin: [0.0, 0.0], edges: 0.22, bricks: false, ghost: None, focus: None };
         let clear = Some(wgpu::Color { r: 0.031, g: 0.035, b: 0.047, a: 1.0 });
         lattice.render(&self.queue, &self.pipelines, &mut encoder, &view, &look, [0, 0, width, height], clear);
         encoder.copy_texture_to_buffer(
@@ -579,9 +581,9 @@ mod heat {
         let total: u64 = ke.iter().map(|&(k, _)| k as u64).sum();
         let of = |m: Material| ke.iter().filter(|&&(_, n)| n == m).map(|&(k, _)| k as u64).sum::<u64>();
         let (water, sand) = (of(Material::Water), of(Material::Sand));
-        ke.sort_by(|a, b| b.0.cmp(&a.0));
+        ke.sort_by_key(|k| std::cmp::Reverse(k.0));
         let top10: u64 = ke.iter().take(10).map(|&(k, _)| k as u64).sum();
-        let share = if total > 0 { 100 * top10 / total } else { 0 };
+        let share = (100 * top10).checked_div(total).unwrap_or(0);
         format!(
             "motion {total} (water {}, sand {}) · top 10 hold {share}% · fastest p {fastest} · heat {}",
             water,
