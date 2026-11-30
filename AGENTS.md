@@ -27,6 +27,7 @@ Ethan designs; Claude engineers (code, tooling, verification).
 ## Architecture
 
 - `crates/sim` is the CPU reference (no dependencies) and holds every rule first. `apps/sand/src/sim.wgsl` mirrors it bit for bit; the GPU parity test checks that.
+- v02 (`sim::kinetic`) isn't in `sim.wgsl` yet: the game runs it on the CPU (`apps/sand/src/kinetic.rs`) and uploads materials for the renderer. The config's Version picks v02 or v01.
 - Every write is a self-write: a cell affects a neighbor only through a contract the neighbor answers, and reads only published state. Randomness comes only from the hash of position, phase and salt.
 - Tunables live in the config (`Config` in `apps/sand/src/main.rs`, shown in the engine's config panel); its `Default` is the shipped values.
 - The engine crate comes from contra-ethos-games, pinned by `rev`. The app builds only on Ethan's PC, whose gitignored `.cargo/config.toml` patches in his local engine branch; the cloud can test `sim` and `scenes`.
@@ -35,6 +36,7 @@ Ethan designs; Claude engineers (code, tooling, verification).
 
 - `cargo test --workspace`, `cargo clippy --workspace --all-targets`, `cargo fmt --all` (120 columns).
 - Measurements: `cargo test -p sim -- --nocapture --test-threads=1 2>&1 | grep measure`. Behavior tests report through `measure` (`held` or `MOVED`) and never fail; invariants assert.
+- v02 report: `cargo test -p sim report -- --nocapture 2>&1 | grep report`: scenes run to a standstill, summed into behavior numbers and the energy ledger by cause, each with its change since the last run (`target/measure/kinetic.tsv`). Read it after every change to the model.
 - GPU parity test: `cargo test -p sand -- --ignored`.
 - Strips: `cargo run -p sand -- strip SCENE... [--at 0,1,3,8] [--set ID=VALUE] [--tag NAME] [--note "..."]` writes `target/strips/`. `--set` takes numbers (toggles are 0 or 1).
 - Feel bench: `cargo run -p sand -- bench`.

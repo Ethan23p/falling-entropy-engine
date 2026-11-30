@@ -4,15 +4,18 @@
 //! The View: a 128 by 128 lattice drawn as hexagons at a chosen render resolution, centred; the
 //! toy cases beside it, each in its own lattice; the options panel on the other side (`view`,
 //! `toys`, `options`). The Brush stamps random tetrahexes: press, release, hold to repeat (`brush`).
-//! The config panel tunes the physics, the rates and the view, and picks the main lattice's scene.
+//! The config panel tunes the physics, the rates and the view, and picks the main lattice's scene
+//! and its sim: v02, the kinetic sim, on the CPU (`kinetic`), or v01 on the GPU. The toy cases run v01.
 //!
-//! Native: `cargo run -p sand [-- --scene NAME]`. Web: `trunk serve` from this folder, with
-//! `?scene=NAME` to start in a scene. The harness: `cargo run -p sand -- strip|bench ...`.
+//! Native: `cargo run -p sand [-- --scene NAME] [--demo]`. Web: `trunk serve` from this folder, with
+//! `?scene=NAME` to start in a scene, `?demo` in the process demo (`demo`). The harness: `cargo run -p sand -- strip|bench ...`.
 
 mod brush;
+mod demo;
 mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness;
+mod kinetic;
 mod options;
 mod toys;
 mod view;
@@ -55,12 +58,20 @@ pub struct Config {
     pub deflect_air: i32,
     pub deflect_water: i32,
     pub deflect_sand: i32,
+    pub version: usize,
+    pub v02_gravity: i32,
+    pub v02_drag: i32,
+    pub v02_max_phases: i32,
+    pub demo: usize,
+    pub demo_setup: usize,
+    pub demo_rate: f32,
 }
 
 impl Default for Config {
     fn default() -> Self {
         use sim::Material::{Air, Sand, Vacuum, Water};
         let p = sim::Physics::default();
+        let k = sim::kinetic::Physics::default();
         let of = |m| p.of(m);
         Self {
             sim_rate: 240.0,
@@ -88,6 +99,13 @@ impl Default for Config {
             deflect_air: of(Air).deflect as i32,
             deflect_water: of(Water).deflect as i32,
             deflect_sand: of(Sand).deflect as i32,
+            version: 0,
+            v02_gravity: k.gravity as i32,
+            v02_drag: k.drag as i32,
+            v02_max_phases: 4,
+            demo: 0,
+            demo_setup: 1,
+            demo_rate: 3.0,
         }
     }
 }
@@ -116,6 +134,25 @@ impl Config {
         p
     }
 
+    /// v02's physics: the defaults, with the tuned values.
+    pub fn kinetic(&self) -> sim::kinetic::Physics {
+        sim::kinetic::Physics {
+            gravity: self.v02_gravity.max(0) as u32,
+            drag: self.v02_drag.clamp(0, 256) as u32,
+            ..sim::kinetic::Physics::default()
+        }
+    }
+
+    /// Whether the main lattice runs v02, the kinetic sim, on the CPU.
+    pub fn v02(&self) -> bool {
+        self.version == 0
+    }
+
+    /// Whether the view shows the process demo instead of the main lattice.
+    pub fn demo(&self) -> bool {
+        self.demo == 1
+    }
+
     pub fn scene(&self) -> &'static Scene {
         &scenes::ALL[self.scene.min(scenes::ALL.len() - 1)]
     }
@@ -125,7 +162,23 @@ impl Tunable for Config {
     const KEY: &'static str = "sand";
 
     fn schema(s: &mut Schema<Self>) {
-        s.group("Physics")
+        s.group("Version").choice(
+            "version",
+            "Main lattice's sim (rebuilds)",
+            &["v02 kinetic (CPU)", "v01 (GPU)"],
+            |c| &mut c.version,
+        );
+        s.group("Process demo")
+            .choice("demo", "View", &["Game", "Process demo (v02, one neighborhood)"], |c| &mut c.demo)
+            .choice("demo_setup", "Setup (resets)", &demo::SETUPS, |c| &mut c.demo_setup)
+            .float("demo_rate", "Play speed", "phases/s", 0.25..=30.0, 0.25, |c| &mut c.demo_rate);
+        s.group("Physics v02")
+            .int("v02_gravity", "Gravity: impulse per move, per mass", "", 0..=32, |c| &mut c.v02_gravity)
+            .int("v02_drag", "Drag: momentum a physical interaction keeps, in 256ths", "", 0..=256, |c| &mut c.v02_drag)
+            .int("v02_max_phases", "Most phases per render frame (the CPU's budget)", "", 1..=64, |c| {
+                &mut c.v02_max_phases
+            });
+        s.group("Physics v01")
             .int("gravity", "Gravity: impulse per move, per mass", "", 0..=1024, |c| &mut c.gravity)
             .int("ceiling", "Velocity ceiling: the magnitude impulses approach", "", 1..=8192, |c| &mut c.ceiling)
             .int("request_odds", "Requests: one proposal in this many (0: none)", "", 0..=64, |c| &mut c.request_odds)
@@ -167,8 +220,14 @@ struct Game {
     tuner: Tuner<Config>,
     pipelines: Option<Pipelines>,
     lattice: Option<Lattice>,
+    /// The main lattice's v02 world, when it runs v02.
+    kinetic: Option<kinetic::Kinetic>,
+    /// The process demo and its lattice, while the view shows it; and its bar of controls.
+    demo: Option<demo::Demo>,
+    demo_lattice: Option<Lattice>,
+    demo_bar: Rect,
     /// What the lattice was built with, and whether a rebuild was asked for.
-    built: (i32, usize),
+    built: (i32, usize, usize),
     rebuild: bool,
     /// Phases owed since the last render frame, and phases run since the scene was built.
     pending: u32,
@@ -209,7 +268,11 @@ impl Game {
             tuner,
             pipelines: None,
             lattice: None,
-            built: (0, 0),
+            kinetic: None,
+            demo: None,
+            demo_lattice: None,
+            demo_bar: Rect::new(Vec2::ZERO, Vec2::ZERO),
+            built: (0, 0, 0),
             rebuild: false,
             pending: 0,
             scene_phase: 0,
@@ -240,7 +303,7 @@ impl Game {
     }
 
     fn size(&self) -> i32 {
-        self.tuner.current.lattice_size.max(8)
+        if self.tuner.current.demo() { demo::WIDTH } else { self.tuner.current.lattice_size.max(8) }
     }
 
     /// Lays everything out for this frame's screen.
@@ -248,10 +311,21 @@ impl Game {
         self.screen = frame.screen();
         self.layout = Layout::of(self.screen);
         let n = self.size();
-        self.fit = Fit::new(n, n, self.layout.main, None, self.tuner.current.hex_px, self.bricks());
+        let mut area = self.layout.main;
+        if self.tuner.current.demo() {
+            // The demo takes the toy cases' room too.
+            let l = &mut self.layout;
+            let min = l.toys.min.min(l.main.min);
+            l.main = Rect::new(min, l.toys.max().max(l.main.max()) - min);
+            (area, self.demo_bar) = demo::areas(self.layout.main, self.screen);
+        }
+        self.fit = Fit::new(n, n, area, None, self.tuner.current.hex_px, self.bricks());
     }
 
     fn toy_slots(&self) -> Vec<(Fit, Rect)> {
+        if self.tuner.current.demo() {
+            return Vec::new();
+        }
         let l = &self.layout;
         toys::arrange(
             &self.toys,
@@ -319,7 +393,12 @@ impl App for Game {
             },
             Input::Secondary(_) => self.brush.cancel(),
             Input::Tap(p) => {
-                if let Some(c) = options::at(l.options, l.portrait, self.screen, p) {
+                let physics = self.tuner.current.kinetic();
+                if let Some(c) = demo::at(self.demo_bar, self.screen, p).filter(|_| self.tuner.current.demo())
+                    && let Some(d) = self.demo.as_mut()
+                {
+                    d.press(c, physics);
+                } else if let Some(c) = options::at(l.options, l.portrait, self.screen, p) {
                     self.option(c);
                 } else if l.toys.contains(p) {
                     let slots = self.toy_slots();
@@ -343,8 +422,14 @@ impl App for Game {
         }
     }
 
-    fn update(&mut self, _dt: f32) {
+    fn update(&mut self, dt: f32) {
         self.pending += 1;
+        let c = &self.tuner.current;
+        if c.demo()
+            && let Some(d) = self.demo.as_mut()
+        {
+            d.advance(dt, c.demo_rate, c.kinetic());
+        }
     }
 
     fn frame(&mut self, frame: &Frame, shapes: &mut Shapes) {
@@ -354,6 +439,11 @@ impl App for Game {
         options::draw(shapes, l.options, l.portrait, self.screen, c.tool, c.brush_size);
         let slots = self.toy_slots();
         toys::draw(shapes, &self.toys, &slots, l.toys, self.screen);
+        if c.demo()
+            && let Some(d) = self.demo.as_ref()
+        {
+            demo::draw(shapes, d, &self.fit, self.demo_bar, self.screen);
+        }
     }
 
     fn gpu_init(&mut self, gpu: &Gpu) {
@@ -370,12 +460,14 @@ impl App for Game {
         self.arrange(frame);
         let Some(pipelines) = self.pipelines.as_ref() else { return false };
         let c = self.tuner.current.clone();
-        let n = self.size();
-        let wanted = (n, c.scene);
+        let cleared = self.rebuild;
+        let n = c.lattice_size.max(8);
+        let wanted = (n, c.scene, c.version);
         if self.lattice.is_none() || self.rebuild || wanted != self.built {
             let mut world = World::new(n, n);
             c.scene().build(&mut world);
             self.lattice = Some(Lattice::new(gpu.device, pipelines, &world));
+            self.kinetic = c.v02().then(|| kinetic::Kinetic::of(&world));
             self.built = wanted;
             self.rebuild = false;
             self.scene_phase = 0;
@@ -397,7 +489,39 @@ impl App for Game {
             self.stamps.push(Stamp { shape: Shape::Polyhex(placed), material });
         }
 
+        // The process demo: its own small v02 lattice, stepped by its bar, in place of the main one.
+        if c.demo() {
+            if self.demo.as_ref().is_none_or(|d| d.setup != c.demo_setup) || cleared {
+                self.demo = Some(demo::Demo::new(c.demo_setup));
+            }
+            if self.demo_lattice.is_none() {
+                let world = World::new(demo::WIDTH, demo::HEIGHT);
+                self.demo_lattice = Some(Lattice::new(gpu.device, pipelines, &world));
+            }
+            let d = self.demo.as_mut().expect("demo");
+            d.kinetic.stamp(&self.stamps);
+            self.stamps.clear();
+            self.pending = 0;
+            let lattice = self.demo_lattice.as_ref().expect("demo lattice");
+            d.kinetic.upload(gpu.queue, lattice);
+            let size = frame.size;
+            let whole = Rect::new(Vec2::ZERO, size);
+            let fit = self.fit;
+            let look = Look {
+                size: fit.size,
+                texel: fit.texel,
+                origin: fit.origin.into(),
+                edges: c.hex_edges,
+                bricks: fit.bricks,
+                ghost: self.brush.ghost().map(|g| (g, self.material())),
+                focus: Some(demo::focus()),
+            };
+            lattice.render(gpu.queue, pipelines, encoder, target, &look, fit.rect().clip(&whole, size), Some(BACKDROP));
+            return true;
+        }
+
         let phases = self.pending.min(c.max_phases.max(1) as u32);
+        let v02_phases = self.pending.min(c.v02_max_phases.max(1) as u32);
         self.pending = 0;
         let physics = c.physics();
         let disc =
@@ -405,13 +529,20 @@ impl App for Game {
 
         // The main lattice: the scene's script for the phases this frame runs, with the player's stamps.
         let lattice = self.lattice.as_ref().expect("lattice");
+        let main_phases = if self.kinetic.is_some() { v02_phases } else { phases };
         self.script.clear();
-        for p in self.scene_phase..self.scene_phase + phases {
+        for p in self.scene_phase..self.scene_phase + main_phases {
             c.scene().stamps(p, lattice.width, lattice.height, &mut self.script);
         }
-        self.scene_phase += phases;
+        self.scene_phase += main_phases;
         self.stamps.extend(self.script.iter().map(disc));
-        lattice.simulate(gpu.queue, pipelines, encoder, &self.stamps, &physics, phases);
+        if let Some(k) = self.kinetic.as_mut() {
+            k.stamp(&self.stamps);
+            k.simulate(c.kinetic(), main_phases);
+            k.upload(gpu.queue, lattice);
+        } else {
+            lattice.simulate(gpu.queue, pipelines, encoder, &self.stamps, &physics, phases);
+        }
         self.stamps.clear();
         let size = frame.size;
         let whole = Rect::new(Vec2::ZERO, size);
@@ -422,6 +553,7 @@ impl App for Game {
             edges: c.hex_edges,
             bricks: fit.bricks,
             ghost,
+            focus: None,
         };
         let ghost = self.brush.ghost().map(|g| (g, self.material()));
         let clip = self.fit.rect().clip(&whole, size);
@@ -528,6 +660,13 @@ fn main() {
     };
     #[cfg(target_arch = "wasm32")]
     let named = url_scene();
+    #[cfg(target_arch = "wasm32")]
+    let demo = web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|q| q.contains("demo"));
+    #[cfg(not(target_arch = "wasm32"))]
+    let demo = std::env::args().any(|a| a == "--demo");
+    if demo {
+        tuner.current.demo = 1;
+    }
     if let Some(name) = named {
         match scenes::ALL.iter().position(|s| s.name.eq_ignore_ascii_case(&name)) {
             Some(i) => tuner.current.scene = i,

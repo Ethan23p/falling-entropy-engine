@@ -130,7 +130,9 @@ impl Velocity {
         // The blend's length, in 1024ths.
         let len = isqrt64(dot2(blend, blend) / 2 * 1024 * 1024).max(1);
         let m = self.momentum as i64 * s * 1024;
-        ((blend.0 * m / len) as i32, (blend.1 * m / len) as i32)
+        // Rounded to nearest: truncating would shorten every vector, grinding energy away.
+        let div = |a: i64| (2 * a * m + a.signum() * m.signum() * len) / (2 * len);
+        (div(blend.0) as i32, div(blend.1) as i32)
     }
 
     /// The velocity of a vector (axial units, scaled by `SECTOR`). The zero vector keeps
@@ -151,8 +153,15 @@ impl Velocity {
                 if h.is_multiple_of(2) {
                     h = if lean_cw { h + 1 } else { h + HEADINGS - 1 } % HEADINGS;
                 }
-                let len = isqrt64(dot2((q as i64, r as i64), (q as i64, r as i64)) / 2);
-                let momentum = ((len + SECTOR as i64 / 2) / SECTOR as i64).min(MAX_MOMENTUM as i64);
+                // Momentum rounded to the nearest whole by its square, as energy counts it: the
+                // nearest of |v|/SECTOR without a floor on the way.
+                let n2 = dot2((q as i64, r as i64), (q as i64, r as i64)) / 2;
+                let s2 = (SECTOR * SECTOR) as i64;
+                let mut momentum = isqrt64(n2 / s2);
+                if 4 * n2 >= (2 * momentum + 1).pow(2) * s2 {
+                    momentum += 1;
+                }
+                let momentum = momentum.min(MAX_MOMENTUM as i64);
                 return Velocity { heading: h as u16, momentum: momentum as u8 };
             }
         }
@@ -161,14 +170,24 @@ impl Velocity {
 
     /// This velocity with an impulse added (axial units, scaled by `SECTOR`). Where the impulse
     /// raises momentum, the gain is eased by how near the maximum it already is: anything nearing
-    /// the maximum meets much resistance.
+    /// the maximum meets steeply rising resistance.
     pub fn impelled(self, iq: i32, ir: i32, lean_cw: bool) -> Velocity {
         let (q, r) = self.vector();
         let raw = Velocity::of_vector(q + iq, r + ir, self.heading, lean_cw);
         let before = self.momentum as u32;
         let after = raw.momentum as u32;
-        let momentum =
-            if after > before { before + (after - before) * (MAX_MOMENTUM - before) / MAX_MOMENTUM } else { after };
-        Velocity { momentum: momentum as u8, ..raw }
+        Velocity { momentum: eased(before, after) as u8, ..raw }
     }
+}
+
+/// The speed limit: momentum going from `before` to `after`, a gain eased by how near the maximum it
+/// already is. The ease is 1 - (momentum / max)^4: barely felt at everyday speeds, steep near the
+/// maximum. Rounded to nearest: truncating would drop every gain of one, grinding small motion away.
+pub fn eased(before: u32, after: u32) -> u32 {
+    if after <= before {
+        return after;
+    }
+    let full = (MAX_MOMENTUM as u64).pow(4);
+    let gain = (after - before) as u64;
+    before + ((gain * (full - (before.min(MAX_MOMENTUM) as u64).pow(4)) + full / 2) / full) as u32
 }

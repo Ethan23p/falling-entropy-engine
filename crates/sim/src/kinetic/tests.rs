@@ -290,6 +290,16 @@ fn toy_falling_sand_reaches_a_terminal_momentum() {
 // accepted.
 
 #[test]
+fn conservation_books_close_on_a_mixed_lattice() {
+    // Every unit of energy has a cause in the ledger: the total is exactly what entered.
+    let mut w = mixed(48, 40);
+    for _ in 0..300 {
+        w.step();
+        assert_eq!(w.unexplained(), 0, "ledger {:?}", w.ledger);
+    }
+}
+
+#[test]
 fn leak_measured_on_a_mixed_lattice() {
     let mut w = mixed(48, 40);
     let before = substantial(&w);
