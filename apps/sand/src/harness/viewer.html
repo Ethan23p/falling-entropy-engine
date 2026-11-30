@@ -1,0 +1,72 @@
+<title>Sand Strips</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* One strip at a time: a slim bar to step through, the strip, then its log. */
+  :root {
+    --bg: #f3f2ee; --panel: #e6e4dc; --fg: #1d1c19; --muted: #6b675d; --accent: #b0661c; --line: #d3d0c5;
+    --ui: "Inter", system-ui, sans-serif; --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #15140f; --panel: #211f19; --fg: #ebe7dc; --muted: #9a9484; --accent: #e0a050; --line: #34312a; color-scheme: dark } }
+  :root[data-theme="dark"] {
+    --bg: #15140f; --panel: #211f19; --fg: #ebe7dc; --muted: #9a9484; --accent: #e0a050; --line: #34312a; color-scheme: dark }
+  body { background: var(--bg); color: var(--fg); font-family: var(--ui);
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 0 32px; }
+  body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+  header { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-block: 10px; }
+  h1 { font-size: 15px; font-weight: 600; margin: 0; min-width: 0; overflow-wrap: anywhere; flex: 1 1 12rem; }
+  .count { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  button { font: inherit; font-size: 13px; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  select { font: inherit; font-size: 13px; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; max-width: 100%; }
+  main { display: grid; gap: 16px; padding-top: 16px; }
+  .frame { overflow-x: auto; }
+  .frame img { display: block; image-rendering: pixelated; max-width: 100%; }
+  pre { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--muted); background: var(--panel); border-radius: 6px;
+    padding: 12px; overflow-x: auto; }
+  .hint { font-size: 12px; color: var(--muted); }
+  .empty { color: var(--muted); padding-block: 48px; }
+</style>
+<header>
+  <button id="prev" type="button" aria-label="Previous strip">&larr;</button>
+  <button id="next" type="button" aria-label="Next strip">&rarr;</button>
+  <span class="count" id="count"></span>
+  <h1 id="name"></h1>
+  <select id="pick" aria-label="Jump to strip"></select>
+</header>
+<main>
+  <div class="frame"><img id="img" alt=""></div>
+  <pre id="log"></pre>
+  <div class="hint">&larr; &rarr; or j k to step &middot; newest first</div>
+</main>
+<script>
+const STRIPS = /*STRIPS*/[];
+const $ = (id) => document.getElementById(id);
+let at = 0;
+function show(i) {
+  if (!STRIPS.length) { $("name").textContent = "No strips yet"; $("log").hidden = true; return; }
+  at = (i + STRIPS.length) % STRIPS.length;
+  const s = STRIPS[at];
+  $("name").textContent = s.name;
+  $("count").textContent = `${at + 1} / ${STRIPS.length}`;
+  $("img").src = s.png;
+  $("img").alt = s.name;
+  $("log").textContent = s.log;
+  $("pick").value = String(at);
+  if (location.hash.slice(1) !== s.id) history.replaceState(null, "", "#" + s.id);
+}
+STRIPS.forEach((s, i) => $("pick").add(new Option(s.name, String(i))));
+$("prev").onclick = () => show(at - 1);
+$("next").onclick = () => show(at + 1);
+$("pick").onchange = (e) => show(Number(e.target.value));
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "ArrowLeft" || e.key === "k") show(at - 1);
+  if (e.key === "ArrowRight" || e.key === "j") show(at + 1);
+});
+const fromHash = () => Math.max(0, STRIPS.findIndex((s) => s.id === location.hash.slice(1)));
+window.addEventListener("hashchange", () => show(fromHash()));
+show(fromHash());
+</script>
