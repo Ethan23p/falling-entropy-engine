@@ -198,6 +198,23 @@ impl Physics {
     /// of the closing momentum, and the energy lost is split between origin and target. `leans` breaks
     /// a velocity landing precisely on a neighbor, for the origin and the target.
     pub fn deflected(&self, origin: &State, d: Dir, target: Option<&State>, leans: (bool, bool)) -> Deflection {
+        // A heavier particle at rest is inert to a lighter one: the lighter one's push does nothing to
+        // it, and it deflects as off something static. Either way round: an inert origin closed on by
+        // a lighter target is a static wall to that target.
+        if let Some(t) = target
+            && origin.velocity.momentum == 0
+            && self.mass(origin.material) > self.mass(t.material)
+        {
+            let x = self.deflected(t, d.opposite(), None, (leans.1, leans.0));
+            return Deflection {
+                origin_dv: (0, 0),
+                target_dv: x.origin_dv,
+                origin_share: 0,
+                target_share: x.origin_share,
+            };
+        }
+        let target =
+            target.filter(|t| !(t.velocity.momentum == 0 && self.mass(t.material) > self.mass(origin.material)));
         let n = AXIAL[d as usize];
         let v1 = origin.velocity.vector();
         let v2 = target.map_or((0, 0), |t| t.velocity.vector());
@@ -210,7 +227,13 @@ impl Physics {
         }
         let slip = |m: Material| self.slip(m) as i64;
         let e = match target {
-            Some(t) => (slip(origin.material) + slip(t.material)) / 2,
+            // The lighter side governs: a heavy particle hitting a light one hands its momentum to
+            // the light one's slipperiness, and a light one bounces off a heavy one by its own.
+            Some(t) => match self.mass(origin.material).cmp(&self.mass(t.material)) {
+                std::cmp::Ordering::Less => slip(origin.material),
+                std::cmp::Ordering::Greater => slip(t.material),
+                std::cmp::Ordering::Equal => (slip(origin.material) + slip(t.material)) / 2,
+            },
             None => slip(origin.material),
         };
         let g = 256 - e;
@@ -238,6 +261,17 @@ impl Physics {
                     _ => ((j / m1, (f.0 / m1, f.1 / m1)), (j / m2, (f.0 / m2, f.1 / m2))),
                 }
             }
+        };
+        // A heavy particle offers its momentum to a lighter one and goes still along the line: what
+        // forward motion the hit left it passes on too, its energy carried by the target.
+        let (j1, j2) = match target {
+            Some(t) if self.mass(t.material) < self.mass(origin.material) && u1 - j1 > 0 => {
+                let m2 = self.mass(t.material).max(1) as i64;
+                let (u1a, u2a) = (u1 - j1, u2 + j2);
+                let u2b = isqrt64(u2a * u2a + m1 * u1a * u1a / m2).max(u2a);
+                (u1, u2b - u2)
+            }
+            _ => (j1, j2),
         };
         let origin_dv = ((-j1 * n.0 as i64 - f1.0) as i32, (-j1 * n.1 as i64 - f1.1) as i32);
         let target_dv = ((j2 * n.0 as i64 + f2.0) as i32, (j2 * n.1 as i64 + f2.1) as i32);

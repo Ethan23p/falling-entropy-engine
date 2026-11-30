@@ -130,7 +130,9 @@ impl Velocity {
         // The blend's length, in 1024ths.
         let len = isqrt64(dot2(blend, blend) / 2 * 1024 * 1024).max(1);
         let m = self.momentum as i64 * s * 1024;
-        ((blend.0 * m / len) as i32, (blend.1 * m / len) as i32)
+        // Rounded to nearest: truncating would shorten every vector, grinding energy away.
+        let div = |a: i64| (2 * a * m + a.signum() * m.signum() * len) / (2 * len);
+        (div(blend.0) as i32, div(blend.1) as i32)
     }
 
     /// The velocity of a vector (axial units, scaled by `SECTOR`). The zero vector keeps
@@ -151,8 +153,15 @@ impl Velocity {
                 if h.is_multiple_of(2) {
                     h = if lean_cw { h + 1 } else { h + HEADINGS - 1 } % HEADINGS;
                 }
-                let len = isqrt64(dot2((q as i64, r as i64), (q as i64, r as i64)) / 2);
-                let momentum = ((len + SECTOR as i64 / 2) / SECTOR as i64).min(MAX_MOMENTUM as i64);
+                // Momentum rounded to the nearest whole by its square, as energy counts it: the
+                // nearest of |v|/SECTOR without a floor on the way.
+                let n2 = dot2((q as i64, r as i64), (q as i64, r as i64)) / 2;
+                let s2 = (SECTOR * SECTOR) as i64;
+                let mut momentum = isqrt64(n2 / s2);
+                if 4 * n2 >= (2 * momentum + 1).pow(2) * s2 {
+                    momentum += 1;
+                }
+                let momentum = momentum.min(MAX_MOMENTUM as i64);
                 return Velocity { heading: h as u16, momentum: momentum as u8 };
             }
         }
