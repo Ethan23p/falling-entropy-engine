@@ -230,19 +230,19 @@ pub fn draw(shapes: &mut Shapes, demo: &Demo, fit: &Fit, bar: Rect, s: Screen) {
     }
 }
 
-/// An arrow through `c`, centered on it, along `heading` (clockwise from up, 64 steps a sixth of a turn), colored by
+/// An arrow from `c` out along `heading` (clockwise from up, 64 steps a sixth of a turn), colored by
 /// `momentum` from yellow to red. The scale is logarithmic, `ln(1 + p) / ln(101)`, so the slow
 /// motion a pool holds (p of 5 to 20) still spreads across the range, and the cap (100) is red.
 fn arrow(shapes: &mut Shapes, c: Vec2, hex: f32, heading: u16, momentum: u8, lit: bool) {
     let a = heading as f32 / 384.0 * std::f32::consts::TAU;
     let dir = Vec2::new(a.sin(), -a.cos());
-    let len = hex * 1.5;
+    let len = hex * 1.2;
     let thick = hex * 0.07;
     let head = hex * 0.28;
     let t = (1.0 + momentum as f32).ln() / 101f32.ln();
     let color = rgba(heat(t), if lit { 1.0 } else { 0.45 });
     let shaft = len - head * 0.4;
-    let tail = c - dir * len * 0.5;
+    let tail = c;
     shapes
         .rounded_rect(tail + dir * shaft * 0.5, Vec2::new(shaft, thick), thick * 0.5, color)
         .rotate(dir.y.atan2(dir.x));
