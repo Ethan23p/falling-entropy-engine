@@ -30,7 +30,7 @@ pub enum Shape {
 /// Bytes per stamp (`Stamp` in sim.wgsl).
 const STAMP_BYTES: usize = 64;
 /// The render shader's uniforms (`View` in render.wgsl).
-const VIEW_BYTES: u64 = 112;
+const VIEW_BYTES: u64 = 128;
 
 impl Stamp {
     fn words(&self) -> [u32; STAMP_BYTES / 4] {
@@ -290,6 +290,11 @@ impl Lattice {
             };
             data.extend(words(&[q as u32, r as u32, z, w]));
         }
+        let ((fq, fr), radius, on) = match look.focus {
+            Some((c, r)) => (c, r, 1),
+            None => ((0, 0), 0, 0),
+        };
+        data.extend(words(&[fq as u32, fr as u32, radius as u32, on]));
         debug_assert_eq!(data.len() as u64, VIEW_BYTES);
         queue.write_buffer(&self.view, 0, &data);
         let load = match clear {
@@ -330,6 +335,8 @@ pub struct Look {
     /// Cells drawn as square bricks rather than hexagons.
     pub bricks: bool,
     pub ghost: Option<(sim::Placed, sim::Material)>,
+    /// Axial centre and radius in hexes: cells outside draw dimmed.
+    pub focus: Option<((i32, i32), i32)>,
 }
 
 /// The cells read back without stalling a frame: copy in one frame, map in the next, read once
