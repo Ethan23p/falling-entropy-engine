@@ -12,7 +12,7 @@ use engine::glam::Vec2;
 pub const SQRT3: f32 = 1.732_050_8;
 
 /// A screen rectangle, in pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect {
     pub min: Vec2,
     pub size: Vec2,

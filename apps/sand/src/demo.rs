@@ -30,6 +30,10 @@ pub struct Demo {
     /// Seconds owed toward the next phase while playing.
     owed: f32,
     history: Vec<(World, u32)>,
+    /// What Reset returns to.
+    start: World,
+    /// The order cells update in each phase (`None`: row by row).
+    pub order: Option<Vec<(i32, i32)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,14 +48,38 @@ pub enum Control {
 
 impl Demo {
     pub fn new(setup: usize) -> Demo {
+        Demo { setup, ..Demo::of(build(setup)) }
+    }
+
+    /// A demo of any world, which Reset returns to.
+    pub fn of(world: World) -> Demo {
         Demo {
-            kinetic: Kinetic { world: build(setup) },
-            setup,
+            kinetic: Kinetic { world: world.clone() },
+            setup: usize::MAX,
             phase: 0,
             playing: false,
             owed: 0.0,
             history: Vec::new(),
+            start: world,
+            order: None,
         }
+    }
+
+    fn remember(&mut self) {
+        if self.history.len() == HISTORY {
+            self.history.remove(0);
+        }
+        self.history.push((self.kinetic.world.clone(), self.phase));
+    }
+
+    /// Updates one cell alone, as its own phase allows: it advances only if no neighbor is behind.
+    pub fn update_cell(&mut self, x: i32, y: i32) -> bool {
+        self.remember();
+        let advanced = self.kinetic.world.update(x, y);
+        if !advanced {
+            self.history.pop();
+        }
+        advanced
     }
 
     pub fn world(&self) -> &World {
@@ -60,11 +88,14 @@ impl Demo {
 
     /// One phase forward, remembered so it can be stepped back.
     pub fn step(&mut self, physics: sim::kinetic::Physics) {
-        if self.history.len() == HISTORY {
-            self.history.remove(0);
+        self.remember();
+        match &self.order {
+            Some(order) => {
+                self.kinetic.world.physics = physics;
+                self.kinetic.world.step_in(order);
+            }
+            None => self.kinetic.simulate(physics, 1),
         }
-        self.history.push((self.kinetic.world.clone(), self.phase));
-        self.kinetic.simulate(physics, 1);
         self.phase += 1;
     }
 
@@ -99,14 +130,17 @@ impl Demo {
                 self.step(physics);
             }
             Control::Play => self.playing = !self.playing,
-            Control::Reset => *self = Demo::new(self.setup),
+            Control::Reset => {
+                let order = self.order.take();
+                *self = Demo { setup: self.setup, order, ..Demo::of(self.start.clone()) };
+            }
             Control::Phase => {}
         }
     }
 }
 
 /// The setup's world: vacuum, with its particles at rest.
-fn build(setup: usize) -> World {
+pub fn build(setup: usize) -> World {
     let mut w = World::new(WIDTH, HEIGHT);
     let mut put = |x, y, m| w.paint(x, y, m);
     match setup {
@@ -178,7 +212,7 @@ pub fn at(bar: Rect, s: Screen, p: Vec2) -> Option<Control> {
 }
 
 /// A cell's center on screen.
-fn center(fit: &Fit, x: i32, y: i32) -> Vec2 {
+pub fn center(fit: &Fit, x: i32, y: i32) -> Vec2 {
     let s = fit.size;
     fit.origin + fit.texel * s * Vec2::new(1.0 + 1.5 * x as f32, SQRT3 * (y as f32 + 0.5 + 0.5 * (x & 1) as f32))
 }
@@ -193,7 +227,7 @@ fn in_neighborhood(x: i32, y: i32) -> bool {
     (x, y) == CENTER || sim::Dir::ALL.iter().any(|&d| sim::neighbor(CENTER.0, CENTER.1, d) == (x, y))
 }
 
-const INK: u32 = 0xeeeef2;
+pub const INK: u32 = 0xeeeef2;
 
 /// Draws each particle's velocity arrow (the renderer dims cells outside the neighborhood), and the bar.
 pub fn draw(shapes: &mut Shapes, demo: &Demo, fit: &Fit, bar: Rect, s: Screen) {
@@ -211,8 +245,13 @@ pub fn draw(shapes: &mut Shapes, demo: &Demo, fit: &Fit, bar: Rect, s: Screen) {
     }
     // The center: a ring.
     shapes.circle(center(fit, CENTER.0, CENTER.1), hex * 0.9, rgba(0, 0.0)).outline(hex * 0.06, rgba(INK, 0.5));
+    draw_bar(shapes, demo, bar, s);
+}
 
-    let text = s.em(1.0);
+/// The bar: back, step, play or pause, reset, and the phase.
+pub fn draw_bar(shapes: &mut Shapes, demo: &Demo, bar: Rect, s: Screen) {
+    shapes.view = View::PIXELS;
+    let text = s.em(1.0).min(bar.size.y * 0.4);
     for (c, r) in controls(bar, s) {
         let corner = s.em(0.6).min(r.size.y * 0.5);
         if c != Control::Phase {
@@ -226,14 +265,16 @@ pub fn draw(shapes: &mut Shapes, demo: &Demo, fit: &Fit, bar: Rect, s: Screen) {
             Control::Reset => "RESET".to_string(),
             Control::Phase => format!("PHASE {}", demo.phase),
         };
-        shapes.text(r.center(), text, &label, rgb(INK));
+        // Narrow buttons (a phone held upright) shrink their labels to fit.
+        let size = text.min(r.size.x * 0.9 / shapes.text_width(1.0, &label).max(0.01));
+        shapes.text(r.center(), size, &label, rgb(INK));
     }
 }
 
 /// An arrow from `c` out along `heading` (clockwise from up, 64 steps a sixth of a turn), colored by
 /// `momentum` from yellow to red. The scale is logarithmic, `ln(1 + p) / ln(101)`, so the slow
 /// motion a pool holds (p of 5 to 20) still spreads across the range, and the cap (100) is red.
-fn arrow(shapes: &mut Shapes, c: Vec2, hex: f32, heading: u16, momentum: u8, lit: bool) {
+pub fn arrow(shapes: &mut Shapes, c: Vec2, hex: f32, heading: u16, momentum: u8, lit: bool) {
     let a = heading as f32 / 384.0 * std::f32::consts::TAU;
     let dir = Vec2::new(a.sin(), -a.cos());
     let len = hex * 1.2;
@@ -257,7 +298,7 @@ fn arrow(shapes: &mut Shapes, c: Vec2, hex: f32, heading: u16, momentum: u8, lit
 }
 
 /// Yellow at 0, through orange, to red at 1, as 0xRRGGBB.
-fn heat(t: f32) -> u32 {
+pub fn heat(t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
     let g = (0xe8 as f32 * (1.0 - t) + 0x24 as f32 * t) as u32;
     let b = (0x40 as f32 * (1.0 - t) + 0x1c as f32 * t) as u32;
