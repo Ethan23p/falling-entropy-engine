@@ -153,6 +153,13 @@ pub const ALL: &[Scene] = &[
         script: Some(pour_water),
         size: (48, 32),
     },
+    Scene {
+        name: "sand-into-pool",
+        about: "sand poured onto a pool of water, vacuum above",
+        build: Build::Code(pool),
+        script: Some(sprinkle),
+        size: (24, 16),
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Scene> {
@@ -264,6 +271,17 @@ fn water_drop(world: &mut World) {
     world.paint(w / 2, h / 2, Material::Water);
 }
 
+/// Vacuum over a pool of water filling the bottom three eighths.
+fn pool(world: &mut World) {
+    fill_vacuum(world);
+    let h = world.height();
+    for y in h - h * 3 / 8..h {
+        for x in 0..world.width() {
+            world.paint(x, y, Material::Water);
+        }
+    }
+}
+
 /// Water everywhere, with one cell in eight vacuum, hashed.
 fn packed_water(world: &mut World) {
     for y in 0..world.height() {
@@ -285,6 +303,13 @@ fn pour_water(phase: u32, w: i32, _: i32, out: &mut Vec<Stamp>) {
 fn pour(phase: u32, w: i32, _: i32, out: &mut Vec<Stamp>) {
     if phase < 20 * RATE && phase.is_multiple_of(RATE / 20) {
         out.push(Stamp { x: w as f32 / 2.0, y: 1.0, radius: 0.8, material: Material::Sand });
+    }
+}
+
+/// Thirty grains of sand onto the middle, one every 8 phases.
+fn sprinkle(phase: u32, w: i32, _: i32, out: &mut Vec<Stamp>) {
+    if phase < 240 && phase.is_multiple_of(8) {
+        out.push(Stamp { x: w as f32 / 2.0, y: 0.0, radius: 0.5, material: Material::Sand });
     }
 }
 

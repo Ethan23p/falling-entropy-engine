@@ -198,6 +198,23 @@ fn trace_sand_into_pool() {
                 p + 1,
                 w.free_energy()
             );
+            if let Ok(dir) = std::env::var("DUMP") {
+                let mut out = String::new();
+                for (x, y) in cells(&w) {
+                    let c = w.cell(x, y);
+                    writeln!(
+                        out,
+                        "{x}	{y}	{:?}	{}	{}	{}	{}",
+                        c.material,
+                        c.velocity.momentum,
+                        c.velocity.heading,
+                        w.physics.kinetic(c.material, c.velocity),
+                        c.energy
+                    )
+                    .unwrap();
+                }
+                std::fs::write(format!("{dir}/p{:04}.tsv", p + 1), out).unwrap();
+            }
             if [79, 119, 159, 239].contains(&p) {
                 eprint!(
                     "{}",
