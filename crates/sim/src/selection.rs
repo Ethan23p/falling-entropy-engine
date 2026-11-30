@@ -4,7 +4,7 @@
 
 /// Weighted selection: the option whose running total of weights first passes `bits` mod the
 /// total. Returns its index, or `None` when every weight is zero.
-pub fn select(weights: &[u32; 6], bits: u32) -> Option<usize> {
+pub fn select(weights: &[u32], bits: u32) -> Option<usize> {
     let total: u32 = weights.iter().sum();
     if total == 0 {
         return None;

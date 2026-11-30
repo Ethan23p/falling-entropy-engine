@@ -30,7 +30,6 @@ impl Stats {
             ("heat.limit", l.limit),
             ("heat.impact", l.impact),
             ("heat.displaced", l.displaced),
-            ("heat.settled", l.settled),
             ("refused.trimmed", l.trimmed),
             ("energy.total", w.energy() as i64),
             ("energy.height", w.potential() as i64),

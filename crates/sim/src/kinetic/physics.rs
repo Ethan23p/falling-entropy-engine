@@ -6,7 +6,7 @@
 //! A cell's free-flowing energy is counted in the same units.
 
 use super::State;
-use super::velocity::{AXIAL, MAX_MOMENTUM, SECTOR, Velocity, dot2, eased, isqrt64};
+use super::velocity::{AXIAL, HEADINGS, MAX_MOMENTUM, SECTOR, Velocity, dot2, eased, isqrt64};
 use crate::{Dir, Material};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,10 +17,6 @@ pub struct Physics {
     /// The share of momentum a physical interaction keeps, in 256ths. The rest is drag, and its
     /// energy becomes free-flowing energy in the origin and the target.
     pub drag: u32,
-    /// The share of a push, in 256ths, a light particle passes to a particle of its own mass when it
-    /// deflects off it. Light matter juggles momentum: instead of handing the whole push on and
-    /// stopping dead, the origin passes this much and turns back with the rest of the energy.
-    pub pass: u32,
     /// Each material's mass, indexed by `Material as usize`.
     pub mass: [u32; 6],
 }
@@ -39,7 +35,7 @@ impl Default for Physics {
         ] {
             mass[m as usize] = v;
         }
-        Physics { gravity: 100, drag: 250, pass: 128, mass }
+        Physics { gravity: 100, drag: 250, mass }
     }
 }
 
@@ -191,30 +187,15 @@ pub struct Deflection {
 }
 
 impl Physics {
-    /// A rejected proposal: the origin's particle deflects off its target toward `d`. Momentum is
-    /// exchanged along the line between the two cells (the sideways part is kept), by their mass
-    /// ratio: equal masses pass it through, a heavier origin pushes the target on, a lighter one
-    /// rebounds. A static target (`None`) is infinite mass: the origin reflects. Drag takes its share
-    /// of the closing momentum, and the energy lost is split between origin and target. `leans` breaks
-    /// a velocity landing precisely on a neighbor, for the origin and the target.
+    /// A rejected proposal: the origin's particle deflects off its target toward `d`. One rule, two
+    /// variables. Momentum is exchanged along the line between the two cells, by their mass ratio: a
+    /// heavier origin carries on and pushes the target ahead of it (propagate), equal masses hand it
+    /// over, a lighter origin rebounds (deflect). A static target (`None`) is infinite mass: the
+    /// origin reflects. The bounce of the lighter side sets how much of the closing motion comes back,
+    /// and the same share of the sideways slide passes (the rest is grip). Motion the bounce doesn't
+    /// return becomes free-flowing energy, split between origin and target. `leans` breaks a velocity
+    /// landing precisely on a neighbor, for the origin and the target.
     pub fn deflected(&self, origin: &State, d: Dir, target: Option<&State>, leans: (bool, bool)) -> Deflection {
-        // A heavier particle at rest is inert to a lighter one: the lighter one's push does nothing to
-        // it, and it deflects as off something static. Either way round: an inert origin closed on by
-        // a lighter target is a static wall to that target.
-        if let Some(t) = target
-            && origin.velocity.momentum == 0
-            && self.mass(origin.material) > self.mass(t.material)
-        {
-            let x = self.deflected(t, d.opposite(), None, (leans.1, leans.0));
-            return Deflection {
-                origin_dv: (0, 0),
-                target_dv: x.origin_dv,
-                origin_share: 0,
-                target_share: x.origin_share,
-            };
-        }
-        let target =
-            target.filter(|t| !(t.velocity.momentum == 0 && self.mass(t.material) > self.mass(origin.material)));
         let n = AXIAL[d as usize];
         let v1 = origin.velocity.vector();
         let v2 = target.map_or((0, 0), |t| t.velocity.vector());
@@ -225,53 +206,29 @@ impl Physics {
         if closing <= 0 {
             return Deflection::default();
         }
-        let slip = |m: Material| self.slip(m) as i64;
-        let e = match target {
-            // The lighter side governs: a heavy particle hitting a light one hands its momentum to
-            // the light one's slipperiness, and a light one bounces off a heavy one by its own.
-            Some(t) => match self.mass(origin.material).cmp(&self.mass(t.material)) {
-                std::cmp::Ordering::Less => slip(origin.material),
-                std::cmp::Ordering::Greater => slip(t.material),
-                std::cmp::Ordering::Equal => (slip(origin.material) + slip(t.material)) / 2,
-            },
-            None => slip(origin.material),
+        let m1 = self.mass(origin.material).max(1) as i64;
+        // The lighter side's bounce; a static target is the heavier side.
+        let lighter = match target {
+            Some(t) if self.mass(t.material) < self.mass(origin.material) => t.material,
+            _ => origin.material,
         };
-        let g = 256 - e;
+        let e = self.bounce(lighter) as i64;
         // Sideways parts: what's left of each velocity off the line between the cells.
         let side = |v: (i32, i32), u: i64| (v.0 as i64 - u * n.0 as i64, v.1 as i64 - u * n.1 as i64);
         let (t1, t2) = (side(v1, u1), side(v2, u2));
         let slide = (t1.0 - t2.0, t1.1 - t2.1);
-        let m1 = self.mass(origin.material).max(1) as i64;
+        // Each side's change in normal velocity and in sideways velocity (per unit mass, scaled).
         let ((j1, f1), (j2, f2)) = match target {
-            // Infinite mass: the origin's normal part reverses, scaled by the bounce, and grip takes
-            // its share of the slide.
-            None => ((closing * (256 + e) / 256, (slide.0 * g / 256, slide.1 * g / 256)), (0, (0, 0))),
+            None => ((closing * (256 + e) / 256, (slide.0 * (256 - e) / 256, slide.1 * (256 - e) / 256)), (0, (0, 0))),
             Some(t) => {
                 let m2 = self.mass(t.material).max(1) as i64;
-                // The impulse, in momentum: m1 m2 (1 + e) closing / (m1 + m2); grip's, the same
-                // reduced mass times its share of the slide.
+                // The impulse, in momentum: the reduced mass m1 m2 / (m1 + m2) times (1 + e) of the
+                // closing speed; grip's, the reduced mass times its share of the slide.
                 let j = m1 * m2 * (256 + e) * closing / (256 * (m1 + m2));
-                let k = |s: i64| m1 * m2 * g * s / (256 * (m1 + m2));
+                let k = |s: i64| m1 * m2 * (256 - e) * s / (256 * (m1 + m2));
                 let f = (k(slide.0), k(slide.1));
-                let light = m1 == m2 && self.slip(origin.material) == 256;
-                match self.redirected(u1, u2, j / m2) {
-                    // Light on light: the origin is redirected, not stopped. The target takes `pass`
-                    // of the push; the origin turns back along the line with the energy left over.
-                    Some((j1, j2)) if light => ((j1, (f.0 / m1, f.1 / m1)), (j2, (f.0 / m2, f.1 / m2))),
-                    _ => ((j / m1, (f.0 / m1, f.1 / m1)), (j / m2, (f.0 / m2, f.1 / m2))),
-                }
+                ((j / m1, (f.0 / m1, f.1 / m1)), (j / m2, (f.0 / m2, f.1 / m2)))
             }
-        };
-        // A heavy particle offers its momentum to a lighter one and goes still along the line: what
-        // forward motion the hit left it passes on too, its energy carried by the target.
-        let (j1, j2) = match target {
-            Some(t) if self.mass(t.material) < self.mass(origin.material) && u1 - j1 > 0 => {
-                let m2 = self.mass(t.material).max(1) as i64;
-                let (u1a, u2a) = (u1 - j1, u2 + j2);
-                let u2b = isqrt64(u2a * u2a + m1 * u1a * u1a / m2).max(u2a);
-                (u1, u2b - u2)
-            }
-            _ => (j1, j2),
         };
         let origin_dv = ((-j1 * n.0 as i64 - f1.0) as i32, (-j1 * n.1 as i64 - f1.1) as i32);
         let target_dv = ((j2 * n.0 as i64 + f2.0) as i32, (j2 * n.1 as i64 + f2.1) as i32);
@@ -281,7 +238,8 @@ impl Physics {
         let t_change = target.map_or(0, |t| {
             ke(t.material, t.velocity.impelled(target_dv.0, target_dv.1, leans.1)) - ke(t.material, t.velocity)
         });
-        // What drag took, split between the two; against a static target, all the origin's.
+        // What the bounce didn't return, split between the two; against a static target, all the
+        // origin's.
         let lost = -(o_change + t_change);
         let (origin_gain, target_gain) = match target {
             Some(_) => (lost / 2, lost - lost / 2),
@@ -290,33 +248,26 @@ impl Physics {
         Deflection { origin_dv, target_dv, origin_share: o_change + origin_gain, target_share: t_change + target_gain }
     }
 
-    /// A deflection between equal masses that redirects the origin: the target's normal part gains
-    /// `pass` of the full push `push`; the origin's normal part turns back with what energy is left.
-    /// Returns the normal impulses (per unit mass) on origin and target, or none where the origin
-    /// would not come away from the target.
-    fn redirected(&self, u1: i64, u2: i64, push: i64) -> Option<(i64, i64)> {
-        let j2 = push * self.pass.min(256) as i64 / 256;
-        let u2_after = u2 + j2;
-        let left = u1 * u1 + u2 * u2 - u2_after * u2_after;
-        let u1_after = -isqrt64(left.max(0));
-        (left >= 0 && u1_after < u2_after).then_some((u1 - u1_after, j2))
-    }
-
-    /// How slippery a particle is, in 256ths: the share of closing momentum a deflection gives back
-    /// (its bounce, `e`), and the share of the sideways slide it lets pass (the rest is grip). Mass
-    /// stands in for it: `256 - (256 - drag) * 2 (mass - 1)(mass - 2)`. Air and water are
-    /// elastic (water keeps its jostle), sand gripping.
-    pub fn slip(&self, m: Material) -> u32 {
-        let loss = 256 - self.drag.min(256);
+    /// A material's bounce, in 256ths: the share of closing motion a deflection gives back, and the
+    /// share of the sideways slide it lets pass. A function of mass for now (a material constant
+    /// later): `256 - 12 (mass - 1)(mass - 2)`. Air and water are elastic, sand grips, slate and
+    /// bedrock more so.
+    pub fn bounce(&self, m: Material) -> u32 {
         let m = self.mass(m);
-        let k = 2 * m.saturating_sub(1) * m.saturating_sub(2);
-        256u32.saturating_sub(loss * k)
+        256u32.saturating_sub(12 * m.saturating_sub(1) * m.saturating_sub(2))
     }
 
-    /// The rest point: a deflected particle whose motion couldn't lift it half a cell (squared
-    /// momentum below `gravity`) settles with its heading down, leaning the side `lean_cw` picks.
-    pub fn settled(&self, v: Velocity, lean_cw: bool) -> Velocity {
-        if (v.momentum as u32).pow(2) >= self.gravity { v } else { Velocity::down(lean_cw) }
+    /// Gravity on a particle that can't move: if both its targets are climbs its motion can't pay
+    /// for, and one of them has room, it has reached its apex and its rise turns over, its speed
+    /// kept, as a ball tossed up comes back down. Packed in (no room), its rise is a push still to
+    /// pass on, and it keeps it.
+    pub fn apex(&self, m: Material, v: Velocity, room: [bool; 2]) -> Velocity {
+        let climbs = [v.ccw(), v.cw()].map(|d| self.climbs(m, v, d));
+        if v.momentum == 0 || climbs.iter().any(|&c| c) || !room.iter().any(|&r| r) {
+            return v;
+        }
+        let h = (HEADINGS as i32 / 2 - v.heading as i32).rem_euclid(HEADINGS as i32);
+        Velocity { heading: h as u16, ..v }
     }
 
     /// The closing speed of `o` on `t`, along the step `d` from `o` to `t`, scaled: positive when
