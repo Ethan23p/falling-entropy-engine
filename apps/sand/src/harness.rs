@@ -2,7 +2,8 @@
 //!
 //! `strip` runs scenes on the CPU reference (which the parity test proves matches the shaders),
 //! renders chosen moments through the game's own render shader, and stacks them into a vertical
-//! strip under a text header: what to look at after a sim or render change.
+//! strip under a text header: what to look at after a sim or render change. Each run also
+//! refreshes `viewer.html` beside the strips, a single page to step through all of them.
 //!
 //! `bench` measures feel on the CPU reference (how steep sand piles, how fast it settles) and
 //! compares with the last run, so a change to a rule shows up as numbers.
@@ -17,6 +18,8 @@ use scenes::run::{Run, Trigger, pile_angle};
 use crate::Config;
 use crate::gpu::{Lattice, Look, Pipelines};
 
+mod viewer;
+
 const USAGE: &str = "\
 usage:
   cargo run -p sand -- strip <scene|all>... [options]
@@ -30,7 +33,7 @@ usage:
       --size WxH        lattice size in cells (default 160x100)
       --cell PX         pixels across each hexagon (default 4)
       --tag NAME        written as <scene>-<tag>.png, to keep runs side by side
-      --out DIR         where strips go (default target/strips)
+      --out DIR         where strips go (default target/strips); DIR/viewer.html shows them all
   cargo run -p sand -- bench
       measures feel on the CPU reference; compares with target/bench.txt and updates it";
 
@@ -199,13 +202,25 @@ fn strip(args: &[String]) -> Result<(), String> {
         let png = a.out.join(format!("{name}.png"));
         compose(&font, &header, &captures).save(&png).map_err(|e| e.to_string())?;
         let mut txt: String = header.iter().map(|(_, t)| format!("{t}\n")).collect();
+        let mut labels = String::new();
         for c in &captures {
             let label = c.trigger.as_deref().map(|t| format!(" [{t}]")).unwrap_or_default();
-            txt += &format!("{:>6.1} s  phase {:>5}{label}  {}\n", c.seconds, c.phase, c.metrics);
+            labels += &format!("{:>6.1} s  phase {:>5}{label}  {}\n", c.seconds, c.phase, c.metrics);
         }
+        txt += &labels;
         std::fs::write(png.with_extension("txt"), &txt).map_err(|e| e.to_string())?;
+        // The frames on their own too, for the viewer to step through.
+        let frames = png.with_extension("frames");
+        let _ = std::fs::remove_dir_all(&frames);
+        std::fs::create_dir_all(&frames).map_err(|e| e.to_string())?;
+        for (i, c) in captures.iter().enumerate() {
+            c.image.save(frames.join(format!("{i:02}.png"))).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(frames.join("labels.txt"), &labels).map_err(|e| e.to_string())?;
         print!("{}{txt}", format_args!("wrote {}\n", png.display()));
     }
+    let page = viewer::write(&a.out)?;
+    println!("wrote {} (every strip in {}, newest first)", page.display(), a.out.display());
     Ok(())
 }
 

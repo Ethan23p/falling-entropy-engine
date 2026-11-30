@@ -1,0 +1,98 @@
+<title>Sand Strips</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* One screen: a slim bar for the strip, the frame filling the rest, its label beneath. */
+  :root {
+    --bg: #f3f2ee; --stage: #e6e4dc; --fg: #1d1c19; --muted: #6b675d; --accent: #b0661c; --line: #d3d0c5;
+    --ui: "Inter", system-ui, sans-serif; --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #15140f; --stage: #0c0b08; --fg: #ebe7dc; --muted: #9a9484; --accent: #e0a050; --line: #34312a; color-scheme: dark } }
+  :root[data-theme="dark"] {
+    --bg: #15140f; --stage: #0c0b08; --fg: #ebe7dc; --muted: #9a9484; --accent: #e0a050; --line: #34312a; color-scheme: dark }
+  html, body { height: 100%; }
+  body { background: var(--bg); color: var(--fg); font-family: var(--ui); box-sizing: border-box;
+    padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); padding-block: 0;
+    display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; }
+  header { display: flex; align-items: center; gap: 8px; padding-block: 8px; min-width: 0; }
+  .title { flex: 1; min-width: 0; }
+  h1 { font-size: 14px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .count { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  button, select { font: inherit; font-size: 13px; color: var(--fg); background: var(--stage); border: 1px solid var(--line); border-radius: 6px; }
+  button { padding: 5px 10px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  select { padding: 4px 6px; max-width: 9rem; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .stage { position: relative; min-height: 0; background: var(--stage); border-radius: 6px; overflow: hidden; }
+  .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+  .zone { position: absolute; left: 0; right: 0; height: 50%; border: 0; border-radius: 0; background: transparent; cursor: pointer;
+    display: flex; justify-content: center; color: var(--fg); font-size: 22px; opacity: 0; transition: opacity .15s; }
+  .zone:hover, .zone:focus-visible { opacity: .55; outline: none; }
+  .zone.up { top: 0; align-items: flex-start; padding-top: 6px; }
+  .zone.down { bottom: 0; align-items: flex-end; padding-bottom: 6px; }
+  .dots { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: grid; gap: 6px; pointer-events: none; }
+  .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .5; }
+  .dots i.on { background: var(--accent); opacity: 1; }
+  footer { font-family: var(--mono); font-size: 12px; padding-block: 8px; display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+  #label { white-space: pre-wrap; min-width: 0; flex: 1; }
+  .hint { color: var(--muted); }
+  @media (prefers-reduced-motion: reduce) { .zone { transition: none; } }
+</style>
+<header>
+  <button id="prev" type="button" aria-label="Previous strip">&larr;</button>
+  <button id="next" type="button" aria-label="Next strip">&rarr;</button>
+  <div class="title"><h1 id="name"></h1><div class="sub" id="sub"></div></div>
+  <span class="count" id="count"></span>
+  <select id="pick" aria-label="Jump to strip"></select>
+</header>
+<div class="stage">
+  <img id="img" alt="">
+  <button class="zone up" id="up" type="button" aria-label="Previous frame">&uarr;</button>
+  <button class="zone down" id="down" type="button" aria-label="Next frame">&darr;</button>
+  <div class="dots" id="dots"></div>
+</div>
+<footer>
+  <span id="label"></span>
+  <span class="hint">&uarr;&darr; frames &middot; &larr;&rarr; strips</span>
+</footer>
+<script>
+const STRIPS = /*STRIPS*/[];
+const $ = (id) => document.getElementById(id);
+let at = 0, frame = 0;
+function show(i, f) {
+  if (!STRIPS.length) { $("name").textContent = "No strips yet"; return; }
+  at = (i + STRIPS.length) % STRIPS.length;
+  const s = STRIPS[at];
+  frame = Math.min(Math.max(f, 0), s.frames.length - 1);
+  const fr = s.frames[frame];
+  const [title, ...rest] = s.head.split("\n");
+  $("name").textContent = title || s.name;
+  $("name").title = s.head;
+  $("sub").textContent = rest.join(" · ");
+  $("count").textContent = `${at + 1}/${STRIPS.length}`;
+  $("img").src = fr.png;
+  $("img").alt = `${s.name}, frame ${frame + 1} of ${s.frames.length}`;
+  $("label").textContent = `${frame + 1}/${s.frames.length}  ${fr.label.replace(/\s+/g, " ")}`;
+  $("dots").replaceChildren(...s.frames.map((_, k) => Object.assign(document.createElement("i"), { className: k === frame ? "on" : "" })));
+  $("pick").value = String(at);
+  if (location.hash.slice(1) !== s.id) history.replaceState(null, "", "#" + s.id);
+}
+const step = (d) => show(at, frame + d);
+const strip = (d) => show(at + d, 0);
+STRIPS.forEach((s, i) => $("pick").add(new Option(s.name, String(i))));
+$("prev").onclick = () => strip(-1);
+$("next").onclick = () => strip(1);
+$("up").onclick = () => step(-1);
+$("down").onclick = () => step(1);
+$("pick").onchange = (e) => { show(Number(e.target.value), 0); e.target.blur(); };
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
+  const act = { ArrowUp: () => step(-1), k: () => step(-1), ArrowDown: () => step(1), j: () => step(1),
+    ArrowLeft: () => strip(-1), h: () => strip(-1), ArrowRight: () => strip(1), l: () => strip(1) }[e.key];
+  if (act) { e.preventDefault(); act(); }
+});
+const fromHash = () => Math.max(0, STRIPS.findIndex((s) => s.id === location.hash.slice(1)));
+window.addEventListener("hashchange", () => { if (STRIPS[at]?.id !== location.hash.slice(1)) show(fromHash(), 0); });
+show(fromHash(), 0);
+</script>
