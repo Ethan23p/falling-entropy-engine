@@ -17,8 +17,8 @@
 
 use super::ledger::Ledger;
 use super::physics::Physics;
-use super::velocity::{HEADINGS, SECTOR, Side, Velocity, isqrt64};
-use super::{SALT_EVALUATE, SALT_LEAN, SALT_LISTEN, SALT_PROPOSE, State};
+use super::velocity::{SECTOR, Side, isqrt64};
+use super::{SALT_EVALUATE, SALT_LEAN, SALT_PROPOSE, State};
 use crate::Dir;
 use crate::random::mix;
 
@@ -71,17 +71,14 @@ fn proposal(physics: &Physics, o: &State, target: &State, d: Dir) -> Option<Verd
 /// The origin's choice, from its state and its tripling's published proposals: one of them,
 /// weighted by how directly its heading points there and drawn with its seed, or none.
 pub fn choice(physics: &Physics, o: &State, ccw: &State, cw: &State) -> Option<(Side, Verdict)> {
-    // A cell with a proposal out has its particle or its capacity tied up in it. Tied up in being
-    // struck, its particle can still deflect as origin this phase, but not transfer away; a cell
-    // with capacity (air) may be receiving, so it makes no choice at all.
-    let committed = o.proposal.is_some();
-    if !o.material.moves() || committed {
+    // A proposal out ties up what it deals in: a cell with capacity (air) stays to be displaced, and
+    // a particle that moves stays, its motion reserved, to be struck. Either way it makes no choice.
+    if !o.material.moves() || o.proposal.is_some() {
         return None;
     }
-    let open = |v: Option<Verdict>| v.filter(|&v| !(committed && v == Verdict::Accepted));
     let (a, b) = (o.velocity.ccw(), o.velocity.cw());
-    let pa = open(proposal(physics, o, ccw, a));
-    let pb = open(proposal(physics, o, cw, b));
+    let pa = proposal(physics, o, ccw, a);
+    let pb = proposal(physics, o, cw, b);
     let w_ccw = if pa.is_some() { o.velocity.alignment(Side::Ccw) } else { 0 };
     let w_cw = if pb.is_some() { o.velocity.alignment(Side::Cw) } else { 0 };
     let total = w_ccw + w_cw;
@@ -176,39 +173,13 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics, height: i64) -> (St
             report.deflected = true;
         }
     }
-    // The apex: a particle in flight whose speed can no longer pay for a climb toward either of its
-    // targets, and that nothing else moved, turns over: gravity reverses its rise, its speed kept, as
-    // a ball tossed up comes back down. A particle packed in, with no room toward either target, isn't
-    // in flight: its rise is a push it's waiting to pass on, and it keeps it.
-    let (a, b) = (me.velocity.ccw(), me.velocity.cw());
-    if !report.received
-        && !struck
-        && !report.deflected
-        && live.material == me.material
-        && me.material.moves()
-        && me.velocity.momentum > 0
-        && !physics.climbs(me.material, me.velocity, a)
-        && !physics.climbs(me.material, me.velocity, b)
-        && [a, b].iter().any(|&d| physics.transfers(me.material, seen[d as usize].material))
-    {
-        let h = (HEADINGS as i32 / 2 - me.velocity.heading as i32).rem_euclid(HEADINGS as i32);
-        live.velocity = Velocity { heading: h as u16, ..me.velocity };
-    }
     if struck || report.deflected {
         let before = physics.kinetic(me.material, me.velocity) as i64;
         if dv != (0, 0) {
             live.velocity = live.velocity.impelled(dv.0, dv.1, lean(&me));
         }
         let held = live.energy as i64;
-        let mut settled = 0;
-        if report.deflected && !struck && physics.slip(live.material) < 256 {
-            // The rest point: a deflection too weak to beat gravity settles, heading down.
-            let moving = physics.kinetic(live.material, live.velocity) as i64;
-            live.velocity = physics.settled(live.velocity, lean(&me));
-            settled = moving - physics.kinetic(live.material, live.velocity) as i64;
-        }
-        // Free-flowing energy takes what my shares assumed and my kinetic energy did not show:
-        // drag's part, and the difference where two deflections met on my particle or it settled.
+        // Free-flowing energy takes what my shares assumed and my kinetic energy did not show.
         let mut after = physics.kinetic(live.material, live.velocity) as i64;
         // Where impulses met on my particle (struck and deflecting at once), their sum can ask for
         // more kinetic energy than my shares and my free-flowing energy hold. My particle takes
@@ -225,27 +196,27 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics, height: i64) -> (St
         // deflections each taking from the same motion), the books are short: count it.
         report.ledger.shortfall += (after - affordable).max(0);
         live.energy = (affordable - after).max(0) as u32;
-        report.ledger.settled += settled;
-        report.ledger.impact += live.energy as i64 - held - settled;
+        report.ledger.impact += live.energy as i64 - held;
+    }
+    // Gravity on a particle that stayed: at its apex, its rise turns over (`Physics::apex`).
+    if live.material.moves() && !report.received {
+        let room = [live.velocity.ccw(), live.velocity.cw()]
+            .map(|d| physics.transfers(live.material, seen[d as usize].material));
+        live.velocity = physics.apex(live.material, live.velocity, room);
     }
 
     // Evolve: no natural proposals yet.
 
     // Propose: author one proposal to a neighbor whose tripling includes me: to take its particle
     // where I have room for it, or, holding a particle that moves, to be struck by it where it is
-    // closing on me. Selected by how directly it points at me, times its mass.
-    // A particle that can move on doesn't tie itself up: it proposes only while its own tripling
-    // offers it nowhere to transfer (a climb it can't pay for counts as nowhere).
-    let open = live.material.moves()
-        && [live.velocity.ccw(), live.velocity.cw()].iter().any(|&d| {
-            physics.transfers(live.material, seen[d as usize].material)
-                && physics.climbs(live.material, live.velocity, d)
-        });
-    if !live.material.is_static() && !open {
-        // Every other phase or so, by my seed, my particle listens for strikes; otherwise it's free
-        // to act as origin, so a crowd that's always being struck still moves.
-        let listen = mix(me.seed ^ SALT_LISTEN) & 1 == 1;
-        let mut weights = [0u32; 6];
+    // closing on me. Selected by how directly it points at me, times its mass. A particle that moves
+    // has its own option too, to stay free to act as origin, weighted as a neighbor pointing straight
+    // at me with my mass: a proposal ties my particle up, so I weigh it against my own motion.
+    if !live.material.is_static() {
+        let mut weights = [0u32; 7];
+        if live.material.moves() {
+            weights[6] = SECTOR * physics.mass(live.material).max(1);
+        }
         for d in Dir::ALL {
             let n = &seen[d as usize];
             if !n.material.moves() {
@@ -254,13 +225,15 @@ pub fn next(me: State, seen: &[State; 6], physics: &Physics, height: i64) -> (St
             let at = d.opposite(); // me, relative to the neighbor
             if let Some(side) = n.velocity.side_of(at)
                 && (physics.transfers(n.material, live.material)
-                    || (listen && live.material.moves() && physics.closing(n.velocity, live.velocity, at) > 0))
+                    || (live.material.moves() && physics.closing(n.velocity, live.velocity, at) > 0))
             {
                 weights[d as usize] = n.velocity.alignment(side) * physics.mass(n.material).max(1);
             }
         }
         debug_assert!(weights.iter().all(|&w| w <= SECTOR * 16));
-        if let Some(i) = crate::selection::select(&weights, mix(me.seed ^ SALT_PROPOSE)) {
+        if let Some(i) = crate::selection::select(&weights, mix(me.seed ^ SALT_PROPOSE))
+            && i < 6
+        {
             live.proposal = Some(Dir::ALL[i]);
         }
     }

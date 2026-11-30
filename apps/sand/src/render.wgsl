@@ -25,6 +25,8 @@ struct View {
     threshold1: u32,
     // Each centre in .xy (a uniform array's stride is 16 bytes); the origin in ghost[0].zw.
     ghost: array<vec4<i32>, 4>,
+    // The focus: cells farther than .z hexes from axial .xy draw dimmed, when .w is 1.
+    focus: vec4<i32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -150,6 +152,14 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // Edges: darker within a virtual pixel of the cell's sides.
     if inset < 1.0 && s >= 3.0 {
         c = c * (1.0 - view.edges);
+    }
+
+    // The focus: outside it, cells sink toward the backdrop.
+    if view.focus.w == 1 {
+        let d = a - view.focus.xy;
+        if max(max(abs(d.x), abs(d.y)), abs(d.x + d.y)) > view.focus.z {
+            c = c * 0.28;
+        }
     }
 
     // The ghost: the brush's pending stamp, washed toward its material and lightened.

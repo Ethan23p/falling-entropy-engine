@@ -21,12 +21,10 @@ pub struct Ledger {
     pub drag: i64,
     /// The speed limit and rounding on moves: motion gravity offered that the particle didn't take.
     pub limit: i64,
-    /// Deflections, net: inelastic hits, the speed limit, rounding (negative where rounding gave).
+    /// Deflections, net: what bounces didn't return, the speed limit, rounding (negative where rounding gave).
     pub impact: i64,
     /// Air a substantial particle displaced.
     pub displaced: i64,
-    /// Motion a deflected particle gave up coming to rest.
-    pub settled: i64,
     /// Motion impulses asked of a particle that nothing paid for: never existed, so it changes
     /// nothing, but it's motion the sim refused.
     pub trimmed: i64,
@@ -40,7 +38,7 @@ impl Ledger {
 
     /// Motion turned to free-flowing energy, net.
     pub fn heated(&self) -> i64 {
-        self.drag + self.limit + self.impact + self.displaced + self.settled
+        self.drag + self.limit + self.impact + self.displaced
     }
 }
 
@@ -54,7 +52,6 @@ impl AddAssign for Ledger {
         self.limit += o.limit;
         self.impact += o.impact;
         self.displaced += o.displaced;
-        self.settled += o.settled;
         self.trimmed += o.trimmed;
     }
 }

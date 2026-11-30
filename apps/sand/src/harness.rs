@@ -31,6 +31,8 @@ usage:
       --cell PX         pixels across each hexagon (default 4)
       --tag NAME        written as <scene>-<tag>.png, to keep runs side by side
       --out DIR         where strips go (default target/strips)
+      --heat            run v02 (the kinetic sim, CPU) and draw each cell's motion as a heatmap:
+                        kinetic energy, log scale, with a tick along each heading
   cargo run -p sand -- bench
       measures feel on the CPU reference; compares with target/bench.txt and updates it";
 
@@ -61,6 +63,7 @@ struct StripArgs {
     cell: u32,
     tag: Option<String>,
     out: PathBuf,
+    heat: bool,
 }
 
 fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
@@ -75,6 +78,7 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
         cell: 4,
         tag: None,
         out: PathBuf::from("target/strips"),
+        heat: false,
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -98,6 +102,7 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
             "--cell" => a.cell = value()?.parse().map_err(|_| "bad --cell")?,
             "--tag" => a.tag = Some(value()?),
             "--out" => a.out = PathBuf::from(value()?),
+            "--heat" => a.heat = true,
             "all" => a.scenes.extend(scenes::ALL.iter().filter(|s| s.name != "empty")),
             name if !name.starts_with("--") => {
                 let known = scenes::names().join(", ");
@@ -143,7 +148,12 @@ fn strip(args: &[String]) -> Result<(), String> {
         let mut fired: Vec<Option<f32>> = vec![None; a.when.len()];
         let mut captures = Vec::new();
 
-        loop {
+        if a.heat {
+            captures = heat::captures(scene, a.size, &times, end, a.cell);
+        }
+        // The v01 run: skipped for a heatmap, which ran above.
+        #[allow(clippy::while_immutable_condition)]
+        while !a.heat {
             let m = run.metrics();
             let seconds = run.phase as f32 / rate;
             let mut caught: Vec<Option<String>> = Vec::new();
@@ -173,7 +183,10 @@ fn strip(args: &[String]) -> Result<(), String> {
         }
 
         let mut header = vec![
-            (Style::Title, format!("{} — {}", scene.name, scene.about)),
+            (
+                Style::Title,
+                format!("{} — {}{}", scene.name, scene.about, if a.heat { " · v02 motion heatmap" } else { "" }),
+            ),
             (Style::Note, a.note.clone()),
             (Style::Detail, {
                 let mut d = format!("{}×{} cells · {} phases/s", a.size.0, a.size.1, rate);
@@ -255,7 +268,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let look = Look { size, texel: 1.0, origin: [0.0, 0.0], edges: 0.22, bricks: false, ghost: None };
+        let look = Look { size, texel: 1.0, origin: [0.0, 0.0], edges: 0.22, bricks: false, ghost: None, focus: None };
         let clear = Some(wgpu::Color { r: 0.031, g: 0.035, b: 0.047, a: 1.0 });
         lattice.render(&self.queue, &self.pipelines, &mut encoder, &view, &look, [0, 0, width, height], clear);
         encoder.copy_texture_to_buffer(
@@ -492,4 +505,181 @@ fn bench() -> Result<(), String> {
     std::fs::write(path, saved).map_err(|e| e.to_string())?;
     println!("\nsaved to {}", path.display());
     Ok(())
+}
+
+// The v02 motion heatmap
+
+mod heat {
+    use image::{Rgba, RgbaImage};
+    use scenes::Scene;
+    use sim::Material;
+    use sim::kinetic::World;
+
+    use super::Capture;
+
+    const SQRT3: f32 = 1.732_050_8;
+    /// The top of the color scale: the most kinetic energy any particle can hold (mass 5 at
+    /// momentum 100, in half units). Fixed, so frames and runs compare.
+    const TOP: f32 = 5.0 * 100.0 * 100.0;
+
+    /// Runs `scene` on v02, capturing a heatmap at each of `times` (phase, seconds), up to `end`.
+    pub fn captures(
+        scene: &'static Scene,
+        size: (i32, i32),
+        times: &[(u32, f32)],
+        end: u32,
+        cell: u32,
+    ) -> Vec<Capture> {
+        let mut built = sim::World::new(size.0, size.1);
+        scene.build(&mut built);
+        let mut w = World::new(size.0, size.1);
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                w.paint(x, y, built.material(x, y));
+            }
+        }
+        let mut stamps = Vec::new();
+        let mut out = Vec::new();
+        for phase in 0..=end {
+            if let Some(&(_, seconds)) = times.iter().find(|&&(p, _)| p == phase) {
+                out.push(Capture { phase, seconds, trigger: None, metrics: metrics(&w), image: draw(&w, cell) });
+            }
+            stamps.clear();
+            scene.stamps(phase, size.0, size.1, &mut stamps);
+            for s in &stamps {
+                for y in 0..size.1 {
+                    for x in 0..size.0 {
+                        let (dx, dy) = (x as f32 - s.x, y as f32 + 0.5 * (x & 1) as f32 - s.y);
+                        let here = w.material(x, y);
+                        if dx * dx + dy * dy <= s.radius * s.radius
+                            && here != s.material
+                            && !here.is_static()
+                            && !here.is_substantial()
+                        {
+                            w.paint(x, y, s.material);
+                        }
+                    }
+                }
+            }
+            w.step();
+        }
+        out
+    }
+
+    /// The motion's shape: its total, how much of it the 10 most energetic particles hold, and the
+    /// fastest particle.
+    fn metrics(w: &World) -> String {
+        let mut ke: Vec<(u32, Material)> = Vec::new();
+        let mut fastest = 0;
+        for y in 0..w.height() {
+            for x in 0..w.width() {
+                let c = w.cell(x, y);
+                ke.push((w.physics.kinetic(c.material, c.velocity), c.material));
+                fastest = fastest.max(c.velocity.momentum);
+            }
+        }
+        let total: u64 = ke.iter().map(|&(k, _)| k as u64).sum();
+        let of = |m: Material| ke.iter().filter(|&&(_, n)| n == m).map(|&(k, _)| k as u64).sum::<u64>();
+        let (water, sand) = (of(Material::Water), of(Material::Sand));
+        ke.sort_by_key(|k| std::cmp::Reverse(k.0));
+        let top10: u64 = ke.iter().take(10).map(|&(k, _)| k as u64).sum();
+        let share = (100 * top10).checked_div(total).unwrap_or(0);
+        format!(
+            "motion {total} (water {}, sand {}) · top 10 hold {share}% · fastest p {fastest} · heat {}",
+            water,
+            sand,
+            w.free_energy()
+        )
+    }
+
+    /// Each cell a flat-topped hexagon, `cell` pixels corner to corner, odd columns half a cell
+    /// lower: its material as a dark tint, its particle's kinetic energy as heat on a log scale, and a
+    /// tick from its center along its heading, longer with more momentum.
+    fn draw(w: &World, cell: u32) -> RgbaImage {
+        let s = cell as f32 * 0.5;
+        let width = (s * (1.5 * (w.width() - 1).max(0) as f32 + 2.0)).ceil() as u32;
+        let height = (s * SQRT3 * (w.height() as f32 + 0.5)).ceil() as u32;
+        let mut img = RgbaImage::from_pixel(width, height, Rgba([8, 9, 12, 255]));
+        for y in 0..w.height() {
+            for x in 0..w.width() {
+                let c = w.cell(x, y);
+                let (cx, cy) = (s * (1.0 + 1.5 * x as f32), s * SQRT3 * (y as f32 + 0.5 + 0.5 * (x & 1) as f32));
+                let ke = w.physics.kinetic(c.material, c.velocity) as f32;
+                let color = if ke > 0.0 { ramp((1.0 + ke).ln() / (1.0 + TOP).ln()) } else { tint(c.material) };
+                let (x0, x1) = ((cx - s).floor().max(0.0) as u32, ((cx + s).ceil() as u32).min(width));
+                let (y0, y1) = ((cy - s).floor().max(0.0) as u32, ((cy + s).ceil() as u32).min(height));
+                // A rim in the material's own color, the heat inside it, a pixel of gap between cells.
+                let inside = |px: u32, py: u32, r: f32| {
+                    let (dx, dy) = ((px as f32 + 0.5 - cx).abs(), (py as f32 + 0.5 - cy).abs());
+                    dy <= r * SQRT3 / 2.0 && SQRT3 * dx + dy <= SQRT3 * r
+                };
+                let rim = rim(c.material);
+                let (outer, inner) = (s - 0.7, (s * 0.72).min(s - 2.5));
+                for py in y0..y1 {
+                    for px in x0..x1 {
+                        let c = if inside(px, py, inner) {
+                            color
+                        } else if inside(px, py, outer) {
+                            rim
+                        } else {
+                            continue;
+                        };
+                        img.put_pixel(px, py, Rgba([c[0], c[1], c[2], 255]));
+                    }
+                }
+                if c.material.moves() && c.velocity.momentum > 0 {
+                    // Clockwise from up, 64 steps a sixth of a turn.
+                    let a = c.velocity.heading as f32 / 384.0 * std::f32::consts::TAU;
+                    let len = s * 0.95 * (c.velocity.momentum as f32 / 100.0).sqrt().max(0.25);
+                    let steps = (len * 2.0).ceil() as i32;
+                    for i in 0..=steps {
+                        let t = i as f32 / steps as f32 * len;
+                        let (px, py) = (cx + a.sin() * t, cy - a.cos() * t);
+                        if px >= 0.0 && py >= 0.0 && (px as u32) < width && (py as u32) < height {
+                            img.put_pixel(px as u32, py as u32, Rgba([235, 240, 255, 255]));
+                        }
+                    }
+                }
+            }
+        }
+        img
+    }
+
+    /// A particle at rest, or no particle: its material, dark.
+    fn tint(m: Material) -> [u8; 3] {
+        match m {
+            Material::Vacuum => [8, 9, 12],
+            Material::Air => [22, 26, 34],
+            Material::Water => [18, 32, 70],
+            Material::Sand => [70, 58, 30],
+            _ => [52, 52, 58],
+        }
+    }
+
+    /// What a cell holds, as its rim: water blue, sand tan, air gray.
+    fn rim(m: Material) -> [u8; 3] {
+        match m {
+            Material::Vacuum => [8, 9, 12],
+            Material::Air => [70, 76, 90],
+            Material::Water => [60, 120, 230],
+            Material::Sand => [215, 180, 100],
+            _ => [120, 120, 128],
+        }
+    }
+
+    /// Heat, 0..=1: deep purple through red and orange to pale yellow.
+    fn ramp(t: f32) -> [u8; 3] {
+        let stops: [(f32, [f32; 3]); 5] = [
+            (0.0, [40.0, 12.0, 80.0]),
+            (0.3, [120.0, 28.0, 110.0]),
+            (0.55, [215.0, 60.0, 60.0]),
+            (0.8, [250.0, 150.0, 40.0]),
+            (1.0, [252.0, 250.0, 170.0]),
+        ];
+        let t = t.clamp(0.0, 1.0);
+        let i = stops.windows(2).position(|w| t <= w[1].0).unwrap_or(3);
+        let ((t0, a), (t1, b)) = (stops[i], stops[i + 1]);
+        let f = (t - t0) / (t1 - t0);
+        [0, 1, 2].map(|k| (a[k] + (b[k] - a[k]) * f) as u8)
+    }
 }
