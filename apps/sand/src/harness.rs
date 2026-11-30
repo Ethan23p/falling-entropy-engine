@@ -202,11 +202,21 @@ fn strip(args: &[String]) -> Result<(), String> {
         let png = a.out.join(format!("{name}.png"));
         compose(&font, &header, &captures).save(&png).map_err(|e| e.to_string())?;
         let mut txt: String = header.iter().map(|(_, t)| format!("{t}\n")).collect();
+        let mut labels = String::new();
         for c in &captures {
             let label = c.trigger.as_deref().map(|t| format!(" [{t}]")).unwrap_or_default();
-            txt += &format!("{:>6.1} s  phase {:>5}{label}  {}\n", c.seconds, c.phase, c.metrics);
+            labels += &format!("{:>6.1} s  phase {:>5}{label}  {}\n", c.seconds, c.phase, c.metrics);
         }
+        txt += &labels;
         std::fs::write(png.with_extension("txt"), &txt).map_err(|e| e.to_string())?;
+        // The frames on their own too, for the viewer to step through.
+        let frames = png.with_extension("frames");
+        let _ = std::fs::remove_dir_all(&frames);
+        std::fs::create_dir_all(&frames).map_err(|e| e.to_string())?;
+        for (i, c) in captures.iter().enumerate() {
+            c.image.save(frames.join(format!("{i:02}.png"))).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(frames.join("labels.txt"), &labels).map_err(|e| e.to_string())?;
         print!("{}{txt}", format_args!("wrote {}\n", png.display()));
     }
     let page = viewer::write(&a.out)?;

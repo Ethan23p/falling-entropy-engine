@@ -23,14 +23,30 @@ pub fn write(dir: &Path) -> Result<PathBuf, String> {
         let name = png.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let log = std::fs::read_to_string(png.with_extension("txt")).unwrap_or_default();
-        let bytes = std::fs::read(png).map_err(|e| e.to_string())?;
-        let src = format!("data:image/png;base64,{}", base64(&bytes));
+        // Each frame with its label; a strip from before frames were kept is one frame, the strip.
+        let dir = png.with_extension("frames");
+        let labels = std::fs::read_to_string(dir.join("labels.txt")).unwrap_or_default();
+        let labels: Vec<&str> = labels.lines().collect();
+        let mut frames: Vec<(PathBuf, String)> = (0..labels.len())
+            .map(|i| (dir.join(format!("{i:02}.png")), labels[i].trim().to_string()))
+            .take_while(|(p, _)| p.exists())
+            .collect();
+        let head_lines = log.lines().count().saturating_sub(frames.len());
+        let head: Vec<&str> = log.lines().take(if frames.is_empty() { usize::MAX } else { head_lines }).collect();
+        if frames.is_empty() {
+            frames.push((png.clone(), String::new()));
+        }
+        let mut list = String::new();
+        for (path, label) in &frames {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let src = format!("data:image/png;base64,{}", base64(&bytes));
+            list += &format!("{{\"label\":{},\"png\":{}}},", quote(label), quote(&src));
+        }
         json += &format!(
-            "{{\"name\":{},\"id\":{},\"log\":{},\"png\":{}}},\n",
+            "{{\"name\":{},\"id\":{},\"head\":{},\"frames\":[{list}]}},\n",
             quote(&name),
             quote(&id),
-            quote(log.trim_end()),
-            quote(&src)
+            quote(&head.join("\n"))
         );
     }
     json += "]";
