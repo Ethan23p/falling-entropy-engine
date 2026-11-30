@@ -1,7 +1,7 @@
 //! The process demo (a mode of the doc's View): one neighborhood of v02, large, to step through
 //! phase by phase. A small lattice runs v02 on the CPU; the center cell's neighborhood is lit and
 //! the rest dimmed; an arrow over each particle shows its velocity, turned along its heading and
-//! stretched with its momentum. Below it, a bar: back a phase, step a phase, play or pause, reset.
+//! colored by its momentum, yellow to red. Below it, a bar: back a phase, step a phase, play or pause, reset.
 //! The brush paints into it as into the main lattice.
 
 use engine::glam::Vec2;
@@ -230,29 +230,36 @@ pub fn draw(shapes: &mut Shapes, demo: &Demo, fit: &Fit, bar: Rect, s: Screen) {
     }
 }
 
-/// An arrow from `c` along `heading` (clockwise from up, 64 steps a sixth of a turn), its length
-/// growing with `momentum`: a stub at 1, two hexagons across at the maximum.
+/// An arrow through `c`, centered on it, along `heading` (clockwise from up, 64 steps a sixth of a turn), colored by
+/// `momentum` from yellow to red. The scale is logarithmic, `ln(1 + p) / ln(101)`, so the slow
+/// motion a pool holds (p of 5 to 20) still spreads across the range, and the cap (100) is red.
 fn arrow(shapes: &mut Shapes, c: Vec2, hex: f32, heading: u16, momentum: u8, lit: bool) {
     let a = heading as f32 / 384.0 * std::f32::consts::TAU;
     let dir = Vec2::new(a.sin(), -a.cos());
-    let len = hex * (0.35 + 1.65 * momentum as f32 / 100.0);
-    let alpha = if lit { 1.0 } else { 0.45 };
-    let head = hex * 0.32;
-    let tip = c + dir * len;
-    // A dark outline under a light arrow, so it reads on any material.
-    for (thick, color) in [(hex * 0.2, rgba(0x0b0c10, 0.85 * alpha)), (hex * 0.12, rgba(0xf6f1e4, alpha))] {
-        let shaft = (len - head * 0.6).max(thick);
+    let len = hex * 1.5;
+    let thick = hex * 0.07;
+    let head = hex * 0.28;
+    let t = (1.0 + momentum as f32).ln() / 101f32.ln();
+    let color = rgba(heat(t), if lit { 1.0 } else { 0.45 });
+    let shaft = len - head * 0.4;
+    let tail = c - dir * len * 0.5;
+    shapes
+        .rounded_rect(tail + dir * shaft * 0.5, Vec2::new(shaft, thick), thick * 0.5, color)
+        .rotate(dir.y.atan2(dir.x));
+    // The head: two strokes swept back from the tip.
+    let tip = tail + dir * len;
+    for side in [-1.0f32, 1.0] {
+        let back = Vec2::from_angle(side * 2.6).rotate(dir);
         shapes
-            .rounded_rect(c + dir * shaft * 0.5, Vec2::new(shaft, thick), thick * 0.5, color)
-            .rotate(dir.y.atan2(dir.x));
-        // The head: two strokes swept back from the tip.
-        for side in [-1.0f32, 1.0] {
-            let back = Vec2::from_angle(side * 2.5).rotate(dir);
-            shapes
-                .rounded_rect(tip + back * head * 0.5, Vec2::new(head, thick), thick * 0.5, color)
-                .rotate(back.y.atan2(back.x));
-        }
-        // A dot at the particle's center.
-        shapes.circle(c, thick * 0.9, color);
+            .rounded_rect(tip + back * head * 0.5, Vec2::new(head, thick), thick * 0.5, color)
+            .rotate(back.y.atan2(back.x));
     }
+}
+
+/// Yellow at 0, through orange, to red at 1, as 0xRRGGBB.
+fn heat(t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let g = (0xe8 as f32 * (1.0 - t) + 0x24 as f32 * t) as u32;
+    let b = (0x40 as f32 * (1.0 - t) + 0x1c as f32 * t) as u32;
+    0xff0000 | g << 8 | b
 }
