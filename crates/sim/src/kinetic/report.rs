@@ -135,3 +135,100 @@ fn report_kinetic_scenes() {
     let _ = std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap());
     let _ = std::fs::write(path, file);
 }
+
+/// A trace of sand poured onto a pool, every 40 phases: where the grains' push goes.
+/// `cargo test -p sim trace_sand_into_pool -- --ignored --nocapture 2>&1 | grep trace`
+#[test]
+#[ignore]
+fn trace_sand_into_pool() {
+    use crate::Dir;
+    let mut w = World::new(24, 16);
+    if let Ok(g) = std::env::var("G") {
+        w.physics.gravity = g.parse().unwrap();
+    }
+    for (x, y) in cells(&World::new(24, 16)).filter(|&(_, y)| y >= 10) {
+        w.paint(x, y, Material::Water);
+    }
+    let up = |s: &super::State| {
+        let h = s.velocity.heading as u32;
+        let hs = super::velocity::HEADINGS;
+        s.velocity.momentum > 0 && (h < hs / 4 || h > 3 * hs / 4)
+    };
+    for p in 0..4000u32 {
+        if p % 8 == 0 && p < 240 {
+            w.paint(12, 0, Material::Sand);
+        }
+        w.step();
+        if p % 200 == 199 {
+            let (mut wke, mut wmoving, mut wup, mut surf_up, mut committed, mut sand_ke, mut sand_moving) =
+                (0u64, 0, 0, 0, 0, 0u64, 0);
+            let (mut surf_n, mut surf_ke, mut surf_max) = (0u32, 0u64, 0u8);
+            for (x, y) in cells(&w) {
+                let s = w.cell(x, y);
+                let ke = w.physics.kinetic(s.material, s.velocity) as u64;
+                match s.material {
+                    Material::Water => {
+                        wke += ke;
+                        wmoving += (s.velocity.momentum > 0) as u32;
+                        wup += up(&s) as u32;
+                        committed += s.proposal.is_some() as u32;
+                        // surface water: something with room above it
+                        let above = [Dir::Up, Dir::UpLeft, Dir::UpRight].iter().any(|&d| {
+                            let (nx, ny) = crate::lattice::neighbor(x, y, d);
+                            w.in_bounds(nx, ny) && w.physics.has_capacity(w.material(nx, ny))
+                        });
+                        surf_up += (above && up(&s)) as u32;
+                        if above {
+                            surf_n += 1;
+                            surf_ke += ke;
+                            surf_max = surf_max.max(s.velocity.momentum);
+                        }
+                    }
+                    Material::Sand => {
+                        sand_ke += ke;
+                        sand_moving += (s.velocity.momentum > 0) as u32;
+                    }
+                    _ => {}
+                }
+            }
+            let sand_in = cells(&w).filter(|&(x, y)| y >= 10 && w.material(x, y) == Material::Sand).count();
+            let water_up = cells(&w).filter(|&(x, y)| y < 10 && w.material(x, y) == Material::Water).count();
+            eprintln!(
+                "trace p{:4} sand_in {sand_in:2} water_up {water_up:2} | water ke {wke:6} moving {wmoving:3} heading_up {wup:3} surface_up {surf_up:2} committed {committed:3} | sand ke {sand_ke:6} moving {sand_moving:2} | surface {surf_n} ke {surf_ke} max p {surf_max} | heat {}",
+                p + 1,
+                w.free_energy()
+            );
+            if [79, 119, 159, 239].contains(&p) {
+                eprint!(
+                    "{}",
+                    ascii_of(&w)
+                        .lines()
+                        .skip(5)
+                        .map(|l| format!(
+                            "{l}
+"
+                        ))
+                        .collect::<String>()
+                );
+            }
+        }
+    }
+    eprintln!("trace final\n{}", ascii_of(&w));
+}
+
+fn ascii_of(w: &World) -> String {
+    (0..w.height())
+        .map(|y| {
+            let row: String = (0..w.width())
+                .map(|x| match w.material(x, y) {
+                    Material::Vacuum => ' ',
+                    Material::Air => '.',
+                    Material::Water => '~',
+                    Material::Sand => '#',
+                    _ => '@',
+                })
+                .collect();
+            format!("trace |{row}|\n")
+        })
+        .collect()
+}

@@ -196,6 +196,19 @@ impl Physics {
     /// return becomes free-flowing energy, split between origin and target. `leans` breaks a velocity
     /// landing precisely on a neighbor, for the origin and the target.
     pub fn deflected(&self, origin: &State, d: Dir, target: Option<&State>, leans: (bool, bool)) -> Deflection {
+        // The mass gradient: a heavier particle at rest has offered its momentum on and chills. It is
+        // inert to a lighter one, which reflects off it as off something static. Either way round.
+        // At rest: its motion couldn't lift it half a cell (squared momentum below `gravity`).
+        let inert = |a: &State, b: &State| {
+            (a.velocity.momentum as u32).pow(2) < self.gravity && self.mass(a.material) > self.mass(b.material)
+        };
+        if let Some(t) = target
+            && inert(origin, t)
+        {
+            let x = self.deflected(t, d.opposite(), None, (leans.1, leans.0));
+            return Deflection { target_dv: x.origin_dv, target_share: x.origin_share, ..Deflection::default() };
+        }
+        let target = target.filter(|t| !inert(t, origin));
         let n = AXIAL[d as usize];
         let v1 = origin.velocity.vector();
         let v2 = target.map_or((0, 0), |t| t.velocity.vector());
