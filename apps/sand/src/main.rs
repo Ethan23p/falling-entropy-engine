@@ -8,7 +8,8 @@
 //! and its sim: v02, the kinetic sim, on the CPU (`kinetic`), or v01 on the GPU. The toy cases run v01.
 //!
 //! Native: `cargo run -p sand [-- --scene NAME] [--demo]`. Web: `trunk serve` from this folder, with
-//! `?scene=NAME` to start in a scene, `?demo` in the process demo (`demo`). The harness: `cargo run -p sand -- strip|bench ...`.
+//! `?scene=NAME` to start in a scene, `?demo` in the process demo (`demo`), `?zoo` in the implementation
+//! zoo (`zoo`), with `--zoo` natively. The harness: `cargo run -p sand -- strip|bench ...`.
 
 mod brush;
 mod demo;
@@ -19,6 +20,7 @@ mod kinetic;
 mod options;
 mod toys;
 mod view;
+mod zoo;
 
 use std::sync::LazyLock;
 
@@ -153,6 +155,11 @@ impl Config {
         self.demo == 1
     }
 
+    /// Whether the view shows the implementation zoo: an exhibit for each item of the design doc.
+    pub fn zoo(&self) -> bool {
+        self.demo == 2
+    }
+
     pub fn scene(&self) -> &'static Scene {
         &scenes::ALL[self.scene.min(scenes::ALL.len() - 1)]
     }
@@ -169,7 +176,9 @@ impl Tunable for Config {
             |c| &mut c.version,
         );
         s.group("Process demo")
-            .choice("demo", "View", &["Game", "Process demo (v02, one neighborhood)"], |c| &mut c.demo)
+            .choice("demo", "View", &["Game", "Process demo (v02, one neighborhood)", "Implementation zoo"], |c| {
+                &mut c.demo
+            })
             .choice("demo_setup", "Setup (resets)", &demo::SETUPS, |c| &mut c.demo_setup)
             .float("demo_rate", "Play speed", "phases/s", 0.25..=30.0, 0.25, |c| &mut c.demo_rate);
         s.group("Physics v02")
@@ -226,6 +235,11 @@ struct Game {
     demo: Option<demo::Demo>,
     demo_lattice: Option<Lattice>,
     demo_bar: Rect,
+    /// The implementation zoo: its exhibit, layout, and lattices (each with its size).
+    zoo: zoo::Zoo,
+    zoo_areas: zoo::Areas,
+    zoo_fits: Vec<Fit>,
+    zoo_lattices: Vec<Lattice>,
     /// What the lattice was built with, and whether a rebuild was asked for.
     built: (i32, usize, usize),
     rebuild: bool,
@@ -272,6 +286,10 @@ impl Game {
             demo: None,
             demo_lattice: None,
             demo_bar: Rect::new(Vec2::ZERO, Vec2::ZERO),
+            zoo: zoo::Zoo::default(),
+            zoo_areas: zoo::Areas::default(),
+            zoo_fits: Vec::new(),
+            zoo_lattices: Vec::new(),
             built: (0, 0, 0),
             rebuild: false,
             pending: 0,
@@ -310,6 +328,12 @@ impl Game {
     fn arrange(&mut self, frame: &Frame) {
         self.screen = frame.screen();
         self.layout = Layout::of(self.screen);
+        if self.tuner.current.zoo() {
+            self.zoo.ensure();
+            self.zoo_areas = self.zoo.areas(self.screen);
+            self.zoo_fits = self.zoo.fits(&self.zoo_areas, self.screen, self.tuner.current.hex_px);
+            return;
+        }
         let n = self.size();
         let mut area = self.layout.main;
         if self.tuner.current.demo() {
@@ -374,6 +398,20 @@ impl App for Game {
     }
 
     fn input(&mut self, input: Input, frame: &Frame) {
+        if self.tuner.current.zoo() {
+            let physics = self.tuner.current.kinetic();
+            let (a, s) = (self.zoo_areas, self.screen);
+            match input {
+                Input::Tap(p) => {
+                    self.zoo.tap(p, &a, &self.zoo_fits, s, physics);
+                }
+                Input::DragStart(p) => self.zoo.drag_start(p, &a),
+                Input::Drag(p) => self.zoo.drag(p, &a, s),
+                Input::DragEnd(_) => self.zoo.drag_end(),
+                _ => {}
+            }
+            return;
+        }
         let l = self.layout;
         match input {
             Input::Pointer(p) => match p.phase {
@@ -430,12 +468,19 @@ impl App for Game {
         {
             d.advance(dt, c.demo_rate, c.kinetic());
         }
+        if c.zoo() {
+            self.zoo.advance(dt, c.demo_rate, c.kinetic());
+        }
     }
 
     fn frame(&mut self, frame: &Frame, shapes: &mut Shapes) {
         self.arrange(frame);
         let l = self.layout;
         let c = &self.tuner.current;
+        if c.zoo() {
+            self.zoo.draw(shapes, &self.zoo_areas, &self.zoo_fits, self.screen);
+            return;
+        }
         options::draw(shapes, l.options, l.portrait, self.screen, c.tool, c.brush_size);
         let slots = self.toy_slots();
         toys::draw(shapes, &self.toys, &slots, l.toys, self.screen);
@@ -487,6 +532,64 @@ impl App for Game {
         let material = self.material();
         for placed in self.brush.held(frame.time, c.brush_hold, c.brush_repeat) {
             self.stamps.push(Stamp { shape: Shape::Polyhex(placed), material });
+        }
+
+        // The implementation zoo: the chosen exhibit's lattices, in place of everything else.
+        if c.zoo() {
+            self.stamps.clear();
+            self.pending = 0;
+            let runs = &self.zoo.runs;
+            let stale = self.zoo_lattices.len() != runs.len()
+                || runs
+                    .iter()
+                    .zip(&self.zoo_lattices)
+                    .any(|(r, l)| (r.world().width(), r.world().height()) != (l.width, l.height));
+            if stale {
+                self.zoo_lattices = runs
+                    .iter()
+                    .map(|r| Lattice::new(gpu.device, pipelines, &World::new(r.world().width(), r.world().height())))
+                    .collect();
+            }
+            let size = frame.size;
+            let whole = Rect::new(Vec2::ZERO, size);
+            let focus = self.zoo.focus().map(|(x, y)| (sim::to_axial(x, y), 1));
+            let mut clear = Some(BACKDROP);
+            for ((run, lattice), fit) in runs.iter().zip(&self.zoo_lattices).zip(&self.zoo_fits) {
+                run.kinetic.upload(gpu.queue, lattice);
+                let look = Look {
+                    size: fit.size,
+                    texel: fit.texel,
+                    origin: fit.origin.into(),
+                    edges: c.hex_edges,
+                    bricks: false,
+                    ghost: None,
+                    focus,
+                };
+                lattice.render(
+                    gpu.queue,
+                    pipelines,
+                    encoder,
+                    target,
+                    &look,
+                    fit.rect().clip(&whole, size),
+                    clear.take(),
+                );
+            }
+            if clear.is_some() {
+                // Nothing to draw: an empty clip still clears the screen.
+                let lattice = self.lattice.as_ref().expect("lattice");
+                let look = Look {
+                    size: 1.0,
+                    texel: 1.0,
+                    origin: [0.0, 0.0],
+                    edges: c.hex_edges,
+                    bricks: false,
+                    ghost: None,
+                    focus: None,
+                };
+                lattice.render(gpu.queue, pipelines, encoder, target, &look, [0, 0, 0, 0], clear);
+            }
+            return true;
         }
 
         // The process demo: its own small v02 lattice, stepped by its bar, in place of the main one.
@@ -666,6 +769,13 @@ fn main() {
     let demo = std::env::args().any(|a| a == "--demo");
     if demo {
         tuner.current.demo = 1;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let zoo = web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|q| q.contains("zoo"));
+    #[cfg(not(target_arch = "wasm32"))]
+    let zoo = std::env::args().any(|a| a == "--zoo");
+    if zoo {
+        tuner.current.demo = 2;
     }
     if let Some(name) = named {
         match scenes::ALL.iter().position(|s| s.name.eq_ignore_ascii_case(&name)) {

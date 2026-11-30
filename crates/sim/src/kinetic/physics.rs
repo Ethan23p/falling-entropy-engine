@@ -104,16 +104,13 @@ impl Physics {
     }
 
     /// Whether a particle of `m` moving at `v` can make the move toward `d`: any move down, and a
-    /// climb only while its rising motion pays for the height (`gravity` per half-cell, per unit of
-    /// mass). A particle that can't climb has reached its apex.
+    /// climb while its motion pays for the height (`gravity` per half-cell, per unit of mass). A
+    /// step up and a step down are the lattice's way of carrying any motion that isn't straight
+    /// along a neighbor, a level one included, so a climb is paid from the motion as a whole, not
+    /// only its rising part. A particle that can't climb has reached its apex.
     pub fn climbs(&self, _m: Material, v: Velocity, d: Dir) -> bool {
         let drop = Self::drop(d);
-        if drop > 0 {
-            return true;
-        }
-        let (a, _) = Self::split(v);
-        let s = SECTOR as i64;
-        a < 0 && a * a >= self.gravity as i64 * -drop * s * s
+        drop > 0 || (v.momentum as i64).pow(2) >= self.gravity as i64 * -drop
     }
 
     /// Gravity on a move toward `d`: height turns into motion (or, on a climb, motion into height),
@@ -125,9 +122,21 @@ impl Physics {
         let p0 = v.momentum as i64;
         let p2 = (p0 * p0 + self.gravity as i64 * drop).max(0);
         let s = SECTOR as i64;
-        let (_, h) = Self::split(v);
+        let (a0, mut h) = Self::split(v);
         let hh = dot2(h, h) / 2;
-        let a = isqrt64((p2 * s * s - hh).max(0)) * drop.signum();
+        // The vertical part keeps its own direction; gravity changes only its size, a step down
+        // adding to it and a step up taking from it. A particle moving level has none, and a step
+        // down gives it some, downward. A step up the vertical part can't pay for comes out of the
+        // level part, leaving the particle level.
+        let up_or_down = if a0 != 0 { a0.signum() } else { drop.signum() };
+        let a2 = p2 * s * s - hh;
+        let a = if a2 >= 0 {
+            isqrt64(a2) * up_or_down
+        } else {
+            let (have, want) = (isqrt64(hh).max(1), isqrt64(p2 * s * s));
+            h = (h.0 * want / have, h.1 * want / have);
+            0
+        };
         let (nq, nr) = AXIAL[Dir::Down as usize];
         let heading =
             Velocity::of_vector((h.0 + a * nq as i64) as i32, (h.1 + a * nr as i64) as i32, v.heading, lean_cw).heading;
