@@ -17,6 +17,10 @@ pub struct Physics {
     /// The share of momentum a physical interaction keeps, in 256ths. The rest is drag, and its
     /// energy becomes free-flowing energy in the origin and the target.
     pub drag: u32,
+    /// The share of a push, in 256ths, a light particle passes to a particle of its own mass when it
+    /// deflects off it. Light matter juggles momentum: instead of handing the whole push on and
+    /// stopping dead, the origin passes this much and turns back with the rest of the energy.
+    pub pass: u32,
     /// Each material's mass, indexed by `Material as usize`.
     pub mass: [u32; 6],
 }
@@ -35,7 +39,7 @@ impl Default for Physics {
         ] {
             mass[m as usize] = v;
         }
-        Physics { gravity: 100, drag: 250, mass }
+        Physics { gravity: 100, drag: 250, pass: 128, mass }
     }
 }
 
@@ -226,7 +230,13 @@ impl Physics {
                 let j = m1 * m2 * (256 + e) * closing / (256 * (m1 + m2));
                 let k = |s: i64| m1 * m2 * g * s / (256 * (m1 + m2));
                 let f = (k(slide.0), k(slide.1));
-                ((j / m1, (f.0 / m1, f.1 / m1)), (j / m2, (f.0 / m2, f.1 / m2)))
+                let light = m1 == m2 && self.slip(origin.material) == 256;
+                match self.redirected(u1, u2, j / m2) {
+                    // Light on light: the origin is redirected, not stopped. The target takes `pass`
+                    // of the push; the origin turns back along the line with the energy left over.
+                    Some((j1, j2)) if light => ((j1, (f.0 / m1, f.1 / m1)), (j2, (f.0 / m2, f.1 / m2))),
+                    _ => ((j / m1, (f.0 / m1, f.1 / m1)), (j / m2, (f.0 / m2, f.1 / m2))),
+                }
             }
         };
         let origin_dv = ((-j1 * n.0 as i64 - f1.0) as i32, (-j1 * n.1 as i64 - f1.1) as i32);
@@ -244,6 +254,18 @@ impl Physics {
             None => (lost, 0),
         };
         Deflection { origin_dv, target_dv, origin_share: o_change + origin_gain, target_share: t_change + target_gain }
+    }
+
+    /// A deflection between equal masses that redirects the origin: the target's normal part gains
+    /// `pass` of the full push `push`; the origin's normal part turns back with what energy is left.
+    /// Returns the normal impulses (per unit mass) on origin and target, or none where the origin
+    /// would not come away from the target.
+    fn redirected(&self, u1: i64, u2: i64, push: i64) -> Option<(i64, i64)> {
+        let j2 = push * self.pass.min(256) as i64 / 256;
+        let u2_after = u2 + j2;
+        let left = u1 * u1 + u2 * u2 - u2_after * u2_after;
+        let u1_after = -isqrt64(left.max(0));
+        (left >= 0 && u1_after < u2_after).then_some((u1 - u1_after, j2))
     }
 
     /// How slippery a particle is, in 256ths: the share of closing momentum a deflection gives back
