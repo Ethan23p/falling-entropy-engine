@@ -4,7 +4,8 @@
 //! The View: a 128 by 128 lattice drawn as hexagons at a chosen render resolution, centred; the
 //! toy cases beside it, each in its own lattice; the options panel on the other side (`view`,
 //! `toys`, `options`). The Brush stamps random tetrahexes: press, release, hold to repeat (`brush`).
-//! The config panel tunes the physics, the rates and the view, and picks the main lattice's scene.
+//! The config panel tunes the physics, the rates and the view, and picks the main lattice's scene
+//! and its sim: v02, the kinetic sim, on the CPU (`kinetic`), or v01 on the GPU. The toy cases run v01.
 //!
 //! Native: `cargo run -p sand [-- --scene NAME]`. Web: `trunk serve` from this folder, with
 //! `?scene=NAME` to start in a scene. The harness: `cargo run -p sand -- strip|bench ...`.
@@ -13,6 +14,7 @@ mod brush;
 mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness;
+mod kinetic;
 mod options;
 mod toys;
 mod view;
@@ -55,12 +57,17 @@ pub struct Config {
     pub deflect_air: i32,
     pub deflect_water: i32,
     pub deflect_sand: i32,
+    pub version: usize,
+    pub v02_gravity: i32,
+    pub v02_drag: i32,
+    pub v02_max_phases: i32,
 }
 
 impl Default for Config {
     fn default() -> Self {
         use sim::Material::{Air, Sand, Vacuum, Water};
         let p = sim::Physics::default();
+        let k = sim::kinetic::Physics::default();
         let of = |m| p.of(m);
         Self {
             sim_rate: 240.0,
@@ -88,6 +95,10 @@ impl Default for Config {
             deflect_air: of(Air).deflect as i32,
             deflect_water: of(Water).deflect as i32,
             deflect_sand: of(Sand).deflect as i32,
+            version: 0,
+            v02_gravity: k.gravity as i32,
+            v02_drag: k.drag as i32,
+            v02_max_phases: 4,
         }
     }
 }
@@ -116,6 +127,20 @@ impl Config {
         p
     }
 
+    /// v02's physics: the defaults, with the tuned values.
+    pub fn kinetic(&self) -> sim::kinetic::Physics {
+        sim::kinetic::Physics {
+            gravity: self.v02_gravity.max(0) as u32,
+            drag: self.v02_drag.clamp(0, 256) as u32,
+            ..sim::kinetic::Physics::default()
+        }
+    }
+
+    /// Whether the main lattice runs v02, the kinetic sim, on the CPU.
+    pub fn v02(&self) -> bool {
+        self.version == 0
+    }
+
     pub fn scene(&self) -> &'static Scene {
         &scenes::ALL[self.scene.min(scenes::ALL.len() - 1)]
     }
@@ -125,7 +150,19 @@ impl Tunable for Config {
     const KEY: &'static str = "sand";
 
     fn schema(s: &mut Schema<Self>) {
-        s.group("Physics")
+        s.group("Version").choice(
+            "version",
+            "Main lattice's sim (rebuilds)",
+            &["v02 kinetic (CPU)", "v01 (GPU)"],
+            |c| &mut c.version,
+        );
+        s.group("Physics v02")
+            .int("v02_gravity", "Gravity: impulse per move, per mass", "", 0..=32, |c| &mut c.v02_gravity)
+            .int("v02_drag", "Drag: momentum a physical interaction keeps, in 256ths", "", 0..=256, |c| &mut c.v02_drag)
+            .int("v02_max_phases", "Most phases per render frame (the CPU's budget)", "", 1..=64, |c| {
+                &mut c.v02_max_phases
+            });
+        s.group("Physics v01")
             .int("gravity", "Gravity: impulse per move, per mass", "", 0..=1024, |c| &mut c.gravity)
             .int("ceiling", "Velocity ceiling: the magnitude impulses approach", "", 1..=8192, |c| &mut c.ceiling)
             .int("request_odds", "Requests: one proposal in this many (0: none)", "", 0..=64, |c| &mut c.request_odds)
@@ -167,8 +204,10 @@ struct Game {
     tuner: Tuner<Config>,
     pipelines: Option<Pipelines>,
     lattice: Option<Lattice>,
+    /// The main lattice's v02 world, when it runs v02.
+    kinetic: Option<kinetic::Kinetic>,
     /// What the lattice was built with, and whether a rebuild was asked for.
-    built: (i32, usize),
+    built: (i32, usize, usize),
     rebuild: bool,
     /// Phases owed since the last render frame, and phases run since the scene was built.
     pending: u32,
@@ -209,7 +248,8 @@ impl Game {
             tuner,
             pipelines: None,
             lattice: None,
-            built: (0, 0),
+            kinetic: None,
+            built: (0, 0, 0),
             rebuild: false,
             pending: 0,
             scene_phase: 0,
@@ -371,11 +411,12 @@ impl App for Game {
         let Some(pipelines) = self.pipelines.as_ref() else { return false };
         let c = self.tuner.current.clone();
         let n = self.size();
-        let wanted = (n, c.scene);
+        let wanted = (n, c.scene, c.version);
         if self.lattice.is_none() || self.rebuild || wanted != self.built {
             let mut world = World::new(n, n);
             c.scene().build(&mut world);
             self.lattice = Some(Lattice::new(gpu.device, pipelines, &world));
+            self.kinetic = c.v02().then(|| kinetic::Kinetic::of(&world));
             self.built = wanted;
             self.rebuild = false;
             self.scene_phase = 0;
@@ -398,6 +439,7 @@ impl App for Game {
         }
 
         let phases = self.pending.min(c.max_phases.max(1) as u32);
+        let v02_phases = self.pending.min(c.v02_max_phases.max(1) as u32);
         self.pending = 0;
         let physics = c.physics();
         let disc =
@@ -405,13 +447,20 @@ impl App for Game {
 
         // The main lattice: the scene's script for the phases this frame runs, with the player's stamps.
         let lattice = self.lattice.as_ref().expect("lattice");
+        let main_phases = if self.kinetic.is_some() { v02_phases } else { phases };
         self.script.clear();
-        for p in self.scene_phase..self.scene_phase + phases {
+        for p in self.scene_phase..self.scene_phase + main_phases {
             c.scene().stamps(p, lattice.width, lattice.height, &mut self.script);
         }
-        self.scene_phase += phases;
+        self.scene_phase += main_phases;
         self.stamps.extend(self.script.iter().map(disc));
-        lattice.simulate(gpu.queue, pipelines, encoder, &self.stamps, &physics, phases);
+        if let Some(k) = self.kinetic.as_mut() {
+            k.stamp(&self.stamps);
+            k.simulate(c.kinetic(), main_phases);
+            k.upload(gpu.queue, lattice);
+        } else {
+            lattice.simulate(gpu.queue, pipelines, encoder, &self.stamps, &physics, phases);
+        }
         self.stamps.clear();
         let size = frame.size;
         let whole = Rect::new(Vec2::ZERO, size);
