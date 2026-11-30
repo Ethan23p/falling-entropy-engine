@@ -272,11 +272,12 @@ impl Physics {
 
     /// Gravity on a particle that can't move: if both its targets are climbs its motion can't pay
     /// for, and one of them has room, it has reached its apex and its rise turns over, its speed
-    /// kept, as a ball tossed up comes back down. Packed in (no room), its rise is a push still to
+    /// kept (none, for a particle that arrived with nothing left), as a ball tossed up comes back
+    /// down. Packed in (no room), its rise is a push still to
     /// pass on, and it keeps it.
     pub fn apex(&self, m: Material, v: Velocity, room: [bool; 2]) -> Velocity {
         let climbs = [v.ccw(), v.cw()].map(|d| self.climbs(m, v, d));
-        if v.momentum == 0 || climbs.iter().any(|&c| c) || !room.iter().any(|&r| r) {
+        if climbs.iter().any(|&c| c) || !room.iter().any(|&r| r) {
             return v;
         }
         let h = (HEADINGS as i32 / 2 - v.heading as i32).rem_euclid(HEADINGS as i32);
