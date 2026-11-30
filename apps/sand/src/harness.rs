@@ -200,7 +200,8 @@ fn strip(args: &[String]) -> Result<(), String> {
             None => scene.name.to_string(),
         };
         let png = a.out.join(format!("{name}.png"));
-        compose(&font, &header, &captures).save(&png).map_err(|e| e.to_string())?;
+        let (strip, rects) = compose(&font, &header, &captures);
+        strip.save(&png).map_err(|e| e.to_string())?;
         let mut txt: String = header.iter().map(|(_, t)| format!("{t}\n")).collect();
         let mut labels = String::new();
         for c in &captures {
@@ -209,14 +210,13 @@ fn strip(args: &[String]) -> Result<(), String> {
         }
         txt += &labels;
         std::fs::write(png.with_extension("txt"), &txt).map_err(|e| e.to_string())?;
-        // The frames on their own too, for the viewer to step through.
-        let frames = png.with_extension("frames");
-        let _ = std::fs::remove_dir_all(&frames);
-        std::fs::create_dir_all(&frames).map_err(|e| e.to_string())?;
-        for (i, c) in captures.iter().enumerate() {
-            c.image.save(frames.join(format!("{i:02}.png"))).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(frames.join("labels.txt"), &labels).map_err(|e| e.to_string())?;
+        // Where each frame sits in the strip, as `x y width height<tab>label`, for the viewer.
+        let frames: String = rects
+            .iter()
+            .zip(labels.lines())
+            .map(|([x, y, w, h], l)| format!("{x} {y} {w} {h}\t{}\n", l.trim()))
+            .collect();
+        std::fs::write(png.with_extension("frames"), frames).map_err(|e| e.to_string())?;
         print!("{}{txt}", format_args!("wrote {}\n", png.display()));
     }
     let page = viewer::write(&a.out)?;
@@ -336,8 +336,9 @@ impl Style {
     }
 }
 
-/// The header patch on top, then each capture as a caption band over its frame.
-fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> RgbaImage {
+/// The header patch on top, then each capture as a caption band over its frame. Also returns
+/// where each frame landed, as x, y, width, height.
+fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> (RgbaImage, Vec<[u32; 4]>) {
     let frame_w = captures.iter().map(|c| c.image.width()).max().unwrap_or(0);
     let width = (frame_w + 2 * PAD).max(560);
     let line = |s: Style| (s.px() * 1.45) as u32;
@@ -354,6 +355,7 @@ fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> Rgb
     }
 
     let mut y = header_h + GAP;
+    let mut rects = Vec::new();
     for c in captures {
         fill(&mut img, 0, y, width, BAND_HEIGHT, BAND);
         let base = (y + BAND_HEIGHT) as f32 - 10.0;
@@ -365,10 +367,12 @@ fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> Rgb
         let right = font.width(&c.metrics, 16.0);
         font.draw(&mut img, width as f32 - PAD as f32 - right, base, 16.0, &c.metrics, GRAY);
         y += BAND_HEIGHT;
-        image::imageops::replace(&mut img, &c.image, ((width - c.image.width()) / 2) as i64, y as i64);
+        let x = (width - c.image.width()) / 2;
+        image::imageops::replace(&mut img, &c.image, x as i64, y as i64);
+        rects.push([x, y, c.image.width(), c.image.height()]);
         y += c.image.height() + GAP;
     }
-    img
+    (img, rects)
 }
 
 fn rgba(c: [u8; 3]) -> Rgba<u8> {

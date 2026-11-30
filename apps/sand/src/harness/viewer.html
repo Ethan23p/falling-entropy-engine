@@ -1,7 +1,7 @@
 <title>Sand Strips</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
-  /* One screen: a slim bar for the strip, the frame filling the rest, its label beneath. */
+  /* One screen: a slim bar for the strip, one frame cropped from it filling the rest, its label beneath. */
   :root {
     --bg: #f3f2ee; --stage: #e6e4dc; --fg: #1d1c19; --muted: #6b675d; --accent: #b0661c; --line: #d3d0c5;
     --ui: "Inter", system-ui, sans-serif; --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
@@ -25,7 +25,7 @@
   select { padding: 4px 6px; max-width: 9rem; }
   button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .stage { position: relative; min-height: 0; background: var(--stage); border-radius: 6px; overflow: hidden; }
-  .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
   .zone { position: absolute; left: 0; right: 0; height: 50%; border: 0; border-radius: 0; background: transparent; cursor: pointer;
     display: flex; justify-content: center; color: var(--fg); font-size: 22px; opacity: 0; transition: opacity .15s; }
   .zone:hover, .zone:focus-visible { opacity: .55; outline: none; }
@@ -47,7 +47,7 @@
   <select id="pick" aria-label="Jump to strip"></select>
 </header>
 <div class="stage">
-  <img id="img" alt="">
+  <canvas id="view" role="img"></canvas>
   <button class="zone up" id="up" type="button" aria-label="Previous frame">&uarr;</button>
   <button class="zone down" id="down" type="button" aria-label="Next frame">&darr;</button>
   <div class="dots" id="dots"></div>
@@ -60,21 +60,37 @@
 const STRIPS = /*STRIPS*/[];
 const $ = (id) => document.getElementById(id);
 let at = 0, frame = 0;
+const loaded = new Map();
+function image(s) {
+  if (!loaded.has(s.id)) {
+    const img = new Image();
+    img.onload = () => { if (STRIPS[at] === s) show(at, frame); };
+    img.src = s.png;
+    loaded.set(s.id, img);
+  }
+  return loaded.get(s.id);
+}
 function show(i, f) {
   if (!STRIPS.length) { $("name").textContent = "No strips yet"; return; }
   at = (i + STRIPS.length) % STRIPS.length;
   const s = STRIPS[at];
-  frame = Math.min(Math.max(f, 0), s.frames.length - 1);
-  const fr = s.frames[frame];
+  const frames = s.frames.length ? s.frames : [{ rect: null, label: "" }];
+  frame = Math.min(Math.max(f, 0), frames.length - 1);
+  const fr = frames[frame];
   const [title, ...rest] = s.head.split("\n");
   $("name").textContent = title || s.name;
   $("name").title = s.head;
   $("sub").textContent = rest.join(" · ");
   $("count").textContent = `${at + 1}/${STRIPS.length}`;
-  $("img").src = fr.png;
-  $("img").alt = `${s.name}, frame ${frame + 1} of ${s.frames.length}`;
-  $("label").textContent = `${frame + 1}/${s.frames.length}  ${fr.label.replace(/\s+/g, " ")}`;
-  $("dots").replaceChildren(...s.frames.map((_, k) => Object.assign(document.createElement("i"), { className: k === frame ? "on" : "" })));
+  const img = image(s), view = $("view");
+  if (img.complete && img.naturalWidth) {
+    const [x, y, w, h] = fr.rect || [0, 0, img.naturalWidth, img.naturalHeight];
+    view.width = w; view.height = h;
+    view.getContext("2d").drawImage(img, x, y, w, h, 0, 0, w, h);
+  }
+  view.setAttribute("aria-label", `${s.name}, frame ${frame + 1} of ${frames.length}`);
+  $("label").textContent = `${frame + 1}/${frames.length}  ${fr.label.replace(/\s+/g, " ")}`;
+  $("dots").replaceChildren(...frames.map((_, k) => Object.assign(document.createElement("i"), { className: k === frame ? "on" : "" })));
   $("pick").value = String(at);
   if (location.hash.slice(1) !== s.id) history.replaceState(null, "", "#" + s.id);
 }
