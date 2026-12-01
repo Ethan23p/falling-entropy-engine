@@ -7,8 +7,8 @@ use std::f32::consts::TAU;
 
 use engine::glam::Vec2;
 use engine::{Shapes, rgb, rgba};
-use sim::Dir;
 use sim::kinetic::Velocity;
+use sim::{Dir, Material};
 
 use crate::demo::{self, INK};
 use crate::view::Fit;
@@ -20,6 +20,10 @@ pub type At = (i32, i32);
 pub const GOLD: u32 = 0xffd23f;
 /// The second highlight color, and proposals.
 pub const CYAN: u32 = 0x5ad1ff;
+/// What a highlight's pulse turns to.
+pub const ORANGE: u32 = 0xff8a2a;
+/// A highlighted outline or dot: back and forth between yellow and orange.
+pub const HIGHLIGHT: Paint = Paint::Pulse { a: GOLD, b: ORANGE, period: 1.4 };
 
 /// How a mark is colored.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +69,19 @@ pub enum Mark {
     Arrow { at: At, velocity: Velocity, lit: bool },
     /// Lines of text stacked on a cell, sized to fit it unless `size` is given.
     Text { at: At, lines: Vec<String>, paint: Paint, size: Option<f32> },
+    /// Coordinates along the lattice's edges, like a spreadsheet's: a letter beside each row, a
+    /// number above each column (see `name`).
+    Axes { cols: i32, rows: i32 },
+}
+
+/// A cell's name by its coordinates: its row's letter and its column's number, A1 at the top left.
+pub fn name((x, y): At) -> String {
+    format!("{}{}", (b'A' + y as u8) as char, x + 1)
+}
+
+/// The color a material is drawn in.
+pub fn material_color(m: Material) -> u32 {
+    crate::options::TOOLS.iter().find(|t| t.1 == m).map_or(0x5a2a86, |t| t.2)
 }
 
 pub fn outline(cells: impl IntoIterator<Item = At>, paint: Paint) -> Mark {
@@ -116,6 +133,20 @@ pub fn draw(shapes: &mut Shapes, fit: &Fit, marks: &[Mark], time: f32) {
             }
             Mark::Arrow { at, velocity, lit } => {
                 demo::arrow(shapes, center(fit, *at), hex, velocity.heading, velocity.momentum, *lit);
+            }
+            Mark::Axes { cols, rows } => {
+                let size = hex * 0.42;
+                let paint = rgba(INK, 0.6);
+                let top = (0..*cols).flat_map(|x| corners(fit, (x, 0))).map(|p| p.y).fold(f32::MAX, f32::min);
+                for x in 0..*cols {
+                    let at = Vec2::new(center(fit, (x, 0)).x, top - size * 0.9);
+                    shapes.text(at, size, &(x + 1).to_string(), paint);
+                }
+                let left = (0..*rows).flat_map(|y| corners(fit, (0, y))).map(|p| p.x).fold(f32::MAX, f32::min);
+                for y in 0..*rows {
+                    let at = Vec2::new(left - size * 0.9, center(fit, (0, y)).y);
+                    shapes.text(at, size, &((b'A' + y as u8) as char).to_string(), paint);
+                }
             }
             Mark::Text { at, lines, paint, size } => {
                 let widest = lines.iter().map(|l| l.len()).max().unwrap_or(1).max(3) as f32;
@@ -209,6 +240,13 @@ mod tests {
         assert_eq!(t[0], (1, 1));
         assert!(t[1..].iter().all(|c| neighborhood((1, 1))[1..].contains(c)));
         assert_ne!(t[1], t[2]);
+    }
+
+    #[test]
+    fn marks_name_cells_like_a_spreadsheet() {
+        assert_eq!(name((0, 0)), "A1");
+        assert_eq!(name((2, 0)), "A3");
+        assert_eq!(name((0, 2)), "C1");
     }
 
     #[test]

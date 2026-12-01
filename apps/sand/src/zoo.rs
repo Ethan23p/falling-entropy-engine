@@ -8,13 +8,13 @@
 
 use engine::glam::Vec2;
 use engine::{Phase as PointerPhase, Pointer, Screen, Shapes, View, rgb, rgba};
-use sim::kinetic::{Side, State, Velocity, World};
+use sim::kinetic::{Side, State, Velocity, Verdict, World, choice};
 use sim::{Dir, Material, Placed};
 
 use crate::brush::Brush;
 use crate::demo::{self, Control, Demo, INK};
 use crate::gpu::{Shape, Stamp};
-use crate::marks::{self, CYAN, GOLD, Mark, Paint};
+use crate::marks::{self, CYAN, GOLD, HIGHLIGHT, Mark, Paint};
 use crate::view::{CONFIG_BUTTON, Fit, Rect};
 
 // What an exhibit draws over its lattice.
@@ -52,6 +52,10 @@ pub enum Show {
     Turning,
     /// A small lattice holding a few particles, frozen: choose a cell to read what it holds.
     Cell,
+    /// A row of three cells, each holding a different particle, named like a spreadsheet's.
+    Particle,
+    /// Sand over air in a column of three: one proposal, and its fields as the code fills them.
+    Proposal,
     /// A lattice the brush paints sand into.
     Brush,
     /// No lattice: the line says why.
@@ -192,7 +196,7 @@ pub const ITEMS: &[Item] = &[
             "      - 4: slate",
             "      - 5: bedrock",
         ],
-        sim(b_ball_pit, ARROWS),
+        Show::Particle,
     ),
     item(
         E,
@@ -226,7 +230,7 @@ pub const ITEMS: &[Item] = &[
             "  - typically have a lower rate of acceptance (success). This is because movement or interaction is slightly preferred to evolution in place.",
             "- It's highly valuable to use general, reusable conditions and effects to construct proposals.",
         ],
-        sim(b_sand_onto_water, ARROWS | PROPOSALS),
+        Show::Proposal,
     ),
     item(
         E,
@@ -554,20 +558,51 @@ fn b_ball_pit() -> World {
 }
 
 /// The small lattice the first exhibits sit on.
-const SMALL: i32 = 3;
+const SMALL: i32 = 4;
 
 /// Three particles, as they stand after one phase.
 fn b_cell() -> World {
     let mut w = World::new(SMALL, SMALL);
     set(&mut w, 1, 0, Material::Sand, DOWN, 40);
-    w.paint(0, 2, Material::Water);
-    set(&mut w, 2, 2, Material::Air, 33, 20);
+    w.paint(0, 3, Material::Water);
+    set(&mut w, 3, 2, Material::Air, 33, 20);
     w.step();
     w
 }
 
+/// The particle exhibit's particles, in A1, A2, A3.
+const PARTICLES: [Material; 3] = [Material::Water, Material::Sand, Material::Air];
+
+/// Sand over air, after the phase in which the air below authored a proposal to take it, and with
+/// the air still in the sand's tripling: the first such start, preferring one the sand will accept.
+fn b_proposal() -> World {
+    let mut found = None;
+    for heading in (161..=225).step_by(2) {
+        for momentum in (0..=100).step_by(5) {
+            let mut w = World::new(1, 3);
+            set(&mut w, 0, 0, Material::Sand, heading, momentum);
+            w.paint(0, 1, Material::Air);
+            w.paint(0, 2, Material::Air);
+            w.step();
+            let o = w.cell(0, 0);
+            let Some(side) = o.velocity.side_of(Dir::Down) else { continue };
+            if o.material != Material::Sand || w.cell(0, 1).proposal != Some(Dir::Up) {
+                continue;
+            }
+            let near = |d: Dir| seen(&w, sim::neighbor(0, 0, d));
+            if choice(&w.physics, &o, &near(o.velocity.ccw()), &near(o.velocity.cw()))
+                == Some((side, Verdict::Accepted))
+            {
+                return w;
+            }
+            found.get_or_insert(w);
+        }
+    }
+    found.expect("the air below authors a proposal to sand closing on it")
+}
+
 /// The neighborhood exhibit's roots, in turn.
-const ROOTS: [(i32, i32); 3] = [(1, 1), (0, 0), (2, 1)];
+const ROOTS: [(i32, i32); 3] = [(1, 1), (0, 0), (2, 2)];
 
 fn b_column() -> World {
     let mut w = World::new(3, 24);
@@ -821,9 +856,12 @@ impl Zoo {
         ROOTS[(self.time / 1.5) as usize % ROOTS.len()]
     }
 
-    /// The small exhibits: a 3 by 3 lattice, given room around it for outlines.
+    /// The small exhibits: a small lattice, given room around it for outlines.
     fn small(&self) -> bool {
-        matches!(self.item().show, Show::Lattice | Show::Neighborhood | Show::Turning | Show::Cell)
+        matches!(
+            self.item().show,
+            Show::Lattice | Show::Neighborhood | Show::Turning | Show::Cell | Show::Particle | Show::Proposal
+        )
     }
 
     /// Whether the renderer draws the lattice's cells (the graph drawing doesn't).
@@ -849,6 +887,7 @@ impl Zoo {
                 let w = self.runs.first().map(|r| r.world());
                 self.substance().iter().map(|&(x, y)| format!("{:?}", w.unwrap().material(x, y))).collect()
             }
+            Show::Particle => (0..3).map(|x| marks::name((x, 0))).collect(),
             _ => Vec::new(),
         }
     }
@@ -883,6 +922,8 @@ impl Zoo {
             Show::Turning => vec![Demo::of(b_turning())],
             Show::Lattice | Show::Neighborhood => vec![Demo::of(World::new(SMALL, SMALL))],
             Show::Cell => vec![Demo::of(b_cell())],
+            Show::Particle => vec![Demo::of(World::new(3, 1))],
+            Show::Proposal => vec![Demo::of(b_proposal())],
             Show::Brush => {
                 let mut d = Demo::of(b_brush());
                 d.playing = true;
@@ -959,7 +1000,7 @@ impl Zoo {
     pub fn areas(&self, s: Screen) -> Areas {
         let g = s.em(0.75);
         let upright = portrait(s);
-        let bar_h = if self.stepped() || !self.choices().is_empty() { s.em(2.75) } else { 0.0 };
+        let bar_h = if self.stepped() || self.small() { s.em(2.75) } else { 0.0 };
         let (nav, view) = if upright {
             let nav = Rect::new(Vec2::splat(g), Vec2::new(s.size.x - 2.0 * g, s.vh(27.0)));
             let min = Vec2::new(g, nav.max().y + g);
@@ -994,6 +1035,8 @@ impl Zoo {
         let bricks = matches!(self.item().show, Show::Lattice) && self.mode == 1;
         let r = match self.item().show {
             Show::Cell => inset(cell_split(r, s).0, 0.04),
+            Show::Proposal => inset(cell_split(r, s).0, 0.1),
+            Show::Particle => inset(particle_split(r, s).0, 0.12),
             _ if self.small() => inset(r, 0.16),
             _ => r,
         };
@@ -1046,6 +1089,14 @@ impl Zoo {
                 Show::Lattice => self.mode = i,
                 _ => self.chosen = i,
             }
+            return true;
+        }
+        if matches!(self.item().show, Show::Particle)
+            && let Some(fit) = fits.first()
+            && let (x, 0) = fit.cell_at(p)
+            && (0..3).contains(&x)
+        {
+            self.chosen = x as usize;
             return true;
         }
         if matches!(self.item().show, Show::Cell)
@@ -1196,15 +1247,37 @@ impl Zoo {
                 let nodes = all().map(|at| Mark::Dot { at, paint: Paint::Solid(INK), radius: 0.14 });
                 edges.chain(nodes).collect()
             }
-            Show::Lattice => vec![marks::outline(all(), Paint::Solid(INK))],
+            Show::Lattice => {
+                // Each cell faintly, so the cells read apart; the lattice's edge clearly.
+                let cells =
+                    all().map(|at| Mark::Outline { cells: vec![at], paint: Paint::Faded(INK, 0.22), weight: 0.03 });
+                cells.chain([marks::outline(all(), Paint::Solid(INK))]).collect()
+            }
             Show::Neighborhood => {
                 let root = self.root();
+                vec![marks::outline(marks::neighborhood(root), HIGHLIGHT), marks::dot(root, HIGHLIGHT)]
+            }
+            Show::Cell => self.chosen_cell().map(|at| marks::outline([at], HIGHLIGHT)).into_iter().collect(),
+            Show::Particle => {
+                let mut out = vec![Mark::Axes { cols: 3, rows: 1 }];
+                for (x, &m) in PARTICLES.iter().enumerate() {
+                    let at = (x as i32, 0);
+                    if x == self.chosen {
+                        out.push(Mark::Dot { at, paint: Paint::Solid(GOLD), radius: 0.5 });
+                    }
+                    out.push(Mark::Dot { at, paint: Paint::Solid(marks::material_color(m)), radius: 0.42 });
+                }
+                out
+            }
+            Show::Proposal => {
+                let o = w.cell(0, 0);
                 vec![
-                    marks::outline(marks::neighborhood(root), Paint::Solid(GOLD)),
-                    marks::dot(root, Paint::Solid(GOLD)),
+                    Mark::Axes { cols: 1, rows: 3 },
+                    Mark::Outline { cells: vec![(0, 1)], paint: Paint::Solid(CYAN), weight: 0.1 },
+                    Mark::Outline { cells: vec![(0, 0)], paint: Paint::Solid(GOLD), weight: 0.1 },
+                    Mark::Arrow { at: (0, 0), velocity: o.velocity, lit: true },
                 ]
             }
-            Show::Cell => self.chosen_cell().map(|at| marks::outline([at], Paint::Solid(GOLD))).into_iter().collect(),
             _ => Vec::new(),
         }
     }
@@ -1217,8 +1290,36 @@ impl Zoo {
 
     /// The cell exhibit's panel: what the chosen cell holds.
     fn draw_cell_panel(&self, shapes: &mut Shapes, w: &World, a: &Areas, s: Screen) {
-        if let (Show::Cell, Some((x, y))) = (self.item().show, self.chosen_cell()) {
-            draw_panel(shapes, cell_split(a.lattice, s).1, &cell_rows(w, x, y), s);
+        match (self.item().show, self.chosen_cell()) {
+            (Show::Cell, Some((x, y))) => draw_panel(shapes, cell_split(a.lattice, s).1, &cell_rows(w, x, y), s),
+            (Show::Proposal, _) => draw_panel(shapes, cell_split(a.lattice, s).1, &proposal_rows(w), s),
+            (Show::Particle, _) => self.draw_particle_text(shapes, particle_split(a.lattice, s).1, s),
+            _ => {}
+        }
+    }
+
+    /// The particle row as text: each cell by name, and the particle it holds.
+    fn draw_particle_text(&self, shapes: &mut Shapes, r: Rect, s: Screen) {
+        shapes.rounded_rect(r.center(), r.size, s.em(0.4), rgb(PANEL));
+        let col = r.size.x / 3.0;
+        let size = s.em(caption_text(s)).min(r.size.y / 3.2);
+        for (x, &m) in PARTICLES.iter().enumerate() {
+            let chosen = x == self.chosen;
+            let left = r.min.x + col * x as f32 + s.em(0.8);
+            let room = col - s.em(1.0);
+            let mid = r.center().y;
+            let ink = if chosen { rgb(GOLD) } else { rgb(DOC_INK) };
+            let cell = format!("Cell {}:", marks::name((x as i32, 0)));
+            left_text(shapes, Vec2::new(left, mid - size * 0.75), size, &fit_text(shapes, &cell, size, room), ink);
+            let particle = format!("Particle: {m:?}");
+            let color = if chosen { rgb(GOLD) } else { rgb(NOTE_INK) };
+            left_text(
+                shapes,
+                Vec2::new(left, mid + size * 0.75),
+                size,
+                &fit_text(shapes, &particle, size, room),
+                color,
+            );
         }
     }
 
@@ -1304,6 +1405,68 @@ fn cell_split(r: Rect, s: Screen) -> (Rect, Rect) {
             Rect::new(Vec2::new(r.min.x, r.min.y + h + g), Vec2::new(r.size.x, r.size.y - h - g)),
         )
     }
+}
+
+/// The particle exhibit's room: the row of cells, and its text below.
+fn particle_split(r: Rect, s: Screen) -> (Rect, Rect) {
+    let h = s.em(4.5).min(r.size.y * 0.4);
+    let g = s.em(0.75);
+    (
+        Rect::new(r.min, Vec2::new(r.size.x, r.size.y - h - g)),
+        Rect::new(Vec2::new(r.min.x, r.max().y - h), Vec2::new(r.size.x, h)),
+    )
+}
+
+/// The published state at a cell, or bedrock past the lattice's edge, as the update cycle reads it.
+fn seen(w: &World, (x, y): (i32, i32)) -> State {
+    if w.in_bounds(x, y) { w.cell(x, y) } else { State::BEDROCK }
+}
+
+/// A cell's name, or where it lies past the edge.
+fn named(w: &World, at: (i32, i32)) -> String {
+    if w.in_bounds(at.0, at.1) { marks::name(at) } else { "off the lattice".into() }
+}
+
+/// The proposal exhibit's proposal (B1's, for A1's sand), field by field, filled in as the update
+/// cycle fills them: its inputs, then its conditions and effects.
+fn proposal_rows(w: &World) -> Vec<(String, String)> {
+    let (origin, target) = ((0, 0), (0, 1));
+    let (o, t) = (w.cell(0, 0), w.cell(0, 1));
+    let physics = &w.physics;
+    let to = Dir::Down; // the target, from the origin
+    let side = o.velocity.side_of(to);
+    let slot = |s: Side| if side == Some(s) { marks::name(target) } else { "nil".into() };
+    let other = side.map(|s| if s == Side::Cw { Side::Ccw } else { Side::Cw });
+    let other_at = other.map(|s| sim::neighbor(0, 0, o.velocity.target(s)));
+    let (ccw, cw) = (o.velocity.ccw(), o.velocity.cw());
+    let pick = choice(physics, &o, &seen(w, sim::neighbor(0, 0, ccw)), &seen(w, sim::neighbor(0, 0, cw)));
+    let verdict = match pick {
+        Some((s, v)) if Some(s) == side => format!("{v:?}: A1 chooses B1"),
+        Some((_, v)) => format!("{v:?}: A1 chooses its other target"),
+        None => "none".into(),
+    };
+    let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
+    vec![
+        ("Origin".into(), format!("{}: {:?}", marks::name(origin), o.material)),
+        ("  velocity".into(), format!("heading {} of 384, momentum {}", o.velocity.heading, o.velocity.momentum)),
+        ("Authored by".into(), format!("{}, the target: {:?}", marks::name(target), t.material)),
+        ("IDs".into(), format!("({}, CW {}, CCW {})", marks::name(origin), slot(Side::Cw), slot(Side::Ccw))),
+        ("Committed".into(), format!("{}'s capacity: it stays, to be displaced", marks::name(target))),
+        ("Verdict".into(), format!("next evaluate: {verdict}")),
+        (
+            "  other target".into(),
+            other_at.map_or("none".into(), |at| format!("{}: bedrock, always rejected", named(w, at))),
+        ),
+        ("Conditions".into(), String::new()),
+        (
+            "  IF B1 can take it".into(),
+            format!("{:?} into {:?}: {}", o.material, t.material, yes(physics.transfers(o.material, t.material))),
+        ),
+        ("  IF its speed pays".into(), format!("moving down: {}", yes(physics.climbs(o.material, o.velocity, to)))),
+        ("Effects".into(), String::new()),
+        ("  accepted".into(), "sand moves into B1; B1's air becomes energy in A1".into()),
+        ("  rejected".into(), "sand deflects off B1, trading momentum by mass".into()),
+    ]
 }
 
 /// `n` buttons across the bar.
@@ -1516,11 +1679,7 @@ fn cell_marks(w: &World, overlay: u32, focus: Option<(i32, i32)>) -> Vec<Mark> {
     {
         let v = w.cell(origin.0, origin.1).velocity;
         let tripling = marks::tripling(origin, v);
-        out.push(Mark::Outline {
-            cells: tripling.to_vec(),
-            paint: Paint::Pulse { a: GOLD, b: CYAN, period: 1.4 },
-            weight: 0.09,
-        });
+        out.push(Mark::Outline { cells: tripling.to_vec(), paint: HIGHLIGHT, weight: 0.09 });
         for (side, at) in [(Side::Ccw, tripling[1]), (Side::Cw, tripling[2])] {
             let lines = vec![v.alignment(side).to_string()];
             out.push(Mark::Text { at, lines, paint: Paint::Solid(GOLD), size: Some(0.45) });
@@ -1539,6 +1698,14 @@ mod tests {
     fn zoo_opens_on_an_exhibit_and_every_item_has_a_title() {
         assert!(!matches!(ITEMS[0].show, Show::Heading));
         assert!(ITEMS.iter().all(|i| !i.title.is_empty()));
+    }
+
+    #[test]
+    fn zoo_proposal_exhibit_holds_a_proposal_from_the_air_below() {
+        let w = b_proposal();
+        assert_eq!(w.cell(0, 1).proposal, Some(Dir::Up));
+        let rows = proposal_rows(&w);
+        assert!(rows.iter().any(|(n, v)| n == "IDs" && v.contains("B1")));
     }
 
     #[test]
