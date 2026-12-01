@@ -16,6 +16,7 @@ use crate::demo::{self, Control, Demo, INK};
 use crate::gpu::{Shape, Stamp};
 use crate::marks::{self, CYAN, GOLD, HIGHLIGHT, Mark, Paint};
 use crate::view::{CONFIG_BUTTON, Fit, Rect};
+use crate::vocab::{self, Address, Commitment, Condition, Effect, Outcome, Particle, Verdict};
 
 // What an exhibit draws over its lattice.
 const ARROWS: u32 = 1;
@@ -205,83 +206,110 @@ fn paint(width: i32, height: i32, cells: &[((i32, i32), Material)]) -> World {
     w
 }
 
-fn cell_example(at: (i32, i32)) -> CellExample {
-    CELLS.iter().find(|c| c.at == at).copied().unwrap_or(CELLS[0])
-}
-
-/// One of the cell exhibit's cells, as the doc describes a cell.
-#[derive(Clone, Copy)]
-struct CellExample {
-    at: (i32, i32),
-    particle: Material,
-    phase: u32,
-    seed: u16,
-}
-
-const CELLS: [CellExample; 3] = [
-    CellExample { at: (1, 0), particle: Material::Sand, phase: 12, seed: 0x5e1d },
-    CellExample { at: (3, 2), particle: Material::Air, phase: 12, seed: 0xa73c },
-    CellExample { at: (0, 3), particle: Material::Water, phase: 12, seed: 0x19f4 },
+/// The cell exhibit's cells holding a particle.
+const CELLS: [vocab::Cell; 3] = [
+    vocab::Cell {
+        address: Address::new(1, 0),
+        phase: vocab::Phase(12),
+        particle: Some(Particle::of(vocab::Material::Sand)),
+        seed: vocab::Seed(0x5e1d),
+    },
+    vocab::Cell {
+        address: Address::new(3, 2),
+        phase: vocab::Phase(12),
+        particle: Some(Particle::of(vocab::Material::Air)),
+        seed: vocab::Seed(0xa73c),
+    },
+    vocab::Cell {
+        address: Address::new(0, 3),
+        phase: vocab::Phase(12),
+        particle: Some(Particle::of(vocab::Material::Water)),
+        seed: vocab::Seed(0x19f4),
+    },
 ];
 
-/// The proposal exhibit's sand's direction, in turns clockwise from up: down, a little past.
-const PROPOSAL_HEADING: f32 = 0.53;
+fn cell_at(at: (i32, i32)) -> vocab::Cell {
+    CELLS.iter().find(|c| c.address.at() == at).copied().unwrap_or(CELLS[0])
+}
 
-/// The proposal exhibit's proposal, field by field, as the doc describes one: B1, holding air,
-/// authors it to take A1's sand.
-fn proposal_rows() -> Vec<(String, String)> {
-    let row = |a: &str, b: &str| (a.to_string(), b.to_string());
-    vec![
-        row("IDs", "(A1, CW nil, CCW B1)"),
-        row("  origin", "A1: sand"),
-        row("  CW target", "nil"),
-        row("  CCW target", "B1: air"),
-        row("Authored by", "B1, the target"),
-        row("Committed", "B1's capacity for one particle"),
-        row("Verdict", "given in A1's evaluate"),
-        row("Conditions", ""),
-        row("  B1's mass < 2", "met: air, mass 1"),
-        row("Effects", ""),
-        row("  accepted", "A1's sand transfers to B1"),
-        row("", "B1's air becomes energy in A1"),
-        row("  deflection", "A1's sand turns away"),
-        row("", "some of its energy goes to B1"),
+/// The proposal exhibit's column: sand, falling, over air.
+fn proposal_cells() -> [(Address, Particle); 3] {
+    [
+        (Address::new(0, 0), Particle::moving(vocab::Material::Sand, 40, 0.53)),
+        (Address::new(0, 1), Particle::of(vocab::Material::Air)),
+        (Address::new(0, 2), Particle::of(vocab::Material::Air)),
     ]
 }
 
-/// The particle exhibit's particles, in A1, A2, A3.
-const PARTICLES: [ParticleExample; 3] = [
-    ParticleExample { material: Material::Water, momentum: 12, turn: 0.45 },
-    ParticleExample { material: Material::Sand, momentum: 40, turn: 0.53 },
-    ParticleExample { material: Material::Air, momentum: 8, turn: 0.12 },
-];
-
-/// One of the particle exhibit's particles, as the doc describes a particle: centered in its cell
-/// (cells hold one particle), with a velocity (momentum and a direction, in turns clockwise from up)
-/// and a material.
-struct ParticleExample {
-    material: Material,
-    momentum: u8,
-    turn: f32,
+fn proposal_holds(a: Address) -> Option<Particle> {
+    proposal_cells().iter().find(|c| c.0 == a).map(|c| c.1)
 }
 
-/// A material's mass, from the doc's list of constants.
-fn doc_mass(m: Material) -> u32 {
-    match m {
-        Material::Vacuum => 0,
-        Material::Air => 1,
-        Material::Water => 2,
-        Material::Sand => 3,
-        Material::Slate => 4,
-        Material::Bedrock => 5,
+/// The proposal exhibit's proposal: B1 authors it, to take A1's sand.
+fn proposal() -> vocab::Proposal {
+    let (a1, b1) = (Address::new(0, 0), Address::new(0, 1));
+    vocab::Proposal {
+        origin: a1,
+        cw: None,
+        ccw: Some(b1),
+        author: b1,
+        committed: Commitment::Capacity(b1),
+        verdict: Verdict::InEvaluate(a1),
+        conditions: vec![Condition::MassBelow(b1, vocab::Mass(2))],
+        effects: vec![
+            (Outcome::Accepted, vec![Effect::Transfers(a1, b1), Effect::BecomesEnergy(b1, a1)]),
+            (Outcome::Deflection, vec![Effect::TurnsAway(a1), Effect::EnergyTo(a1, b1)]),
+        ],
     }
 }
 
-/// The two neighbors a direction lies between, by name.
-fn between(turn: f32) -> [String; 2] {
-    const NAMES: [&str; 6] = ["up", "up-right", "down-right", "down", "down-left", "up-left"];
-    let k = (turn.rem_euclid(1.0) * 6.0) as usize % 6;
-    [format!("between {}", NAMES[k]), format!("and {}", NAMES[(k + 1) % 6])]
+/// The proposal's fields as panel rows; sub-rows start with two spaces.
+fn proposal_rows() -> Vec<(String, String)> {
+    let p = proposal();
+    let held = |a: Address| proposal_holds(a).map_or(format!("{a}: empty"), |q| format!("{a}: {q}"));
+    let slot = |a: Option<Address>| a.map_or("nil".into(), held);
+    let mut rows = vec![
+        ("IDs".into(), format!("({}, CW {}, CCW {})", p.origin, vocab::or_nil(p.cw), vocab::or_nil(p.ccw))),
+        ("  origin".into(), held(p.origin)),
+        ("  CW target".into(), slot(p.cw)),
+        ("  CCW target".into(), slot(p.ccw)),
+        ("Authored by".into(), format!("{}, the target", p.author)),
+        (
+            "Committed".into(),
+            match p.committed {
+                Commitment::Capacity(a) => format!("{a}'s capacity for one particle"),
+            },
+        ),
+        (
+            "Verdict".into(),
+            match p.verdict {
+                Verdict::InEvaluate(a) => format!("given in {a}'s evaluate"),
+            },
+        ),
+        ("Conditions".into(), String::new()),
+    ];
+    for c in &p.conditions {
+        let met = if c.met(proposal_holds) { "met" } else { "not met" };
+        let what = proposal_holds(c.cell()).map_or("empty".into(), |q| q.to_string());
+        rows.push((format!("  {c}"), format!("{met}: {what}")));
+    }
+    rows.push(("Effects".into(), String::new()));
+    for (outcome, effects) in &p.effects {
+        for (k, e) in effects.iter().enumerate() {
+            let name = if k == 0 { format!("  {outcome}") } else { String::new() };
+            rows.push((name, e.to_string()));
+        }
+    }
+    rows
+}
+
+/// The particle exhibit's particles, in A1, A2, A3.
+fn particles() -> [Particle; 3] {
+    [
+        Particle::moving(vocab::Material::Water, 12, 0.45),
+        Particle::moving(vocab::Material::Sand, 40, 0.53),
+        Particle::moving(vocab::Material::Air, 8, 0.12),
+    ]
 }
 
 /// The neighborhood exhibit's roots, in turn.
@@ -527,8 +555,6 @@ impl Zoo {
     pub fn focus(&self) -> Option<(i32, i32)> {
         match self.item().show {
             Show::Sim { focus, .. } => focus,
-            Show::Turning => Some(TURN),
-            Show::Neighborhood => Some(self.root()),
             _ => None,
         }
     }
@@ -553,7 +579,7 @@ impl Zoo {
 
     /// The cell exhibit's cells holding a particle, top to bottom: its choices.
     fn substance(&self) -> Vec<(i32, i32)> {
-        let mut cells: Vec<(i32, i32)> = CELLS.iter().map(|c| c.at).collect();
+        let mut cells: Vec<(i32, i32)> = CELLS.iter().map(|c| c.address.at()).collect();
         cells.sort_by_key(|&(x, y)| (y, x));
         cells
     }
@@ -562,8 +588,12 @@ impl Zoo {
     fn choices(&self) -> Vec<String> {
         match self.item().show {
             Show::Lattice => ["Hexagons", "Bricks", "Graph"].map(String::from).to_vec(),
-            Show::Cell => self.substance().iter().map(|&at| format!("{:?}", cell_example(at).particle)).collect(),
-            Show::Particle => (0..3).map(|x| marks::name((x, 0))).collect(),
+            Show::Cell => self
+                .substance()
+                .iter()
+                .map(|&at| cell_at(at).particle.map_or("Empty", |p| p.material.name()).to_string())
+                .collect(),
+            Show::Particle => (0..3).map(|x| Address::new(x, 0).to_string()).collect(),
             _ => Vec::new(),
         }
     }
@@ -596,13 +626,15 @@ impl Zoo {
             Show::Resolution { build } => vec![Demo::of(build()), Demo::of(build())],
             Show::Turning => vec![Demo::of(b_turning())],
             Show::Lattice | Show::Neighborhood => vec![Demo::of(World::new(SMALL, SMALL))],
-            Show::Cell => vec![Demo::of(paint(SMALL, SMALL, &CELLS.map(|c| (c.at, c.particle))))],
+            Show::Cell => {
+                let held = CELLS.iter().filter_map(|c| c.particle.map(|p| (c.address.at(), p.material.sim())));
+                vec![Demo::of(paint(SMALL, SMALL, &held.collect::<Vec<_>>()))]
+            }
             Show::Particle => vec![Demo::of(World::new(3, 1))],
-            Show::Proposal => vec![Demo::of(paint(
-                1,
-                3,
-                &[((0, 0), Material::Sand), ((0, 1), Material::Air), ((0, 2), Material::Air)],
-            ))],
+            Show::Proposal => {
+                let held = proposal_cells().map(|(a, p)| (a.at(), p.material.sim()));
+                vec![Demo::of(paint(1, 3, &held))]
+            }
             Show::Brush => {
                 let mut d = Demo::of(b_brush());
                 d.playing = true;
@@ -948,29 +980,42 @@ impl Zoo {
             }
             Show::Turning => {
                 // A sixth of a turn every two seconds, continuously; never exactly at a neighbor.
-                let turn = (self.time / 12.0 + 1.0 / 24.0).fract();
+                let d = vocab::Direction::new((self.time / 12.0 + 1.0 / 24.0).fract());
+                let turn = d.turn();
                 let [_, ccw, cw] = marks::tripling(TURN, turn);
-                let label = |at, t: &str| Mark::Text { at, lines: vec![t.into()], paint: HIGHLIGHT, size: Some(0.32) };
+                let (a, b) = d.shares();
+                // Each neighbor's share of the direction, out of 100.
+                let label = |at, side: &str, share: vocab::Share| Mark::Text {
+                    at,
+                    lines: vec![side.into(), share.to_string()],
+                    paint: HIGHLIGHT,
+                    size: Some(0.34),
+                };
                 vec![
                     marks::outline(marks::tripling(TURN, turn), HIGHLIGHT),
                     Mark::Heading { at: TURN, turn, paint: Paint::Solid(INK), reach: 3.4 },
-                    label(ccw, "CCW"),
-                    label(cw, "CW"),
+                    label(ccw, "CCW", a),
+                    label(cw, "CW", b),
                 ]
             }
-            Show::Cell => self.chosen_cell().map(|at| marks::outline([at], HIGHLIGHT)).into_iter().collect(),
+            Show::Cell => {
+                let mut out = vec![Mark::Axes { cols: SMALL, rows: SMALL }];
+                out.extend(self.chosen_cell().map(|at| marks::outline([at], HIGHLIGHT)));
+                out
+            }
             Show::Particle => {
                 let mut out = vec![Mark::Axes { cols: 3, rows: 1 }];
-                for (x, p) in PARTICLES.iter().enumerate() {
+                for (x, p) in particles().iter().enumerate() {
                     let at = (x as i32, 0);
                     if x == self.chosen {
                         out.push(Mark::Dot { at, paint: Paint::Solid(GOLD), radius: 0.5 });
                     }
-                    out.push(Mark::Dot { at, paint: Paint::Solid(marks::material_color(p.material)), radius: 0.42 });
+                    out.push(Mark::Dot { at, paint: Paint::Solid(p.material.color()), radius: 0.42 });
                 }
-                for (x, p) in PARTICLES.iter().enumerate() {
+                for (x, p) in particles().iter().enumerate() {
                     let paint = Paint::Solid(if x == self.chosen { GOLD } else { INK });
-                    out.push(Mark::Heading { at: (x as i32, 0), turn: p.turn, paint, reach: 0.0 });
+                    let turn = p.velocity.direction.turn();
+                    out.push(Mark::Heading { at: (x as i32, 0), turn, paint, reach: 0.0 });
                 }
                 out
             }
@@ -979,7 +1024,12 @@ impl Zoo {
                     Mark::Axes { cols: 1, rows: 3 },
                     Mark::Outline { cells: vec![(0, 1)], paint: Paint::Solid(CYAN), weight: 0.1 },
                     Mark::Outline { cells: vec![(0, 0)], paint: Paint::Solid(GOLD), weight: 0.1 },
-                    Mark::Heading { at: (0, 0), turn: PROPOSAL_HEADING, paint: Paint::Solid(GOLD), reach: 0.0 },
+                    Mark::Heading {
+                        at: (0, 0),
+                        turn: proposal_cells()[0].1.velocity.direction.turn(),
+                        paint: Paint::Solid(GOLD),
+                        reach: 0.0,
+                    },
                 ]
             }
             _ => Vec::new(),
@@ -1009,18 +1059,20 @@ impl Zoo {
         let shown: Vec<usize> = if r.size.x < s.em(36.0) { vec![self.chosen] } else { (0..3).collect() };
         let col = r.size.x / shown.len() as f32;
         for (slot, &x) in shown.iter().enumerate() {
-            let p = &PARTICLES[x];
+            let p = particles()[x];
+            let d = p.velocity.direction;
+            let ((n1, n2), (s1, s2)) = (d.between(), d.shares());
             let lines: [(usize, String); PARTICLE_LINES] = [
-                (0, format!("Cell {}:", marks::name((x as i32, 0)))),
-                (1, format!("Particle: {:?}", p.material)),
-                (2, "Sub-cell position: centered".into()),
+                (0, format!("Cell {}:", Address::new(x as u8, 0))),
+                (1, format!("Particle: {p}")),
+                (2, format!("Sub-cell position: {}", p.position)),
                 (2, "Velocity:".into()),
-                (3, format!("Momentum: {}", p.momentum)),
+                (3, format!("Momentum: {}", p.velocity.momentum)),
                 (3, "Directionality:".into()),
-                (4, between(p.turn)[0].clone()),
-                (4, between(p.turn)[1].clone()),
-                (2, format!("Material: {:?}", p.material)),
-                (3, format!("Mass: {}", doc_mass(p.material))),
+                (4, format!("{} {s1}", n1.name())),
+                (4, format!("{} {s2}", n2.name())),
+                (2, format!("Material: {}", p.material.name())),
+                (3, format!("Mass: {}", p.mass())),
             ];
             let line = (r.size.y - s.em(1.0)) / lines.len() as f32;
             let size = s.em(caption_text(s)).min(line / 1.3);
@@ -1124,18 +1176,16 @@ fn chooser(bar: Rect, n: usize, s: Screen) -> Vec<Rect> {
     (0..n).map(|i| Rect::new(Vec2::new(x0 + i as f32 * (w + gap), bar.min.y), Vec2::new(w, bar.size.y))).collect()
 }
 
-/// What a cell holds, by the doc's names, a row each; sub-rows start with two spaces. The values
-/// are an example drawn from the doc, not read from the simulation.
+/// What a cell holds, by the doc's names, a row each; sub-rows start with two spaces.
 fn cell_rows(at: (i32, i32)) -> Vec<(String, String)> {
-    let c = cell_example(at);
+    let c = cell_at(at);
     vec![
-        ("Position".into(), format!("{}, relative the lattice", marks::name(at))),
-        ("  inside the simulation".into(), "not accessible".into()),
+        ("Position".into(), c.address.to_string()),
         ("Phase".into(), c.phase.to_string()),
-        ("Live particles".into(), format!("1: {:?}", c.particle)),
+        ("Live particles".into(), c.particle.map_or("none".into(), |p| p.to_string())),
         ("Live contracts".into(), "none".into()),
         ("Active Fields".into(), "none".into()),
-        ("Seed".into(), format!("{:04x}, this cell, this moment", c.seed)),
+        ("Seed".into(), c.seed.to_string()),
         ("Published state".into(), "all of the above, to read".into()),
         ("Live state".into(), "all of the above".into()),
     ]

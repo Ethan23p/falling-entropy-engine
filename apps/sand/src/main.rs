@@ -21,6 +21,7 @@ mod marks;
 mod options;
 mod toys;
 mod view;
+mod vocab;
 mod zoo;
 
 use std::sync::LazyLock;
