@@ -20,6 +20,10 @@ pub type At = (i32, i32);
 pub const GOLD: u32 = 0xffd23f;
 /// The second highlight color, and proposals.
 pub const CYAN: u32 = 0x5ad1ff;
+/// What a highlight's pulse turns to.
+pub const ORANGE: u32 = 0xff8a2a;
+/// A highlighted outline or dot: back and forth between yellow and orange.
+pub const HIGHLIGHT: Paint = Paint::Pulse { a: GOLD, b: ORANGE, period: 1.4 };
 
 /// How a mark is colored.
 #[derive(Clone, Copy, Debug, PartialEq)]

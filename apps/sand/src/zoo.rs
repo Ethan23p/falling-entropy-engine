@@ -14,7 +14,7 @@ use sim::{Dir, Material, Placed};
 use crate::brush::Brush;
 use crate::demo::{self, Control, Demo, INK};
 use crate::gpu::{Shape, Stamp};
-use crate::marks::{self, CYAN, GOLD, Mark, Paint};
+use crate::marks::{self, CYAN, GOLD, HIGHLIGHT, Mark, Paint};
 use crate::view::{CONFIG_BUTTON, Fit, Rect};
 
 // What an exhibit draws over its lattice.
@@ -558,14 +558,14 @@ fn b_ball_pit() -> World {
 }
 
 /// The small lattice the first exhibits sit on.
-const SMALL: i32 = 3;
+const SMALL: i32 = 4;
 
 /// Three particles, as they stand after one phase.
 fn b_cell() -> World {
     let mut w = World::new(SMALL, SMALL);
     set(&mut w, 1, 0, Material::Sand, DOWN, 40);
-    w.paint(0, 2, Material::Water);
-    set(&mut w, 2, 2, Material::Air, 33, 20);
+    w.paint(0, 3, Material::Water);
+    set(&mut w, 3, 2, Material::Air, 33, 20);
     w.step();
     w
 }
@@ -602,7 +602,7 @@ fn b_proposal() -> World {
 }
 
 /// The neighborhood exhibit's roots, in turn.
-const ROOTS: [(i32, i32); 3] = [(1, 1), (0, 0), (2, 1)];
+const ROOTS: [(i32, i32); 3] = [(1, 1), (0, 0), (2, 2)];
 
 fn b_column() -> World {
     let mut w = World::new(3, 24);
@@ -856,7 +856,7 @@ impl Zoo {
         ROOTS[(self.time / 1.5) as usize % ROOTS.len()]
     }
 
-    /// The small exhibits: a 3 by 3 lattice, given room around it for outlines.
+    /// The small exhibits: a small lattice, given room around it for outlines.
     fn small(&self) -> bool {
         matches!(
             self.item().show,
@@ -1247,15 +1247,17 @@ impl Zoo {
                 let nodes = all().map(|at| Mark::Dot { at, paint: Paint::Solid(INK), radius: 0.14 });
                 edges.chain(nodes).collect()
             }
-            Show::Lattice => vec![marks::outline(all(), Paint::Solid(INK))],
+            Show::Lattice => {
+                // Each cell faintly, so the cells read apart; the lattice's edge clearly.
+                let cells =
+                    all().map(|at| Mark::Outline { cells: vec![at], paint: Paint::Faded(INK, 0.22), weight: 0.03 });
+                cells.chain([marks::outline(all(), Paint::Solid(INK))]).collect()
+            }
             Show::Neighborhood => {
                 let root = self.root();
-                vec![
-                    marks::outline(marks::neighborhood(root), Paint::Solid(GOLD)),
-                    marks::dot(root, Paint::Solid(GOLD)),
-                ]
+                vec![marks::outline(marks::neighborhood(root), HIGHLIGHT), marks::dot(root, HIGHLIGHT)]
             }
-            Show::Cell => self.chosen_cell().map(|at| marks::outline([at], Paint::Solid(GOLD))).into_iter().collect(),
+            Show::Cell => self.chosen_cell().map(|at| marks::outline([at], HIGHLIGHT)).into_iter().collect(),
             Show::Particle => {
                 let mut out = vec![Mark::Axes { cols: 3, rows: 1 }];
                 for (x, &m) in PARTICLES.iter().enumerate() {
@@ -1677,11 +1679,7 @@ fn cell_marks(w: &World, overlay: u32, focus: Option<(i32, i32)>) -> Vec<Mark> {
     {
         let v = w.cell(origin.0, origin.1).velocity;
         let tripling = marks::tripling(origin, v);
-        out.push(Mark::Outline {
-            cells: tripling.to_vec(),
-            paint: Paint::Pulse { a: GOLD, b: CYAN, period: 1.4 },
-            weight: 0.09,
-        });
+        out.push(Mark::Outline { cells: tripling.to_vec(), paint: HIGHLIGHT, weight: 0.09 });
         for (side, at) in [(Side::Ccw, tripling[1]), (Side::Cw, tripling[2])] {
             let lines = vec![v.alignment(side).to_string()];
             out.push(Mark::Text { at, lines, paint: Paint::Solid(GOLD), size: Some(0.45) });
