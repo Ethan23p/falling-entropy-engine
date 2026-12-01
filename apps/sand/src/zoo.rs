@@ -45,8 +45,14 @@ pub enum Show {
     Sim { build: fn() -> World, overlay: u32, focus: Option<(i32, i32)> },
     /// One lattice drawn twice: at the screen's resolution, and at a few pixels per hexagon.
     Resolution { build: fn() -> World },
-    /// A heading turning through a whole turn, and the tripling it picks.
+    /// A small lattice, outlined, drawn as hexagons, bricks or a graph of nodes and edges.
+    Lattice,
+    /// A neighborhood outlined on a small lattice, its root moving between cells.
+    Neighborhood,
+    /// A heading turning through a whole turn, and the tripling it picks, outlined.
     Turning,
+    /// A small lattice holding a few particles, frozen: choose a cell to read what it holds.
+    Cell,
     /// A lattice the brush paints sand into.
     Brush,
     /// No lattice: the line says why.
@@ -95,7 +101,7 @@ pub const ITEMS: &[Item] = &[
         0,
         "Lattice",
         &["Underlying the simulation is a hexagonal lattice structure that cells are positioned relative to."],
-        sim(b_lattice, 0),
+        Show::Lattice,
     ),
     item(
         E,
@@ -104,7 +110,7 @@ pub const ITEMS: &[Item] = &[
         &[
             "Relative a given cell, a neighborhood is a symmetrical grouping of 7 cells consisting of that cell and each of its neighbors.",
         ],
-        lit(b_neighborhood, ARROWS, (2, 2)),
+        Show::Neighborhood,
     ),
     item(
         E,
@@ -144,7 +150,7 @@ pub const ITEMS: &[Item] = &[
             "- Live state",
             "  An umbrella term for all of the above.",
         ],
-        lit(b_neighborhood, ARROWS | PROPOSALS | CARD, (2, 2)),
+        Show::Cell,
     ),
     item(
         E,
@@ -548,9 +554,21 @@ fn b_ball_pit() -> World {
     w
 }
 
-fn b_lattice() -> World {
-    World::new(7, 5)
+/// The small lattice the first exhibits sit on.
+const SMALL: i32 = 3;
+
+/// Three particles, as they stand after one phase.
+fn b_cell() -> World {
+    let mut w = World::new(SMALL, SMALL);
+    set(&mut w, 1, 0, Material::Sand, DOWN, 40);
+    w.paint(0, 2, Material::Water);
+    set(&mut w, 2, 2, Material::Air, 33, 20);
+    w.step();
+    w
 }
+
+/// The neighborhood exhibit's roots, in turn.
+const ROOTS: [(i32, i32); 3] = [(1, 1), (0, 0), (2, 1)];
 
 fn b_column() -> World {
     let mut w = World::new(3, 24);
@@ -667,10 +685,10 @@ fn b_brush() -> World {
 }
 
 /// The turning exhibit's lattice: one grain in the center, its heading set each frame.
-const TURN: (i32, i32) = (2, 2);
+const TURN: (i32, i32) = (1, 1);
 
 fn b_turning() -> World {
-    let mut w = World::new(5, 5);
+    let mut w = World::new(SMALL, SMALL);
     w.paint(TURN.0, TURN.1, Material::Sand);
     w
 }
@@ -720,6 +738,9 @@ pub struct Zoo {
     /// The caption's whole height as last laid out (it needs the font to measure).
     caption_full: f32,
     brush: Brush,
+    /// The lattice exhibit's drawing (hexagons, bricks, graph) and the cell exhibit's chosen cell.
+    mode: usize,
+    chosen: usize,
 }
 
 /// Where the zoo's parts go.
@@ -746,6 +767,8 @@ impl Default for Zoo {
             tapped: None,
             caption_full: 0.0,
             brush: Brush::default(),
+            mode: 0,
+            chosen: 0,
         }
     }
 }
@@ -789,8 +812,50 @@ impl Zoo {
         match self.item().show {
             Show::Sim { focus, .. } => focus,
             Show::Turning => Some(TURN),
+            Show::Neighborhood => Some(self.root()),
             _ => None,
         }
+    }
+
+    /// The neighborhood exhibit's root: each in turn, a second and a half apiece.
+    fn root(&self) -> (i32, i32) {
+        ROOTS[(self.time / 1.5) as usize % ROOTS.len()]
+    }
+
+    /// The small exhibits: a 3 by 3 lattice, given room around it for outlines.
+    fn small(&self) -> bool {
+        matches!(self.item().show, Show::Lattice | Show::Neighborhood | Show::Turning | Show::Cell)
+    }
+
+    /// Whether the renderer draws the lattice's cells (the graph drawing doesn't).
+    pub fn draws_cells(&self) -> bool {
+        !(matches!(self.item().show, Show::Lattice) && self.mode == 2)
+    }
+
+    /// The cells holding a particle, top to bottom: the cell exhibit's choices.
+    fn substance(&self) -> Vec<(i32, i32)> {
+        let Some(run) = self.runs.first() else { return Vec::new() };
+        let w = run.world();
+        (0..w.height())
+            .flat_map(|y| (0..w.width()).map(move |x| (x, y)))
+            .filter(|&(x, y)| w.material(x, y) != Material::Vacuum)
+            .collect()
+    }
+
+    /// The buttons under the lattice, when the exhibit has a choice instead of stepping.
+    fn choices(&self) -> Vec<String> {
+        match self.item().show {
+            Show::Lattice => ["Hexagons", "Bricks", "Graph"].map(String::from).to_vec(),
+            Show::Cell => {
+                let w = self.runs.first().map(|r| r.world());
+                self.substance().iter().map(|&(x, y)| format!("{:?}", w.unwrap().material(x, y))).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn choice(&self) -> usize {
+        if matches!(self.item().show, Show::Lattice) { self.mode } else { self.chosen }
     }
 
     fn stepped(&self) -> bool {
@@ -812,10 +877,13 @@ impl Zoo {
         self.tapped = None;
         self.caption_scroll = 0.0;
         self.brush.cancel();
+        self.chosen = 0;
         self.runs = match self.item().show {
             Show::Sim { build, .. } => vec![Demo::of(build())],
             Show::Resolution { build } => vec![Demo::of(build()), Demo::of(build())],
             Show::Turning => vec![Demo::of(b_turning())],
+            Show::Lattice | Show::Neighborhood => vec![Demo::of(World::new(SMALL, SMALL))],
+            Show::Cell => vec![Demo::of(b_cell())],
             Show::Brush => {
                 let mut d = Demo::of(b_brush());
                 d.playing = true;
@@ -836,6 +904,9 @@ impl Zoo {
             let w = &mut run.kinetic.world;
             let s = w.cell(TURN.0, TURN.1);
             w.put(TURN.0, TURN.1, State { velocity: Velocity { heading: h as u16, momentum: 60 }, ..s });
+            return;
+        }
+        if !self.stepped() {
             return;
         }
         let held = self.brush.held(self.time, hold.0, hold.1);
@@ -889,7 +960,7 @@ impl Zoo {
     pub fn areas(&self, s: Screen) -> Areas {
         let g = s.em(0.75);
         let upright = portrait(s);
-        let bar_h = if self.stepped() { s.em(2.75) } else { 0.0 };
+        let bar_h = if self.stepped() || !self.choices().is_empty() { s.em(2.75) } else { 0.0 };
         let (nav, view) = if upright {
             let nav = Rect::new(Vec2::splat(g), Vec2::new(s.size.x - 2.0 * g, s.vh(27.0)));
             let min = Vec2::new(g, nav.max().y + g);
@@ -905,7 +976,7 @@ impl Zoo {
             Vec2::new(view.min.x, view.max().y - bar_h),
             Vec2::new((view.size.x - s.em(CONFIG_BUTTON)).max(s.em(10.0)), bar_h),
         );
-        let hud_lines = [CARD, TAP, TRIPLING].iter().filter(|&&f| self.overlay() & f != 0).count();
+        let hud_lines = [CARD, TAP].iter().filter(|&&f| self.overlay() & f != 0).count();
         let hud_h = s.em(1.2) * hud_lines as f32 * caption_text(s);
         let hud = Rect::new(Vec2::new(view.min.x, bar.min.y - g * 0.5 - hud_h), Vec2::new(view.size.x, hud_h));
         let top = caption.max().y + g;
@@ -921,6 +992,12 @@ impl Zoo {
         let label = if n > 1 { s.em(1.4) } else { 0.0 };
         let wide = r.size.x >= r.size.y;
         let coarse = matches!(self.item().show, Show::Resolution { .. });
+        let bricks = matches!(self.item().show, Show::Lattice) && self.mode == 1;
+        let r = match self.item().show {
+            Show::Cell => inset(cell_split(r, s).0, 0.04),
+            _ if self.small() => inset(r, 0.16),
+            _ => r,
+        };
         self.runs
             .iter()
             .enumerate()
@@ -942,7 +1019,7 @@ impl Zoo {
                     )
                 };
                 let px = if coarse { if i == 0 { 0.0 } else { COARSE_PX } } else { hex_px };
-                Fit::new(w.width(), w.height(), area, None, px, false)
+                Fit::new(w.width(), w.height(), area, None, px, bricks)
             })
             .collect()
     }
@@ -962,6 +1039,21 @@ impl Zoo {
                 self.index = j;
                 self.ensure();
             }
+            return true;
+        }
+        let choices = self.choices();
+        if let Some(i) = chooser(a.bar, choices.len(), s).iter().position(|r| r.contains(p)) {
+            match self.item().show {
+                Show::Lattice => self.mode = i,
+                _ => self.chosen = i,
+            }
+            return true;
+        }
+        if matches!(self.item().show, Show::Cell)
+            && let Some(fit) = fits.first()
+            && let Some(i) = self.substance().iter().position(|&c| c == fit.cell_at(p))
+        {
+            self.chosen = i;
             return true;
         }
         if self.stepped()
@@ -1036,7 +1128,8 @@ impl Zoo {
         let overlay = self.overlay();
         let focus = self.focus();
         for (i, (run, fit)) in self.runs.iter().zip(fits).enumerate() {
-            draw_cells(shapes, run.world(), fit, overlay, focus);
+            draw_cells(shapes, run.world(), fit, overlay, focus, self.time);
+            self.draw_small(shapes, run.world(), fit, a, s);
             let label = match item.show {
                 Show::Resolution { .. } => {
                     Some(if i == 0 { "Pixels per hexagon: the screen's" } else { "Pixels per hexagon: 5" })
@@ -1061,20 +1154,6 @@ impl Zoo {
                 let t = self.tapped.clone().unwrap_or_else(|| "Tap a cell to update it alone.".to_string());
                 lines.push((t, NOTE_INK));
             }
-            if overlay & TRIPLING != 0 {
-                let v = w.cell(TURN.0, TURN.1).velocity;
-                lines.push((
-                    format!(
-                        "Heading {} of 384: targets {:?} ({} of 64) and {:?} ({} of 64)",
-                        v.heading,
-                        v.ccw(),
-                        v.alignment(Side::Ccw),
-                        v.cw(),
-                        v.alignment(Side::Cw)
-                    ),
-                    DOC_INK,
-                ));
-            }
         }
         let size = s.em(caption_text(s));
         for (i, (line, color)) in lines.iter().enumerate() {
@@ -1091,6 +1170,56 @@ impl Zoo {
             && let Some(run) = self.runs.first()
         {
             demo::draw_bar(shapes, run, a.bar, s);
+        }
+        let choices = self.choices();
+        for (i, (r, label)) in chooser(a.bar, choices.len(), s).iter().zip(&choices).enumerate() {
+            let on = i == self.choice();
+            let corner = s.em(0.6).min(r.size.y * 0.5);
+            shapes
+                .rounded_rect(r.center(), r.size, corner, rgb(if on { 0x2a3142 } else { 0x1b1f2a }))
+                .outline(s.em(0.08), rgba(INK, if on { 0.6 } else { 0.18 }));
+            let size = s.em(1.0).min(r.size.y * 0.4).min(r.size.x * 0.85 / shapes.text_width(1.0, label).max(0.01));
+            shapes.text(r.center(), size, label, rgba(INK, if on { 1.0 } else { 0.7 }));
+        }
+    }
+
+    /// What the small exhibits draw over their lattice.
+    fn draw_small(&self, shapes: &mut Shapes, w: &World, fit: &Fit, a: &Areas, s: Screen) {
+        let hex = fit.scale();
+        let all: Vec<(i32, i32)> = (0..w.height()).flat_map(|y| (0..w.width()).map(move |x| (x, y))).collect();
+        match self.item().show {
+            Show::Lattice if self.mode == 2 => {
+                // The graph: a node per cell, an edge to each neighbor on the lattice.
+                for &(x, y) in &all {
+                    let c = demo::center(fit, x, y);
+                    for d in Dir::ALL {
+                        let (nx, ny) = sim::neighbor(x, y, d);
+                        if w.in_bounds(nx, ny) && (ny, nx) > (y, x) {
+                            line(shapes, c, demo::center(fit, nx, ny), hex * 0.05, rgba(INK, 0.55));
+                        }
+                    }
+                }
+                for &(x, y) in &all {
+                    shapes.circle(demo::center(fit, x, y), hex * 0.14, rgb(INK));
+                }
+            }
+            Show::Lattice => outline(shapes, fit, &all, hex * 0.07, rgb(INK)),
+            Show::Neighborhood => {
+                let (rx, ry) = self.root();
+                let mut cells = vec![(rx, ry)];
+                cells.extend(Dir::ALL.map(|d| sim::neighbor(rx, ry, d)));
+                outline(shapes, fit, &cells, hex * 0.08, rgb(0xffd23f));
+                shapes.circle(cell_center(fit, rx, ry), hex * 0.16, rgb(0xffd23f));
+            }
+            Show::Cell => {
+                let cells = self.substance();
+                if let Some(&(x, y)) = cells.get(self.chosen.min(cells.len().saturating_sub(1))) {
+                    outline(shapes, fit, &[(x, y)], hex * 0.09, rgb(0xffd23f));
+                    let panel = cell_split(a.lattice, s).1;
+                    draw_panel(shapes, panel, &cell_rows(w, x, y), s);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1152,6 +1281,156 @@ fn scrollbar(shapes: &mut Shapes, r: Rect, scroll: f32, full: f32, s: Screen) {
     let y = r.min.y + (r.size.y - h) * scroll / (full - r.size.y);
     let w = s.em(0.18);
     shapes.rounded_rect(Vec2::new(r.max().x - w, y + h * 0.5), Vec2::new(w, h), w * 0.5, rgba(INK, 0.25));
+}
+
+/// `r` shrunk by `f` of its size on every side.
+fn inset(r: Rect, f: f32) -> Rect {
+    let m = r.size * f;
+    Rect::new(r.min + m, r.size - 2.0 * m)
+}
+
+/// The cell exhibit's room: the lattice, and the panel beside it (below it, upright).
+fn cell_split(r: Rect, s: Screen) -> (Rect, Rect) {
+    let g = s.em(0.75);
+    if r.size.x >= s.em(26.0) {
+        let w = (r.size.x - g) * 0.42;
+        (
+            Rect::new(r.min, Vec2::new(w, r.size.y)),
+            Rect::new(Vec2::new(r.min.x + w + g, r.min.y), Vec2::new(r.size.x - w - g, r.size.y)),
+        )
+    } else {
+        let h = (r.size.y - g) * 0.4;
+        (
+            Rect::new(r.min, Vec2::new(r.size.x, h)),
+            Rect::new(Vec2::new(r.min.x, r.min.y + h + g), Vec2::new(r.size.x, r.size.y - h - g)),
+        )
+    }
+}
+
+/// `n` buttons across the bar.
+fn chooser(bar: Rect, n: usize, s: Screen) -> Vec<Rect> {
+    if n == 0 || bar.size.y <= 0.0 {
+        return Vec::new();
+    }
+    let gap = s.em(0.5);
+    let w = ((bar.size.x - gap * (n - 1) as f32) / n as f32).min(s.em(9.0));
+    let total = w * n as f32 + gap * (n - 1) as f32;
+    let x0 = bar.min.x + (bar.size.x - total) * 0.5;
+    (0..n).map(|i| Rect::new(Vec2::new(x0 + i as f32 * (w + gap), bar.min.y), Vec2::new(w, bar.size.y))).collect()
+}
+
+/// `a` toward `b` by `t`, as a color.
+fn mix(a: u32, b: u32, t: f32) -> [f32; 4] {
+    let (a, b) = (rgb(a), rgb(b));
+    [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn line(shapes: &mut Shapes, from: Vec2, to: Vec2, thick: f32, color: [f32; 4]) {
+    let along = to - from;
+    shapes
+        .rounded_rect(from + along * 0.5, Vec2::new(along.length() + thick, thick), thick * 0.5, color)
+        .rotate(along.y.atan2(along.x));
+}
+
+/// A cell's center as drawn, hexagon or brick; off the lattice too.
+fn cell_center(fit: &Fit, x: i32, y: i32) -> Vec2 {
+    if fit.bricks {
+        let s = fit.size;
+        return fit.origin
+            + fit.texel * Vec2::new(2.0 * s * x as f32 + s, 2.0 * s * (y as f32 + 0.5 * (x & 1) as f32) + s);
+    }
+    demo::center(fit, x, y)
+}
+
+/// A cell's outline as drawn: a flat-topped hexagon, or a brick.
+fn cell_shape(fit: &Fit, x: i32, y: i32) -> Vec<Vec2> {
+    let c = cell_center(fit, x, y);
+    let r = fit.scale();
+    if fit.bricks {
+        return [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(a, b)| c + Vec2::new(a, b) * r).to_vec();
+    }
+    (0..6).map(|k| c + Vec2::from_angle(k as f32 * TAU / 6.0) * r).collect()
+}
+
+fn inside(poly: &[Vec2], p: Vec2) -> bool {
+    (0..poly.len()).all(|i| {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        (b - a).perp_dot(p - a) >= 0.0
+    })
+}
+
+/// The boundary of a set of cells (on the lattice or not): every stretch of a cell's edge with no
+/// other cell of the set across it.
+fn outline(shapes: &mut Shapes, fit: &Fit, cells: &[(i32, i32)], thick: f32, color: [f32; 4]) {
+    let polys: Vec<Vec<Vec2>> = cells.iter().map(|&(x, y)| cell_shape(fit, x, y)).collect();
+    let eps = fit.scale() * 0.08;
+    const PIECES: usize = 4;
+    for (n, poly) in polys.iter().enumerate() {
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            let out = (b - a).perp().normalize() * -1.0;
+            for k in 0..PIECES {
+                let (p0, p1) =
+                    (a + (b - a) * (k as f32 / PIECES as f32), a + (b - a) * ((k + 1) as f32 / PIECES as f32));
+                let probe = (p0 + p1) * 0.5 + out * eps;
+                let covered = polys.iter().enumerate().any(|(m, q)| m != n && inside(q, probe));
+                if !covered {
+                    line(shapes, p0, p1, thick, color);
+                }
+            }
+        }
+    }
+}
+
+/// What a cell holds, by the doc's names, a row each; sub-rows start with two spaces.
+fn cell_rows(w: &World, x: i32, y: i32) -> Vec<(String, String)> {
+    let c = w.cell(x, y);
+    let m = c.material;
+    let mut rows = vec![("Position".to_string(), format!("({x}, {y})")), ("Phase".into(), w.phase(x, y).to_string())];
+    let held = m != Material::Vacuum;
+    rows.push(("Live particles".into(), if held { "1".into() } else { "0".into() }));
+    if held {
+        rows.push(("  material".into(), format!("{m:?} (mass {})", w.physics.mass(m))));
+        rows.push(("  heading".into(), format!("{} of 384", c.velocity.heading)));
+        rows.push(("  momentum".into(), c.velocity.momentum.to_string()));
+    }
+    rows.push(("Live contracts".into(), if c.proposal.is_some() { "1".into() } else { "0".into() }));
+    if let Some(d) = c.proposal {
+        rows.push(("  proposal".into(), format!("origin {d:?}, target this cell")));
+    }
+    rows.push(("Active Fields".into(), "0".into()));
+    rows.push(("Seed".into(), format!("{:08x}", c.seed)));
+    rows.push(("Published state".into(), "the above, shared".into()));
+    rows.push(("  energy".into(), c.energy.to_string()));
+    rows.push(("Live state".into(), "the above".into()));
+    rows
+}
+
+/// A panel of name / value rows.
+fn draw_panel(shapes: &mut Shapes, r: Rect, rows: &[(String, String)], s: Screen) {
+    shapes.rounded_rect(r.center(), r.size, s.em(0.4), rgb(PANEL));
+    let pad = s.em(0.7);
+    let indent = s.em(0.9);
+    // The text shrinks until the widest name and the widest value fit side by side.
+    let names = rows.iter().map(|(n, _)| shapes.text_width(1.0, n.trim_start()));
+    let names = names.fold(0.0, f32::max);
+    let values = rows.iter().map(|(_, v)| shapes.text_width(1.0, v)).fold(0.0, f32::max);
+    let gap = s.em(0.8);
+    let line = (r.size.y - s.em(1.0)) / rows.len().max(1) as f32;
+    let size =
+        s.em(caption_text(s)).min(line / 1.3).min((r.size.x - 2.0 * pad - gap - indent) / (names + values).max(0.01));
+    let line = line.min(size * 1.45);
+    let split = r.min.x + pad + indent + names * size + gap;
+    for (i, (name, value)) in rows.iter().enumerate() {
+        let y = r.min.y + s.em(0.5) + (i as f32 + 0.5) * line;
+        let sub = name.starts_with("  ");
+        let x = r.min.x + pad + if sub { s.em(0.9) } else { 0.0 };
+        let name = name.trim_start();
+        let color = if sub { rgb(MUTED) } else { rgb(DOC_INK) };
+        left_text(shapes, Vec2::new(x, y), size, &fit_text(shapes, name, size, split - x - s.em(0.3)), color);
+        let room = r.max().x - pad - split;
+        left_text(shapes, Vec2::new(split, y), size, &fit_text(shapes, value, size, room), rgb(0x8fd3e6));
+    }
 }
 
 /// The focus cell's published state, in a line.
@@ -1253,7 +1532,7 @@ fn draw_caption(shapes: &mut Shapes, item: &Item, r: Rect, scroll: f32, s: Scree
 }
 
 /// The overlays on one lattice.
-fn draw_cells(shapes: &mut Shapes, w: &World, fit: &Fit, overlay: u32, focus: Option<(i32, i32)>) {
+fn draw_cells(shapes: &mut Shapes, w: &World, fit: &Fit, overlay: u32, focus: Option<(i32, i32)>, time: f32) {
     let hex = fit.scale();
     let lit = |x: i32, y: i32| {
         focus.is_none_or(|(fx, fy)| (x, y) == (fx, fy) || Dir::ALL.iter().any(|&d| sim::neighbor(fx, fy, d) == (x, y)))
@@ -1316,14 +1595,12 @@ fn draw_cells(shapes: &mut Shapes, w: &World, fit: &Fit, overlay: u32, focus: Op
         && let Some((fx, fy)) = focus
     {
         let v = w.cell(fx, fy).velocity;
-        let ring = |shapes: &mut Shapes, at: Vec2, color: u32| {
-            shapes.circle(at, hex * 0.82, rgba(0, 0.0)).outline(hex * 0.08, rgb(color));
-        };
-        ring(shapes, demo::center(fit, fx, fy), 0xeeeef2);
+        let pulse = 0.5 + 0.5 * (time * TAU / 1.4).sin();
+        let tripling = [(fx, fy), sim::neighbor(fx, fy, v.ccw()), sim::neighbor(fx, fy, v.cw())];
+        outline(shapes, fit, &tripling, hex * 0.09, mix(0xffd23f, 0x5ad1ff, pulse));
         for (side, d) in [(Side::Ccw, v.ccw()), (Side::Cw, v.cw())] {
             let (x, y) = sim::neighbor(fx, fy, d);
             let c = demo::center(fit, x, y);
-            ring(shapes, c, 0xffd23f);
             let size = hex * 0.45;
             let t = format!("{}", v.alignment(side));
             shapes.text(c + Vec2::splat(size * 0.06), size, &t, rgba(0x000000, 0.8));
