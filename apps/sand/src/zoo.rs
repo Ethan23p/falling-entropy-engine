@@ -8,7 +8,7 @@
 
 use engine::glam::Vec2;
 use engine::{Phase as PointerPhase, Pointer, Screen, Shapes, View, rgb, rgba};
-use sim::kinetic::{Side, State, Velocity, Verdict, World, choice};
+use sim::kinetic::{State, Velocity, World};
 use sim::{Dir, Material, Placed};
 
 use crate::brush::Brush;
@@ -32,9 +32,6 @@ const POSITION: u32 = 1 << 7;
 const CARD: u32 = 1 << 8;
 /// Tapping a cell updates it alone.
 const TAP: u32 = 1 << 9;
-/// The focus cell's tripling, outlined.
-const TRIPLING: u32 = 1 << 10;
-
 /// The coarse render resolution the resolution exhibit compares with the screen's.
 const COARSE_PX: f32 = 5.0;
 
@@ -560,46 +557,60 @@ fn b_ball_pit() -> World {
 /// The small lattice the first exhibits sit on.
 const SMALL: i32 = 4;
 
-/// Three particles, as they stand after one phase.
-fn b_cell() -> World {
-    let mut w = World::new(SMALL, SMALL);
-    set(&mut w, 1, 0, Material::Sand, DOWN, 40);
-    w.paint(0, 3, Material::Water);
-    set(&mut w, 3, 2, Material::Air, 33, 20);
-    w.step();
+/// A lattice to draw on: these cells hold these particles, the rest nothing. Nothing steps.
+fn paint(width: i32, height: i32, cells: &[((i32, i32), Material)]) -> World {
+    let mut w = World::new(width, height);
+    for &((x, y), m) in cells {
+        w.paint(x, y, m);
+    }
     w
+}
+
+fn cell_example(at: (i32, i32)) -> CellExample {
+    CELLS.iter().find(|c| c.at == at).copied().unwrap_or(CELLS[0])
+}
+
+/// One of the cell exhibit's cells, as the doc describes a cell.
+#[derive(Clone, Copy)]
+struct CellExample {
+    at: (i32, i32),
+    particle: Material,
+    phase: u32,
+    seed: u16,
+}
+
+const CELLS: [CellExample; 3] = [
+    CellExample { at: (1, 0), particle: Material::Sand, phase: 12, seed: 0x5e1d },
+    CellExample { at: (3, 2), particle: Material::Air, phase: 12, seed: 0xa73c },
+    CellExample { at: (0, 3), particle: Material::Water, phase: 12, seed: 0x19f4 },
+];
+
+/// The proposal exhibit's sand's direction, in turns clockwise from up: down, a little past.
+const PROPOSAL_HEADING: f32 = 0.53;
+
+/// The proposal exhibit's proposal, field by field, as the doc describes one: B1, holding air,
+/// authors it to take A1's sand.
+fn proposal_rows() -> Vec<(String, String)> {
+    let row = |a: &str, b: &str| (a.to_string(), b.to_string());
+    vec![
+        row("IDs", "(A1, CW nil, CCW B1)"),
+        row("  origin", "A1, holding sand"),
+        row("  CW target", "nil: off the lattice"),
+        row("  CCW target", "B1, holding air"),
+        row("Authored by", "B1, the target"),
+        row("Committed", "B1's capacity for a particle"),
+        row("Verdict", "none yet: A1 gives it in evaluate"),
+        row("Conditions", ""),
+        row("  IF B1's mass < 2", "air, mass 1: yes"),
+        row("Effects", ""),
+        row("  accepted", "sand into B1; B1's air, energy in A1"),
+        row("  rejected", "not yet in the doc"),
+        row("  deflection", "sand turns away; energy into B1"),
+    ]
 }
 
 /// The particle exhibit's particles, in A1, A2, A3.
 const PARTICLES: [Material; 3] = [Material::Water, Material::Sand, Material::Air];
-
-/// Sand over air, after the phase in which the air below authored a proposal to take it, and with
-/// the air still in the sand's tripling: the first such start, preferring one the sand will accept.
-fn b_proposal() -> World {
-    let mut found = None;
-    for heading in (161..=225).step_by(2) {
-        for momentum in (0..=100).step_by(5) {
-            let mut w = World::new(1, 3);
-            set(&mut w, 0, 0, Material::Sand, heading, momentum);
-            w.paint(0, 1, Material::Air);
-            w.paint(0, 2, Material::Air);
-            w.step();
-            let o = w.cell(0, 0);
-            let Some(side) = o.velocity.side_of(Dir::Down) else { continue };
-            if o.material != Material::Sand || w.cell(0, 1).proposal != Some(Dir::Up) {
-                continue;
-            }
-            let near = |d: Dir| seen(&w, sim::neighbor(0, 0, d));
-            if choice(&w.physics, &o, &near(o.velocity.ccw()), &near(o.velocity.cw()))
-                == Some((side, Verdict::Accepted))
-            {
-                return w;
-            }
-            found.get_or_insert(w);
-        }
-    }
-    found.expect("the air below authors a proposal to sand closing on it")
-}
 
 /// The neighborhood exhibit's roots, in turn.
 const ROOTS: [(i32, i32); 3] = [(1, 1), (0, 0), (2, 2)];
@@ -835,7 +846,7 @@ impl Zoo {
     fn overlay(&self) -> u32 {
         match self.item().show {
             Show::Sim { overlay, .. } => overlay,
-            Show::Turning => ARROWS | TRIPLING,
+            Show::Turning => 0,
             Show::Brush => ARROWS,
             _ => 0,
         }
@@ -869,24 +880,18 @@ impl Zoo {
         !(matches!(self.item().show, Show::Lattice) && self.mode == 2)
     }
 
-    /// The cells holding a particle, top to bottom: the cell exhibit's choices.
+    /// The cell exhibit's cells holding a particle, top to bottom: its choices.
     fn substance(&self) -> Vec<(i32, i32)> {
-        let Some(run) = self.runs.first() else { return Vec::new() };
-        let w = run.world();
-        (0..w.height())
-            .flat_map(|y| (0..w.width()).map(move |x| (x, y)))
-            .filter(|&(x, y)| w.material(x, y) != Material::Vacuum)
-            .collect()
+        let mut cells: Vec<(i32, i32)> = CELLS.iter().map(|c| c.at).collect();
+        cells.sort_by_key(|&(x, y)| (y, x));
+        cells
     }
 
     /// The buttons under the lattice, when the exhibit has a choice instead of stepping.
     fn choices(&self) -> Vec<String> {
         match self.item().show {
             Show::Lattice => ["Hexagons", "Bricks", "Graph"].map(String::from).to_vec(),
-            Show::Cell => {
-                let w = self.runs.first().map(|r| r.world());
-                self.substance().iter().map(|&(x, y)| format!("{:?}", w.unwrap().material(x, y))).collect()
-            }
+            Show::Cell => self.substance().iter().map(|&at| format!("{:?}", cell_example(at).particle)).collect(),
             Show::Particle => (0..3).map(|x| marks::name((x, 0))).collect(),
             _ => Vec::new(),
         }
@@ -921,9 +926,13 @@ impl Zoo {
             Show::Resolution { build } => vec![Demo::of(build()), Demo::of(build())],
             Show::Turning => vec![Demo::of(b_turning())],
             Show::Lattice | Show::Neighborhood => vec![Demo::of(World::new(SMALL, SMALL))],
-            Show::Cell => vec![Demo::of(b_cell())],
+            Show::Cell => vec![Demo::of(paint(SMALL, SMALL, &CELLS.map(|c| (c.at, c.particle))))],
             Show::Particle => vec![Demo::of(World::new(3, 1))],
-            Show::Proposal => vec![Demo::of(b_proposal())],
+            Show::Proposal => vec![Demo::of(paint(
+                1,
+                3,
+                &[((0, 0), Material::Sand), ((0, 1), Material::Air), ((0, 2), Material::Air)],
+            ))],
             Show::Brush => {
                 let mut d = Demo::of(b_brush());
                 d.playing = true;
@@ -936,16 +945,6 @@ impl Zoo {
     /// Time passes: the turning heading turns, the held brush stamps, the lattices play.
     pub fn advance(&mut self, dt: f32, rate: f32, physics: sim::kinetic::Physics, hold: (f32, f32)) {
         self.time += dt;
-        if matches!(self.item().show, Show::Turning)
-            && let Some(run) = self.runs.first_mut()
-        {
-            // A sixth of a turn every two seconds, through odd headings only.
-            let h = ((self.time * 32.0) as u32 * 2 + 1) % 384;
-            let w = &mut run.kinetic.world;
-            let s = w.cell(TURN.0, TURN.1);
-            w.put(TURN.0, TURN.1, State { velocity: Velocity { heading: h as u16, momentum: 60 }, ..s });
-            return;
-        }
         if !self.stepped() {
             return;
         }
@@ -1011,7 +1010,6 @@ impl Zoo {
             let min = Vec2::new(nav.max().x + g, g);
             (nav, Rect::new(min, s.size - Vec2::splat(g) - min))
         };
-        let caption = Rect::new(view.min, Vec2::new(view.size.x, self.caption_full.min(Self::caption_room(s, view))));
         let bar = Rect::new(
             Vec2::new(view.min.x, view.max().y - bar_h),
             Vec2::new((view.size.x - s.em(CONFIG_BUTTON)).max(s.em(10.0)), bar_h),
@@ -1019,9 +1017,10 @@ impl Zoo {
         let hud_lines = [CARD, TAP].iter().filter(|&&f| self.overlay() & f != 0).count();
         let hud_h = s.em(1.2) * hud_lines as f32 * caption_text(s);
         let hud = Rect::new(Vec2::new(view.min.x, bar.min.y - g * 0.5 - hud_h), Vec2::new(view.size.x, hud_h));
-        let top = caption.max().y + g;
-        let lattice =
-            Rect::new(Vec2::new(view.min.x, top), Vec2::new(view.size.x, (hud.min.y - g * 0.5 - top).max(0.0)));
+        let caption_h = self.caption_full.min(Self::caption_room(s, view));
+        let caption =
+            Rect::new(Vec2::new(view.min.x, hud.min.y - g * 0.5 - caption_h), Vec2::new(view.size.x, caption_h));
+        let lattice = Rect::new(view.min, Vec2::new(view.size.x, (caption.min.y - g - view.min.y).max(0.0)));
         Areas { nav, caption, lattice, hud, bar }
     }
 
@@ -1181,7 +1180,7 @@ impl Zoo {
             let mut marks = cell_marks(run.world(), overlay, focus);
             marks.extend(self.marks(run.world()));
             marks::draw(shapes, fit, &marks, self.time);
-            self.draw_cell_panel(shapes, run.world(), a, s);
+            self.draw_cell_panel(shapes, a, s);
             let label = match item.show {
                 Show::Resolution { .. } => {
                     Some(if i == 0 { "Pixels per hexagon: the screen's" } else { "Pixels per hexagon: 5" })
@@ -1257,6 +1256,18 @@ impl Zoo {
                 let root = self.root();
                 vec![marks::outline(marks::neighborhood(root), HIGHLIGHT), marks::dot(root, HIGHLIGHT)]
             }
+            Show::Turning => {
+                // A sixth of a turn every two seconds, continuously; never exactly at a neighbor.
+                let turn = (self.time / 12.0 + 1.0 / 24.0).fract();
+                let [_, ccw, cw] = marks::tripling(TURN, turn);
+                let label = |at, t: &str| Mark::Text { at, lines: vec![t.into()], paint: HIGHLIGHT, size: Some(0.32) };
+                vec![
+                    marks::outline(marks::tripling(TURN, turn), HIGHLIGHT),
+                    Mark::Heading { at: TURN, turn, paint: Paint::Solid(INK), reach: 3.4 },
+                    label(ccw, "CCW"),
+                    label(cw, "CW"),
+                ]
+            }
             Show::Cell => self.chosen_cell().map(|at| marks::outline([at], HIGHLIGHT)).into_iter().collect(),
             Show::Particle => {
                 let mut out = vec![Mark::Axes { cols: 3, rows: 1 }];
@@ -1270,12 +1281,11 @@ impl Zoo {
                 out
             }
             Show::Proposal => {
-                let o = w.cell(0, 0);
                 vec![
                     Mark::Axes { cols: 1, rows: 3 },
                     Mark::Outline { cells: vec![(0, 1)], paint: Paint::Solid(CYAN), weight: 0.1 },
                     Mark::Outline { cells: vec![(0, 0)], paint: Paint::Solid(GOLD), weight: 0.1 },
-                    Mark::Arrow { at: (0, 0), velocity: o.velocity, lit: true },
+                    Mark::Heading { at: (0, 0), turn: PROPOSAL_HEADING, paint: Paint::Solid(GOLD), reach: 0.0 },
                 ]
             }
             _ => Vec::new(),
@@ -1289,10 +1299,10 @@ impl Zoo {
     }
 
     /// The cell exhibit's panel: what the chosen cell holds.
-    fn draw_cell_panel(&self, shapes: &mut Shapes, w: &World, a: &Areas, s: Screen) {
+    fn draw_cell_panel(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         match (self.item().show, self.chosen_cell()) {
-            (Show::Cell, Some((x, y))) => draw_panel(shapes, cell_split(a.lattice, s).1, &cell_rows(w, x, y), s),
-            (Show::Proposal, _) => draw_panel(shapes, cell_split(a.lattice, s).1, &proposal_rows(w), s),
+            (Show::Cell, Some(at)) => draw_panel(shapes, cell_split(a.lattice, s).1, &cell_rows(at), s),
+            (Show::Proposal, _) => draw_panel(shapes, cell_split(a.lattice, s).1, &proposal_rows(), s),
             (Show::Particle, _) => self.draw_particle_text(shapes, particle_split(a.lattice, s).1, s),
             _ => {}
         }
@@ -1417,58 +1427,6 @@ fn particle_split(r: Rect, s: Screen) -> (Rect, Rect) {
     )
 }
 
-/// The published state at a cell, or bedrock past the lattice's edge, as the update cycle reads it.
-fn seen(w: &World, (x, y): (i32, i32)) -> State {
-    if w.in_bounds(x, y) { w.cell(x, y) } else { State::BEDROCK }
-}
-
-/// A cell's name, or where it lies past the edge.
-fn named(w: &World, at: (i32, i32)) -> String {
-    if w.in_bounds(at.0, at.1) { marks::name(at) } else { "off the lattice".into() }
-}
-
-/// The proposal exhibit's proposal (B1's, for A1's sand), field by field, filled in as the update
-/// cycle fills them: its inputs, then its conditions and effects.
-fn proposal_rows(w: &World) -> Vec<(String, String)> {
-    let (origin, target) = ((0, 0), (0, 1));
-    let (o, t) = (w.cell(0, 0), w.cell(0, 1));
-    let physics = &w.physics;
-    let to = Dir::Down; // the target, from the origin
-    let side = o.velocity.side_of(to);
-    let slot = |s: Side| if side == Some(s) { marks::name(target) } else { "nil".into() };
-    let other = side.map(|s| if s == Side::Cw { Side::Ccw } else { Side::Cw });
-    let other_at = other.map(|s| sim::neighbor(0, 0, o.velocity.target(s)));
-    let (ccw, cw) = (o.velocity.ccw(), o.velocity.cw());
-    let pick = choice(physics, &o, &seen(w, sim::neighbor(0, 0, ccw)), &seen(w, sim::neighbor(0, 0, cw)));
-    let verdict = match pick {
-        Some((s, v)) if Some(s) == side => format!("{v:?}: A1 chooses B1"),
-        Some((_, v)) => format!("{v:?}: A1 chooses its other target"),
-        None => "none".into(),
-    };
-    let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
-    vec![
-        ("Origin".into(), format!("{}: {:?}", marks::name(origin), o.material)),
-        ("  velocity".into(), format!("heading {} of 384, momentum {}", o.velocity.heading, o.velocity.momentum)),
-        ("Authored by".into(), format!("{}, the target: {:?}", marks::name(target), t.material)),
-        ("IDs".into(), format!("({}, CW {}, CCW {})", marks::name(origin), slot(Side::Cw), slot(Side::Ccw))),
-        ("Committed".into(), format!("{}'s capacity: it stays, to be displaced", marks::name(target))),
-        ("Verdict".into(), format!("next evaluate: {verdict}")),
-        (
-            "  other target".into(),
-            other_at.map_or("none".into(), |at| format!("{}: bedrock, always rejected", named(w, at))),
-        ),
-        ("Conditions".into(), String::new()),
-        (
-            "  IF B1 can take it".into(),
-            format!("{:?} into {:?}: {}", o.material, t.material, yes(physics.transfers(o.material, t.material))),
-        ),
-        ("  IF its speed pays".into(), format!("moving down: {}", yes(physics.climbs(o.material, o.velocity, to)))),
-        ("Effects".into(), String::new()),
-        ("  accepted".into(), "sand moves into B1; B1's air becomes energy in A1".into()),
-        ("  rejected".into(), "sand deflects off B1, trading momentum by mass".into()),
-    ]
-}
-
 /// `n` buttons across the bar.
 fn chooser(bar: Rect, n: usize, s: Screen) -> Vec<Rect> {
     if n == 0 || bar.size.y <= 0.0 {
@@ -1481,28 +1439,21 @@ fn chooser(bar: Rect, n: usize, s: Screen) -> Vec<Rect> {
     (0..n).map(|i| Rect::new(Vec2::new(x0 + i as f32 * (w + gap), bar.min.y), Vec2::new(w, bar.size.y))).collect()
 }
 
-/// What a cell holds, by the doc's names, a row each; sub-rows start with two spaces.
-fn cell_rows(w: &World, x: i32, y: i32) -> Vec<(String, String)> {
-    let c = w.cell(x, y);
-    let m = c.material;
-    let mut rows = vec![("Position".to_string(), format!("({x}, {y})")), ("Phase".into(), w.phase(x, y).to_string())];
-    let held = m != Material::Vacuum;
-    rows.push(("Live particles".into(), if held { "1".into() } else { "0".into() }));
-    if held {
-        rows.push(("  material".into(), format!("{m:?} (mass {})", w.physics.mass(m))));
-        rows.push(("  heading".into(), format!("{} of 384", c.velocity.heading)));
-        rows.push(("  momentum".into(), c.velocity.momentum.to_string()));
-    }
-    rows.push(("Live contracts".into(), if c.proposal.is_some() { "1".into() } else { "0".into() }));
-    if let Some(d) = c.proposal {
-        rows.push(("  proposal".into(), format!("origin {d:?}, target this cell")));
-    }
-    rows.push(("Active Fields".into(), "0".into()));
-    rows.push(("Seed".into(), format!("{:08x}", c.seed)));
-    rows.push(("Published state".into(), "the above, shared".into()));
-    rows.push(("  energy".into(), c.energy.to_string()));
-    rows.push(("Live state".into(), "the above".into()));
-    rows
+/// What a cell holds, by the doc's names, a row each; sub-rows start with two spaces. The values
+/// are an example drawn from the doc, not read from the simulation.
+fn cell_rows(at: (i32, i32)) -> Vec<(String, String)> {
+    let c = cell_example(at);
+    vec![
+        ("Position".into(), format!("{}, relative the lattice", marks::name(at))),
+        ("  inside the simulation".into(), "not accessible".into()),
+        ("Phase".into(), c.phase.to_string()),
+        ("Live particles".into(), format!("1: {:?}", c.particle)),
+        ("Live contracts".into(), "none".into()),
+        ("Active Fields".into(), "none".into()),
+        ("Seed".into(), format!("{:04x}, this cell, this moment", c.seed)),
+        ("Published state".into(), "all of the above, to read".into()),
+        ("Live state".into(), "all of the above".into()),
+    ]
 }
 
 /// A panel of name / value rows.
@@ -1674,19 +1625,6 @@ fn cell_marks(w: &World, overlay: u32, focus: Option<(i32, i32)>) -> Vec<Mark> {
             out.push(marks::text((x, y), lines));
         }
     }
-    if overlay & TRIPLING != 0
-        && let Some(origin) = focus
-    {
-        let v = w.cell(origin.0, origin.1).velocity;
-        let tripling = marks::tripling(origin, v);
-        out.push(Mark::Outline { cells: tripling.to_vec(), paint: HIGHLIGHT, weight: 0.09 });
-        for (side, at) in [(Side::Ccw, tripling[1]), (Side::Cw, tripling[2])] {
-            let lines = vec![v.alignment(side).to_string()];
-            out.push(Mark::Text { at, lines, paint: Paint::Solid(GOLD), size: Some(0.45) });
-        }
-        // The heading's exact line, past the arrow.
-        out.push(Mark::Ray { at: origin, heading: v.heading, length: 3.4, paint: Paint::Faded(INK, 0.5) });
-    }
     out
 }
 
@@ -1698,14 +1636,6 @@ mod tests {
     fn zoo_opens_on_an_exhibit_and_every_item_has_a_title() {
         assert!(!matches!(ITEMS[0].show, Show::Heading));
         assert!(ITEMS.iter().all(|i| !i.title.is_empty()));
-    }
-
-    #[test]
-    fn zoo_proposal_exhibit_holds_a_proposal_from_the_air_below() {
-        let w = b_proposal();
-        assert_eq!(w.cell(0, 1).proposal, Some(Dir::Up));
-        let rows = proposal_rows(&w);
-        assert!(rows.iter().any(|(n, v)| n == "IDs" && v.contains("B1")));
     }
 
     #[test]
