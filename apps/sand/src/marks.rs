@@ -71,13 +71,8 @@ pub enum Mark {
     /// Lines of text stacked on a cell, sized to fit it unless `size` is given.
     Text { at: At, lines: Vec<String>, paint: Paint, size: Option<f32> },
     /// Coordinates along the lattice's edges, like a spreadsheet's: a letter beside each row, a
-    /// number above each column (see `name`).
+    /// number above each column (see `vocab::Address`).
     Axes { cols: i32, rows: i32 },
-}
-
-/// A cell's name by its coordinates: its row's letter and its column's number, A1 at the top left.
-pub fn name((x, y): At) -> String {
-    format!("{}{}", (b'A' + y as u8) as char, x + 1)
 }
 
 /// The color a material is drawn in.
@@ -109,9 +104,9 @@ pub fn neighborhood(at: At) -> Vec<At> {
 /// An origin and the two cells a direction (in turns clockwise from up) points most directly to:
 /// the two neighbors whose directions bracket it, counterclockwise one first.
 pub fn tripling(at: At, turn: f32) -> [At; 3] {
-    let k = (turn.rem_euclid(1.0) * 6.0) as usize % 6;
-    let near = |d: Dir| sim::neighbor(at.0, at.1, d);
-    [at, near(Dir::ALL[k]), near(Dir::ALL[(k + 1) % 6])]
+    let (ccw, cw) = crate::vocab::Direction::new(turn).between();
+    let near = |n: crate::vocab::Neighbor| sim::neighbor(at.0, at.1, n.dir());
+    [at, near(ccw), near(cw)]
 }
 
 /// Draws `marks` in order over the lattice `fit` places.
@@ -158,7 +153,7 @@ pub fn draw(shapes: &mut Shapes, fit: &Fit, marks: &[Mark], time: f32) {
                 let left = (0..*rows).flat_map(|y| corners(fit, (0, y))).map(|p| p.x).fold(f32::MAX, f32::min);
                 for y in 0..*rows {
                     let at = Vec2::new(left - size * 0.9, center(fit, (0, y)).y);
-                    shapes.text(at, size, &((b'A' + y as u8) as char).to_string(), paint);
+                    shapes.text(at, size, &crate::vocab::Address::letter(y as u8).to_string(), paint);
                 }
             }
             Mark::Text { at, lines, paint, size } => {
@@ -247,13 +242,6 @@ mod tests {
         assert_eq!(tripling((1, 1), 0.53), [(1, 1), near(Dir::Down), near(Dir::DownLeft)]);
         assert_eq!(tripling((1, 1), 0.04), [(1, 1), near(Dir::Up), near(Dir::UpRight)]);
         assert_eq!(tripling((1, 1), 0.99), [(1, 1), near(Dir::UpLeft), near(Dir::Up)]);
-    }
-
-    #[test]
-    fn marks_name_cells_like_a_spreadsheet() {
-        assert_eq!(name((0, 0)), "A1");
-        assert_eq!(name((2, 0)), "A3");
-        assert_eq!(name((0, 2)), "C1");
     }
 
     #[test]
