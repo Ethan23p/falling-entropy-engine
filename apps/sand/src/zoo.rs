@@ -68,9 +68,6 @@ pub struct Item {
     pub depth: u8,
     /// The doc's title.
     pub title: &'static str,
-    /// The doc's words, a line per block. `- ` starts a child block, two spaces nest it a level
-    /// deeper; a line without it continues the block above.
-    pub doc: &'static [&'static str],
     pub show: Show,
 }
 
@@ -82,8 +79,8 @@ const fn lit(build: fn() -> World, overlay: u32, focus: (i32, i32)) -> Show {
     Show::Sim { build, overlay, focus: Some(focus) }
 }
 
-const fn item(group: &'static str, depth: u8, title: &'static str, doc: &'static [&'static str], show: Show) -> Item {
-    Item { group, depth, title, doc, show }
+const fn item(group: &'static str, depth: u8, title: &'static str, show: Show) -> Item {
+    Item { group, depth, title, show }
 }
 
 const NOT_BUILT: Show = Show::Note("Not in the code yet.");
@@ -96,408 +93,50 @@ const A: &str = "Mind the anti-patterns";
 
 pub const ITEMS: &[Item] = &[
     // Scope: Entities.
-    item(
-        E,
-        0,
-        "Lattice",
-        &["Underlying the simulation is a hexagonal lattice structure that cells are positioned relative to."],
-        Show::Lattice,
-    ),
-    item(
-        E,
-        1,
-        "Neighborhood",
-        &[
-            "Relative a given cell, a neighborhood is a symmetrical grouping of 7 cells consisting of that cell and each of its neighbors.",
-        ],
-        Show::Neighborhood,
-    ),
-    item(
-        E,
-        2,
-        "Tripling",
-        &[
-            "Relative any given origin's direction of velocity, a tripling is a grouping of 3 cells consisting of that origin cell and the two cells which it is most directly pointing to.",
-            "- Velocity's directionality can never point precisely at one neighbor, so each tripling is positioned deterministically based on the given published velocity.",
-        ],
-        Show::Turning,
-    ),
-    item(
-        E,
-        3,
-        "Cell",
-        &[
-            "A particular position on the lattice. All in-place state is held in cells.",
-            "- Position",
-            "  A cell is at a particular position relative the lattice.",
-            "  - This isn't typically accessible information within the simulation.",
-            "- Phase",
-            "  A coordination mechanism of cells which determines when they update relative the simulation.",
-            "  - The phase of a cell advances once each of that cell's neighbors match or exceed its phase.",
-            "  - Advancing a phase is the trigger for the update cycle for a given cell.",
-            "  - A given cell's state is immutable between phases.",
-            "- Live particles",
-            "  A cell holds a number of particles at any point in time.",
-            "  - In these early versions, a cell only holds one particle at a time.",
-            "- Live contracts",
-            "  A cell holds a number of contracts at any point in time.",
-            "- Active Fields",
-            "  A cell serves as a node for a number of fields.",
-            "- Seed",
-            "  A seed specific to this cell, at this moment which other cells can use to derive outcomes of contracts which they can see both sides of.",
-            "- Published state",
-            "  An umbrella term for all of the state mentioned above which is made available for other cells to read.",
-            "- Live state",
-            "  An umbrella term for all of the above.",
-        ],
-        Show::Cell,
-    ),
-    item(
-        E,
-        0,
-        "Field",
-        &[
-            "An informational substrate which overlays the lattice, each cell serving as a node, that affects some behaviors.",
-            "- Primarily, this is for insubstantial, locally derived information which can travel between nodes at the maximum speed.",
-            "- Aside from information simply spreading from field to field at max speed, there's huge potential utility in using various rules for the spread of information, from diffusion & directed packets, to boundless other possibilities.",
-            "- Hypothetically, this would be where we insert non-local information; but currently the model is secured by only local interactions, which sets a great standard.",
-            "  - e.g.",
-            "    - cell position - the implementation knows exact cell positions, but the cells don't and there's no room in the model for information which isn't able to be derived.",
-        ],
-        NOT_BUILT,
-    ),
-    item(
-        E,
-        0,
-        "Particle",
-        &[
-            "An individual physics body. All in-transport state materializes as, or from, particles.",
-            "- Sub-cell position",
-            "  Particles are positioned relative the nearest cells.",
-            "  - At the early stages, cells simply hold one particle.",
-            "- Velocity",
-            "  A vector representing the trajectory of a given particle.",
-            "  - Momentum",
-            "    - Momentum technically saturates at the max speed of 100; in practice, objects with a mass of 1 or higher approach 100 asymptotically.",
-            "  - Directionality",
-            "    - Directionality dictates which two cells complete the tripling with a given origin.",
-            "      - Directionality can never point precisely at one neighbor.",
-            "- Material",
-            "  Each particle is of a particular type of material, which is downstream from the relevant material properties. A given material is a point relative each material property.",
-            "  - Constants",
-            "    - Mass (0+)",
-            "      - 0: vacuum, light, quicksand",
-            "      - 1: air",
-            "      - 2: water",
-            "      - 3: sand",
-            "      - 4: slate",
-            "      - 5: bedrock",
-        ],
-        Show::Particle,
-    ),
-    item(
-        E,
-        0,
-        "Proposal",
-        &[
-            "Proposals are negotiations between cells which codify all behavior within the simulation. They are directed and conditional.",
-            "- A proposal is a function of its inputs:",
-            "  - IDs: (origin cell, [CW target cell | nil], [CCW target cell | nil])",
-            "  - committed resources or capacities: origin or target (whichever is authoring)",
-            "  - verdicts: IF within the context of the resolve or evaluate stages",
-            "  - conditions & effects: effectively a tiny program run over this cell's live state with a deterministic outcome.",
-            "- Facts about proposals.",
-            "  A proposal",
-            "  - represents the flow of state between cells.",
-            "  - has a direction, from origin to target(s).",
-            "  - is authored by the target cell.",
-            "    - It would be neat if origin cells could author proposals but, compared to target cells, origin cells are usually the singular origin of a velocity, whereas targets could be targeted by multiple velocities.",
-            "  - is evaluated as accept or reject during the non-authoring cell's evaluate stage.",
-            "  - deals in resources and capacities.",
-            "  - ties up & reserves the appropriate resources and capacities which are accessible via self-write.",
-            "  - never implies the creation, deletion, or loss of resources and capacities. What remains is explicit operations.",
-            "  - runs at a fixed point in the cell's update cycle, independent of other contracts.",
-            "  - necessarily has conditionals which absorb, qualify, or disqualify based on changes any changes in context.",
-            "  - should be provably runnable, self-contained, and deterministic.",
-            "  - may deal in probabilities.",
-            "- facts about natural proposals.",
-            "  A natural proposal",
-            "  - implies basically all of the above.",
-            "  - represents flow of state (or information) related to events which occur only within the cell.",
-            "  - typically have a lower rate of acceptance (success). This is because movement or interaction is slightly preferred to evolution in place.",
-            "- It's highly valuable to use general, reusable conditions and effects to construct proposals.",
-        ],
-        Show::Proposal,
-    ),
-    item(
-        E,
-        1,
-        "proposal conditions",
-        &["- IF able to transfer/receive a resource of a particular configuration"],
-        sim(b_sand_onto_water, ARROWS | PROPOSALS),
-    ),
-    item(E, 1, "proposal effects", &[], Show::Heading),
-    item(E, 2, "accepted", &[], sim(b_accept, ARROWS | PROPOSALS | MOMENTUM)),
-    item(E, 2, "rejected", &[], sim(b_reject, ARROWS | PROPOSALS | MOMENTUM)),
-    item(
-        E,
-        2,
-        "deflection",
-        &[
-            "an origin particle receives a strong impulse in another direction and transfers some of its energy into the target cell.",
-        ],
-        sim(b_cradle, ARROWS | MOMENTUM),
-    ),
-    item(
-        E,
-        0,
-        "Brush",
-        &[
-            "The vehicle of input for the player. Spawns stuff into cells or erases it, depending on how it is configured.",
-            "- The brush stamps custom sized, dynamically shaped tetrahexes.",
-            "  - at all sizes the brush shape is random tetrohexes (with normalized volume of stuffs)",
-            "    - including 1, 2, 3, and 4 hex shapes",
-            "  - smaller or larger sizes imply scaled down or scaled up shapes",
-            "  - the brush selection should visually reflect the incoming tetrohex.",
-            "- placement is",
-            "  - initiated by pressing/clicking,",
-            "  - confirmed by releasing,",
-            "  - repeatedly confirmed by pressing & holding,",
-            "  - and cancelled by a second tap somewhere else or a right click.",
-        ],
-        Show::Brush,
-    ),
-    item(
-        E,
-        0,
-        "View",
-        &[
-            "The user interface and renderer.",
-            "- A 128 by 128 lattice, rendered as proper hexagons.",
-            "  - I think it'd be fun to see what it looks like at different resolutions - render resolution should be an approximation of pixels per hexagon.",
-            "    - I'm imagining being able to tweak effective resolution separately from screen-space - screen-space will always be responsive/relative in size and rendering otherwise.",
-            "  - this is centered, sized reasonably relative the viewport.",
-            "- A toy-case display - showing the actual toy cases.",
-            "  - this is in a constrained section to the left of the primary viewport",
-            "  - size:",
-            "    - for test cases utilizing small lattices, it can be scaled such that cells are equivalent in size to the lattice of the main viewport",
-            "    - for test cases/scenarios with larger lattices, they can be scaled down to be much smaller than the lattice of the main viewport.",
-            "- An options panel (might be a floating widget later)",
-            "  - on the right relative the main viewport",
-            "  - ergonomic, intuitive controls for the brush, eraser, etc.",
-            "  - vertically arranged",
-            "  - rendered names are horizontal with plenty of room",
-        ],
-        IN_GAME,
-    ),
+    item(E, 0, "Lattice", Show::Lattice),
+    item(E, 1, "Neighborhood", Show::Neighborhood),
+    item(E, 2, "Tripling", Show::Turning),
+    item(E, 3, "Cell", Show::Cell),
+    item(E, 0, "Field", NOT_BUILT),
+    item(E, 0, "Particle", Show::Particle),
+    item(E, 0, "Proposal", Show::Proposal),
+    item(E, 1, "proposal conditions", sim(b_sand_onto_water, ARROWS | PROPOSALS)),
+    item(E, 1, "proposal effects", Show::Heading),
+    item(E, 2, "accepted", sim(b_accept, ARROWS | PROPOSALS | MOMENTUM)),
+    item(E, 2, "rejected", sim(b_reject, ARROWS | PROPOSALS | MOMENTUM)),
+    item(E, 2, "deflection", sim(b_cradle, ARROWS | MOMENTUM)),
+    item(E, 0, "Brush", Show::Brush),
+    item(E, 0, "View", IN_GAME),
     // Scope: Capabilities.
-    item(C, 0, "Update Cycle", &[], lit(b_neighborhood, ARROWS | PROPOSALS | CARD, (2, 2))),
-    item(C, 1, "Read", &["- Read the published state of neighboring cells."], lit(b_neighborhood, ARROWS, (2, 2))),
-    item(
-        C,
-        1,
-        "Resolve",
-        &[
-            "- input:",
-            "  - proposals authored by this cell in the previous turn",
-            "  - local origin's live state",
-            "  - local origin's seed",
-            "  - this cell's live state",
-            "- for each other proposal (in a logical order):",
-            "  - deduce the outcome the origin cell will come to",
-            "    - provided the origin's published state and seed, by locally deducing the outcome of the origin cell in 't + 1', a given cell can propose to that origin in turn 't', and resolve in 't + 1'.",
-            "      - at first glance this looks like it violates locality because the proposal effectively goes out in 't + 1' (with the target cell's published state, which is published in 't' but isn't read by another cell until 't + 1') and the outcome is derived also in 't + 1', but locality is respected via implicit solve.",
-            "    - input:",
-            "      - origin's live state",
-            "        - origin's seed",
-            "      - origin's physics distribution",
-            "    - deduction:",
-            "      - the origin cell will choose either the CW target or the CCW target;",
-            "      - the origin cell will derive the choice via the evaluate process based on its physics distribution and it's seed.",
-            "      - so, this target cell should derive which choice the origin cell will select.",
-            "  - execute that proposal with the given verdict on this cells live state.",
-            "    - The live state will resolve straightforwardly based on the proposals from the previous turn because they were proposed by this cell. (No surprises, here.)",
-        ],
-        sim(b_accept, ARROWS | PROPOSALS),
-    ),
-    item(
-        C,
-        1,
-        "Evaluate",
-        &[
-            "- input:",
-            "  - proposals authored by other cells: any which cite this cell as the origin",
-            "  - this cell's live state",
-            "  - this cell's physics distribution",
-            "  - this cell's seed",
-            "- for each proposal:",
-            "  - select a proposal biased by this cell's physics distribution and seed.",
-            "  - execute that proposal on this cell's live state.",
-        ],
-        sim(b_selection, ARROWS | PROPOSALS),
-    ),
-    item(
-        C,
-        1,
-        "Evolve",
-        &[
-            "- input:",
-            "  - this cell's natural proposals",
-            "  - this cell's live state",
-            "- for each proposal:",
-            "  - select a proposal biased by this cell's physics distribution and seed,",
-            "  - execute that proposal on this cell's live state.",
-        ],
-        NOT_BUILT,
-    ),
-    item(
-        C,
-        1,
-        "Propose",
-        &[
-            "- note: proposals tie-up/reserve individual particles or packets of capacity. So don't assume the reservation hinders the cell.",
-            "- input:",
-            "  - neighboring cells' published state",
-            "  - parameters of contract",
-            "  - this cell's live state",
-            "- while a simple algorithm determines there is neighbor resources which could satisfy this cell's capacities",
-            "  - select a neighbor biased by this cell's physics distribution and seed",
-            "  - author a proposal with the neighbor as the origin and this cell as the target, committing the appropriate capacity",
-        ],
-        sim(b_sand_onto_water, ARROWS | PROPOSALS),
-    ),
-    item(
-        C,
-        1,
-        "Publish",
-        &[
-            "- Commit this cell's live state as its \"published state\", which other cells will read.",
-            "- Includes a seed.",
-        ],
-        sim(b_sand_onto_water, SEED | PROPOSALS),
-    ),
-    item(
-        C,
-        0,
-        "Selection",
-        &[
-            "- By default, selection considers all viable options together and chooses randomly. The evaluate and propose stages introduce a physics distribution which modifies the process of selection by excluding some options and by biasing the weights of others.",
-        ],
-        sim(b_selection, ARROWS),
-    ),
+    item(C, 0, "Update Cycle", lit(b_neighborhood, ARROWS | PROPOSALS | CARD, (2, 2))),
+    item(C, 1, "Read", lit(b_neighborhood, ARROWS, (2, 2))),
+    item(C, 1, "Resolve", sim(b_accept, ARROWS | PROPOSALS)),
+    item(C, 1, "Evaluate", sim(b_selection, ARROWS | PROPOSALS)),
+    item(C, 1, "Evolve", NOT_BUILT),
+    item(C, 1, "Propose", sim(b_sand_onto_water, ARROWS | PROPOSALS)),
+    item(C, 1, "Publish", sim(b_sand_onto_water, SEED | PROPOSALS)),
+    item(C, 0, "Selection", sim(b_selection, ARROWS)),
     // Scope: Policies.
-    item(
-        P,
-        0,
-        "Physics Distribution",
-        &[
-            "All interaction between cells is funneled through the selection process via the evaluate and propose stages of the update process. Therefore, the physics of this CA manifest simply as an overlay on the selection process, the physics distribution.",
-            "- A given cell's distribution is dynamic based on simple conditionals applied over the parameters exposed by a cell's live state and the published state of their tripling.",
-            "  - Provided this tripling, which cell does this origin most prefer?",
-            "  - e.g.",
-            "    - IF origin is fire AND any tripling cell is wood",
-            "      - THEN cell with fire should massively up-weight the likelihood of selecting a proposal/proposing cells which spread the fire to the wood",
-        ],
-        sim(b_sand_onto_water, ARROWS | PROPOSALS),
-    ),
-    item(
-        P,
-        1,
-        "gravity",
-        &[
-            "- IF a cell physically moves",
-            "  - THEN it receives a moderate impulse in the direction of 'down'",
-            "- A move down adds mass × g to the downward velocity, and a move up takes it away.",
-            "- Why would gravity only be applied upon movement?",
-            "  - Because, in reality, gravity doesn't bear down on particles, it affects their every physical movement.",
-        ],
-        sim(b_throw, ARROWS | MOMENTUM),
-    ),
-    item(
-        P,
-        1,
-        "movement",
-        &[
-            "- kinetic energy = 1/2 m|v|^2",
-            "- friction: physical interactions are multiplied by 'drag'; the energy it reduces from the particle's momentum is granted to origin and target as 'free-flowing energy'",
-        ],
-        sim(b_column, ARROWS | MOMENTUM | ENERGY),
-    ),
-    item(P, 1, "Material interactions", &[], Show::Heading),
-    item(
-        P,
-        2,
-        "Air & vacuum",
-        &[
-            "- IF a proposal involves transferring an air particle into a cell holding vacuum",
-            "  AND IF proposal is accepted",
-            "  THEN air gets transferred from origin to target",
-            "  AND THEN spawn an identical air particle into the origin cell",
-        ],
-        sim(b_air_vacuum, ARROWS),
-    ),
-    item(
-        P,
-        2,
-        "Mass",
-        &[
-            "- If a given cell's mass is below 2, then other cells can transfer their particle into this cell.",
-            "  - IF cell A's mass < 2",
-            "    - THEN cell B can transfer into cell A, converting cell A's particle into energy within cell B",
-            "- If a given cell's mass is lower than another cell's, that other cell is more likely to propose their particle into this cell.",
-            "  - IF cell A's mass > 1 AND < cell B's mass",
-            "    - THEN cell B is more likely to propose into cell A",
-        ],
-        sim(b_mass, ARROWS | PROPOSALS | ENERGY),
-    ),
-    item(
-        P,
-        3,
-        "Mass of 0",
-        &["- Vacuum", "- Light", "- Quicksand", "  - Falls according to gravity at the max speed."],
-        sim(b_accept, ARROWS | MASS),
-    ),
+    item(P, 0, "Physics Distribution", sim(b_sand_onto_water, ARROWS | PROPOSALS)),
+    item(P, 1, "gravity", sim(b_throw, ARROWS | MOMENTUM)),
+    item(P, 1, "movement", sim(b_column, ARROWS | MOMENTUM | ENERGY)),
+    item(P, 1, "Material interactions", Show::Heading),
+    item(P, 2, "Air & vacuum", sim(b_air_vacuum, ARROWS)),
+    item(P, 2, "Mass", sim(b_mass, ARROWS | PROPOSALS | ENERGY)),
+    item(P, 3, "Mass of 0", sim(b_accept, ARROWS | MASS)),
     // Ideation: Mind the anti-patterns.
-    item(
-        A,
-        0,
-        "-> frames of reference",
-        &[
-            "- It's possible and valid to state things relative the primitive pieces or relative the perspective.",
-            "  - With a large-scale simulation, reality relative the perspective is more relevant than the pieces.",
-            "  - That implies speaking in relative terms, relative speed, scale, distance, etc.",
-        ],
-        sim(b_ball_pit, 0),
-    ),
-    item(
-        A,
-        1,
-        "\"a triangular lattice is incompatible with the concept of 'straight down'\"",
-        &[
-            "- This is stated relative the primitive pieces, but in almost all cases we're speaking",
-            "  - relative our perspective; the scale we're speaking relative to has emergent properties, from the neighborhood to the simulation world.",
-            "- The toy example is this:",
-            "  \"Given a simulated world with a typical physics built on a triangular lattice, will you or will you not be able to jam a 'straight' stick into the ground and have it pointing 'down'?\"",
-            "  - Of course the stick can be 'straight', it can point 'down', and the stick jammed into the ground can point 'straight down'. Because we're speaking relative the observer; also scale, meaning.",
-        ],
-        sim(b_straight, 0),
-    ),
+    item(A, 0, "-> frames of reference", sim(b_ball_pit, 0)),
+    item(A, 1, "\"a triangular lattice is incompatible with the concept of 'straight down'\"", sim(b_straight, 0)),
     item(
         A,
         1,
         "\"this thing is moving at 1 cell per tick, but that's not fast enough\"",
-        &[
-            "- This statement is neglecting the effect of our perspective - if we were to raise the rate of render relative the rate of simulation, the simulation would go 'faster'. They might need to incorporate into their simulation's physics a conception of things which move at the maximum speed vs things which move at an arbitrary speed relative the max.",
-        ],
         sim(b_speed, ARROWS | MOMENTUM),
     ),
     item(
         A,
         1,
         "\"the resolution of render is the resolution of the simulation.\"",
-        &[
-            "- It's easy to mistakenly assume that anything more or less than 'one pixel equals one cell' is odd, but that's not the case. The relevant frame of reference is our perspective, and once we recognize that we can see that there's actually much room for art in between the resolution we render at and the resolution we simulate. Like extrapolation, interpolation, smoothing, etc.",
-        ],
         Show::Resolution { build: b_ball_pit },
     ),
 ];
@@ -797,7 +436,6 @@ fn rows() -> Vec<Row> {
 #[derive(Clone, Copy, PartialEq)]
 enum Scroll {
     Nav(Vec2),
-    Caption(Vec2),
 }
 
 pub struct Zoo {
@@ -807,14 +445,11 @@ pub struct Zoo {
     built: Option<usize>,
     /// The navigator's and the caption's scroll, in pixels, and the drag scrolling one of them.
     scroll: f32,
-    caption_scroll: f32,
     dragging: Option<Scroll>,
     /// Seconds since the exhibit was chosen: the turning heading's and the brush's clock.
     time: f32,
     /// What the last tap on a cell did.
     tapped: Option<String>,
-    /// The caption's whole height as last laid out (it needs the font to measure).
-    caption_full: f32,
     brush: Brush,
     /// The lattice exhibit's drawing (hexagons, bricks, graph) and the cell exhibit's chosen cell.
     mode: usize,
@@ -825,10 +460,12 @@ pub struct Zoo {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Areas {
     pub nav: Rect,
-    pub caption: Rect,
     /// The lattices' room (split in two for a twin).
     pub lattice: Rect,
+    /// The info panel: a band across the bottom of the viewport (none where the exhibit has none).
+    pub panel: Rect,
     pub hud: Rect,
+    /// The controls: a column on the viewport's right, or upright, a row along its bottom.
     pub bar: Rect,
 }
 
@@ -839,11 +476,9 @@ impl Default for Zoo {
             runs: Vec::new(),
             built: None,
             scroll: 0.0,
-            caption_scroll: 0.0,
             dragging: None,
             time: 0.0,
             tapped: None,
-            caption_full: 0.0,
             brush: Brush::default(),
             mode: 0,
             chosen: 0,
@@ -865,7 +500,10 @@ fn caption_text(s: Screen) -> f32 {
 }
 
 const NAV_LINE: f32 = 1.3;
-const CAPTION_LINE: f32 = 1.25;
+/// The lines of the particle exhibit's text, per cell.
+const PARTICLE_LINES: usize = 10;
+/// The info panel's line height, in text heights.
+const PANEL_LINE: f32 = 1.45;
 const DOC_INK: u32 = 0xeeeef2;
 const NOTE_INK: u32 = 0x8fd3e6;
 const MUTED: u32 = 0x8a8f9c;
@@ -951,7 +589,6 @@ impl Zoo {
         self.built = Some(self.index);
         self.time = 0.0;
         self.tapped = None;
-        self.caption_scroll = 0.0;
         self.brush.cancel();
         self.chosen = 0;
         self.runs = match self.item().show {
@@ -1022,17 +659,11 @@ impl Zoo {
         self.brush.cancel();
     }
 
-    /// The caption's most height: the rest of the view is the lattice's.
-    fn caption_room(s: Screen, view: Rect) -> f32 {
-        view.size.y * if portrait(s) { 0.34 } else { 0.42 }
-    }
-
     /// Lays the zoo out in `screen`. Upright, it is the wide layout turned a quarter clockwise:
     /// the navigator on top, the controls still at the bottom.
     pub fn areas(&self, s: Screen) -> Areas {
         let g = s.em(0.75);
         let upright = portrait(s);
-        let bar_h = if self.stepped() || self.small() { s.em(2.75) } else { 0.0 };
         let (nav, view) = if upright {
             let nav = Rect::new(Vec2::splat(g), Vec2::new(s.size.x - 2.0 * g, s.vh(27.0)));
             let min = Vec2::new(g, nav.max().y + g);
@@ -1043,18 +674,54 @@ impl Zoo {
             let min = Vec2::new(nav.max().x + g, g);
             (nav, Rect::new(min, s.size - Vec2::splat(g) - min))
         };
-        let bar = Rect::new(
-            Vec2::new(view.min.x, view.max().y - bar_h),
-            Vec2::new((view.size.x - s.em(CONFIG_BUTTON)).max(s.em(10.0)), bar_h),
-        );
+        // The controls sit with the viewport, clear of the config button's corner. Upright, an
+        // exhibit with a panel keeps the controls' row even without controls, for that corner.
+        let controls = self.stepped() || !self.choices().is_empty();
+        let panel = self.panel_lines() > 0;
+        let (viewport, bar) = if !controls && !(upright && panel) {
+            (view, Rect::new(view.max(), Vec2::ZERO))
+        } else if upright {
+            let h = s.em(2.75);
+            let w = if controls { (view.size.x - s.em(CONFIG_BUTTON)).max(s.em(10.0)) } else { 0.0 };
+            (
+                Rect::new(view.min, Vec2::new(view.size.x, view.size.y - h - g)),
+                Rect::new(Vec2::new(view.min.x, view.max().y - h), Vec2::new(w, h)),
+            )
+        } else {
+            let w = s.em(7.0);
+            let h = (view.size.y - s.em(CONFIG_BUTTON)).max(s.em(10.0));
+            (
+                Rect::new(view.min, Vec2::new(view.size.x - w - g, view.size.y)),
+                Rect::new(Vec2::new(view.max().x - w, view.min.y), Vec2::new(w, h)),
+            )
+        };
+        let line = s.em(caption_text(s) * PANEL_LINE);
+        let lines = self.panel_lines();
+        let panel_h = if lines == 0 {
+            0.0
+        } else {
+            (lines as f32 * line + s.em(1.0)).min(viewport.size.y * if upright { 0.5 } else { 0.42 })
+        };
+        // Without a controls column, the band stops short of the config button's corner.
+        let panel_w = viewport.size.x - if !upright && !controls { s.em(CONFIG_BUTTON) } else { 0.0 };
+        let panel = Rect::new(Vec2::new(viewport.min.x, viewport.max().y - panel_h), Vec2::new(panel_w, panel_h));
         let hud_lines = [CARD, TAP].iter().filter(|&&f| self.overlay() & f != 0).count();
         let hud_h = s.em(1.2) * hud_lines as f32 * caption_text(s);
-        let hud = Rect::new(Vec2::new(view.min.x, bar.min.y - g * 0.5 - hud_h), Vec2::new(view.size.x, hud_h));
-        let caption_h = self.caption_full.min(Self::caption_room(s, view));
-        let caption =
-            Rect::new(Vec2::new(view.min.x, hud.min.y - g * 0.5 - caption_h), Vec2::new(view.size.x, caption_h));
-        let lattice = Rect::new(view.min, Vec2::new(view.size.x, (caption.min.y - g - view.min.y).max(0.0)));
-        Areas { nav, caption, lattice, hud, bar }
+        let above = panel.min.y - if panel_h > 0.0 { g } else { 0.0 };
+        let hud = Rect::new(Vec2::new(viewport.min.x, above - hud_h), Vec2::new(viewport.size.x, hud_h));
+        let top = hud.min.y - if hud_h > 0.0 { g * 0.5 } else { 0.0 };
+        let lattice = Rect::new(viewport.min, Vec2::new(viewport.size.x, (top - viewport.min.y).max(0.0)));
+        Areas { nav, lattice, panel, hud, bar }
+    }
+
+    /// How many lines the exhibit's info panel holds (none for most).
+    fn panel_lines(&self) -> usize {
+        match self.item().show {
+            Show::Cell => self.chosen_cell().map_or(0, |at| cell_rows(at).len()),
+            Show::Proposal => proposal_rows().len(),
+            Show::Particle => PARTICLE_LINES,
+            _ => 0,
+        }
     }
 
     /// Each lattice's fit: one, or two side by side (stacked when tall).
@@ -1066,9 +733,7 @@ impl Zoo {
         let coarse = matches!(self.item().show, Show::Resolution { .. });
         let bricks = matches!(self.item().show, Show::Lattice) && self.mode == 1;
         let r = match self.item().show {
-            Show::Cell => inset(cell_split(r, s).0, 0.04),
-            Show::Proposal => inset(cell_split(r, s).0, 0.1),
-            Show::Particle => inset(particle_split(r, s).0, 0.12),
+            Show::Cell | Show::Proposal | Show::Particle => inset(r, 0.08),
             _ if self.small() => inset(r, 0.16),
             _ => r,
         };
@@ -1171,8 +836,6 @@ impl Zoo {
     pub fn drag_start(&mut self, p: Vec2, a: &Areas) {
         if a.nav.contains(p) {
             self.dragging = Some(Scroll::Nav(p));
-        } else if a.caption.contains(p) {
-            self.dragging = Some(Scroll::Caption(p));
         }
     }
 
@@ -1183,11 +846,6 @@ impl Zoo {
                 self.scroll = (self.scroll + last.y - p.y).clamp(0.0, room);
                 self.dragging = Some(Scroll::Nav(p));
             }
-            Some(Scroll::Caption(last)) => {
-                let room = (self.caption_full - a.caption.size.y).max(0.0);
-                self.caption_scroll = (self.caption_scroll + last.y - p.y).clamp(0.0, room);
-                self.dragging = Some(Scroll::Caption(p));
-            }
             None => {}
         }
     }
@@ -1196,11 +854,10 @@ impl Zoo {
         self.dragging = None;
     }
 
-    /// Draws the navigator, the caption, the overlays on the lattices, the readouts and the bar.
+    /// Draws the navigator, the overlays on the lattices, the info panel, the readouts and the controls.
     pub fn draw(&mut self, shapes: &mut Shapes, a: &Areas, fits: &[Fit], s: Screen) {
         shapes.view = View::PIXELS;
         self.draw_nav(shapes, a, s);
-        self.caption_full = draw_caption(shapes, self.item(), a.caption, self.caption_scroll, s);
         let item = self.item();
         if let Show::Note(note) = item.show {
             let c = a.lattice.center();
@@ -1338,9 +995,9 @@ impl Zoo {
     /// The cell exhibit's panel: what the chosen cell holds.
     fn draw_cell_panel(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         match (self.item().show, self.chosen_cell()) {
-            (Show::Cell, Some(at)) => draw_panel(shapes, cell_split(a.lattice, s).1, &cell_rows(at), s),
-            (Show::Proposal, _) => draw_panel(shapes, cell_split(a.lattice, s).1, &proposal_rows(), s),
-            (Show::Particle, _) => self.draw_particle_text(shapes, particle_split(a.lattice, s).1, s),
+            (Show::Cell, Some(at)) => draw_panel(shapes, a.panel, &cell_rows(at), s),
+            (Show::Proposal, _) => draw_panel(shapes, a.panel, &proposal_rows(), s),
+            (Show::Particle, _) => self.draw_particle_text(shapes, a.panel, s),
             _ => {}
         }
     }
@@ -1353,7 +1010,7 @@ impl Zoo {
         let col = r.size.x / shown.len() as f32;
         for (slot, &x) in shown.iter().enumerate() {
             let p = &PARTICLES[x];
-            let lines = [
+            let lines: [(usize, String); PARTICLE_LINES] = [
                 (0, format!("Cell {}:", marks::name((x as i32, 0)))),
                 (1, format!("Particle: {:?}", p.material)),
                 (2, "Sub-cell position: centered".into()),
@@ -1449,40 +1106,18 @@ fn inset(r: Rect, f: f32) -> Rect {
     Rect::new(r.min + m, r.size - 2.0 * m)
 }
 
-/// The cell exhibit's room: the lattice, and the panel beside it (below it, upright).
-fn cell_split(r: Rect, s: Screen) -> (Rect, Rect) {
-    let g = s.em(0.75);
-    if r.size.x >= s.em(26.0) {
-        let w = (r.size.x - g) * 0.42;
-        (
-            Rect::new(r.min, Vec2::new(w, r.size.y)),
-            Rect::new(Vec2::new(r.min.x + w + g, r.min.y), Vec2::new(r.size.x - w - g, r.size.y)),
-        )
-    } else {
-        let h = (r.size.y - g) * 0.4;
-        (
-            Rect::new(r.min, Vec2::new(r.size.x, h)),
-            Rect::new(Vec2::new(r.min.x, r.min.y + h + g), Vec2::new(r.size.x, r.size.y - h - g)),
-        )
-    }
-}
-
-/// The particle exhibit's room: the row of cells, and its text below.
-fn particle_split(r: Rect, s: Screen) -> (Rect, Rect) {
-    let h = s.em(12.0).min(r.size.y * 0.6);
-    let g = s.em(0.75);
-    (
-        Rect::new(r.min, Vec2::new(r.size.x, r.size.y - h - g)),
-        Rect::new(Vec2::new(r.min.x, r.max().y - h), Vec2::new(r.size.x, h)),
-    )
-}
-
-/// `n` buttons across the bar.
+/// `n` buttons across the bar, or down it where it is a column.
 fn chooser(bar: Rect, n: usize, s: Screen) -> Vec<Rect> {
     if n == 0 || bar.size.y <= 0.0 {
         return Vec::new();
     }
     let gap = s.em(0.5);
+    if bar.size.y > bar.size.x {
+        let h = ((bar.size.y - gap * (n - 1) as f32) / n as f32).min(s.em(2.75));
+        return (0..n)
+            .map(|i| Rect::new(Vec2::new(bar.min.x, bar.min.y + i as f32 * (h + gap)), Vec2::new(bar.size.x, h)))
+            .collect();
+    }
     let w = ((bar.size.x - gap * (n - 1) as f32) / n as f32).min(s.em(9.0));
     let total = w * n as f32 + gap * (n - 1) as f32;
     let x0 = bar.min.x + (bar.size.x - total) * 0.5;
@@ -1511,26 +1146,89 @@ fn draw_panel(shapes: &mut Shapes, r: Rect, rows: &[(String, String)], s: Screen
     shapes.rounded_rect(r.center(), r.size, s.em(0.4), rgb(PANEL));
     let pad = s.em(0.7);
     let indent = s.em(0.9);
-    // The text shrinks until the widest name and the widest value fit side by side.
-    let names = rows.iter().map(|(n, _)| shapes.text_width(1.0, n.trim_start()));
-    let names = names.fold(0.0, f32::max);
-    let values = rows.iter().map(|(_, v)| shapes.text_width(1.0, v)).fold(0.0, f32::max);
     let gap = s.em(0.8);
-    let line = (r.size.y - s.em(1.0)) / rows.len().max(1) as f32;
-    let size =
-        s.em(caption_text(s)).min(line / 1.3).min((r.size.x - 2.0 * pad - gap - indent) / (names + values).max(0.01));
-    let line = line.min(size * 1.45);
-    let split = r.min.x + pad + indent + names * size + gap;
-    for (i, (name, value)) in rows.iter().enumerate() {
-        let y = r.min.y + s.em(0.5) + (i as f32 + 0.5) * line;
-        let sub = name.starts_with("  ");
-        let x = r.min.x + pad + if sub { s.em(0.9) } else { 0.0 };
-        let name = name.trim_start();
-        let color = if sub { rgb(MUTED) } else { rgb(DOC_INK) };
-        left_text(shapes, Vec2::new(x, y), size, &fit_text(shapes, name, size, split - x - s.em(0.3)), color);
-        let room = r.max().x - pad - split;
-        left_text(shapes, Vec2::new(split, y), size, &fit_text(shapes, value, size, room), rgb(0x8fd3e6));
+    let room_y = r.size.y - s.em(1.0);
+    // Each way of flowing the rows into one, two or three columns gives the text a size: the
+    // largest at which, in every column, the rows fit down it and the widest name and value fit
+    // side by side. The largest wins.
+    let layout = |cols: Vec<Vec<(String, String)>>| {
+        let col_w = r.size.x / cols.len() as f32;
+        let widths: Vec<(f32, f32)> = cols
+            .iter()
+            .map(|c| {
+                let names = c.iter().map(|(n, _)| shapes.text_width(1.0, n.trim_start())).fold(0.0, f32::max);
+                let values = c.iter().map(|(_, v)| shapes.text_width(1.0, v)).fold(0.0, f32::max);
+                (names, values)
+            })
+            .collect();
+        let tallest = cols.iter().map(|c| c.len()).max().unwrap_or(1);
+        let mut size = s.em(caption_text(s)).min(room_y / tallest as f32 / 1.3);
+        for &(names, values) in &widths {
+            size = size.min((col_w - 2.0 * pad - gap - indent) / (names + values).max(0.01));
+        }
+        (size, cols, widths, col_w, tallest)
+    };
+    let n = rows.len().max(1);
+    let (size, cols, widths, col_w, tallest) = (1..=3)
+        .map(|k| layout(columns(rows, n.div_ceil(k))))
+        .fold(None, |best: Option<(f32, _, _, _, _)>, c| match best {
+            Some(b) if b.0 >= c.0 => Some(b),
+            _ => Some(c),
+        })
+        .unwrap();
+    let line = (room_y / tallest as f32).min(size * 1.45);
+    // Centered in the band.
+    let top = r.min.y + (r.size.y - line * tallest as f32) * 0.5;
+    for (k, c) in cols.iter().enumerate() {
+        let left = r.min.x + col_w * k as f32;
+        let split = left + pad + indent + widths[k].0 * size + gap;
+        for (i, (name, value)) in c.iter().enumerate() {
+            let y = top + (i as f32 + 0.5) * line;
+            let sub = name.starts_with("  ");
+            let x = left + pad + if sub { indent } else { 0.0 };
+            let name = name.trim_start();
+            let color = if sub { rgb(MUTED) } else { rgb(DOC_INK) };
+            left_text(shapes, Vec2::new(x, y), size, &fit_text(shapes, name, size, split - x - s.em(0.3)), color);
+            let room = left + col_w - pad - split;
+            left_text(shapes, Vec2::new(split, y), size, &fit_text(shapes, value, size, room), rgb(0x8fd3e6));
+        }
     }
+}
+
+/// Rows flowed into columns of at most `fit` rows, a row kept with the sub-rows under it (unless
+/// they alone overflow a column).
+fn columns(rows: &[(String, String)], fit: usize) -> Vec<Vec<(String, String)>> {
+    let mut groups: Vec<Vec<(String, String)>> = Vec::new();
+    for row in rows {
+        match groups.last_mut() {
+            Some(g) if row.0.starts_with("  ") => g.push(row.clone()),
+            _ => groups.push(vec![row.clone()]),
+        }
+    }
+    let fit = fit.max(groups.iter().map(|g| g.len()).max().unwrap_or(1));
+    // Balance: the fewest columns that hold it, then as even as they go.
+    let need = |cap: usize| {
+        let mut cols = 1;
+        let mut used = 0;
+        for g in &groups {
+            if used + g.len() > cap {
+                cols += 1;
+                used = 0;
+            }
+            used += g.len();
+        }
+        cols
+    };
+    let n = need(fit);
+    let cap = (1..=fit).find(|&c| need(c) <= n).unwrap_or(fit);
+    let mut out: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    for g in groups {
+        if out.last().is_some_and(|c| !c.is_empty() && c.len() + g.len() > cap) {
+            out.push(Vec::new());
+        }
+        out.last_mut().unwrap().extend(g);
+    }
+    out
 }
 
 /// The focus cell's published state, in a line.
@@ -1566,72 +1264,6 @@ fn fit_text(shapes: &Shapes, text: &str, size: f32, room: f32) -> String {
     format!("{}…", t.trim_end())
 }
 
-/// Words wrapped into lines no wider than `room`.
-fn wrap(shapes: &Shapes, text: &str, size: f32, room: f32) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if !line.is_empty() && shapes.text_width(size, &next) > room {
-            lines.push(std::mem::take(&mut line));
-            line = word.to_string();
-        } else {
-            line = next;
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
-
-/// A line of the doc's words: how deep it sits, whether it starts a block (a bullet), its text.
-pub fn parse(line: &str) -> (usize, bool, &str) {
-    let text = line.trim_start_matches(' ');
-    let level = (line.len() - text.len()) / 2;
-    match text.strip_prefix("- ") {
-        Some(rest) => (level + 1, true, rest),
-        None => (level, false, text),
-    }
-}
-
-/// The item's title, fixed, then the doc's words as an outline, scrolled by `scroll`: returns the
-/// height it all takes unscrolled.
-fn draw_caption(shapes: &mut Shapes, item: &Item, r: Rect, scroll: f32, s: Screen) -> f32 {
-    let size = s.em(caption_text(s));
-    let line = size * CAPTION_LINE;
-    let ts = s.em(1.2 * caption_text(s));
-    let title_h = line * 1.4;
-    left_text(
-        shapes,
-        Vec2::new(r.min.x, r.min.y + line * 0.6),
-        ts,
-        &fit_text(shapes, item.title, ts, r.size.x),
-        rgb(DOC_INK),
-    );
-    let indent = size * 1.1;
-    let top = r.min.y + title_h;
-    let mut y = top + line * 0.5 - scroll;
-    for &block in item.doc {
-        let (level, bullet, text) = parse(block);
-        let x = r.min.x + indent * level as f32;
-        if bullet && y > top && y < r.max().y {
-            shapes.text(Vec2::new(x - indent * 0.55, y), size, "·", rgb(MUTED));
-        }
-        for l in wrap(shapes, text, size, r.size.x - (x - r.min.x) - s.em(0.4)) {
-            if y > top && y < r.max().y {
-                left_text(shapes, Vec2::new(x, y), size, &l, rgb(DOC_INK));
-            }
-            y += line;
-        }
-    }
-    let full = y + scroll - line * 0.5 - r.min.y;
-    let body = Rect::new(Vec2::new(r.min.x, top), Vec2::new(r.size.x, (r.max().y - top).max(0.0)));
-    scrollbar(shapes, body, scroll, full - title_h, s);
-    full
-}
-
-/// The overlays on one lattice.
 /// The overlays an exhibit turns on, as marks; with a focus, cells outside its neighborhood dim.
 fn cell_marks(w: &World, overlay: u32, focus: Option<(i32, i32)>) -> Vec<Mark> {
     let near = focus.map(marks::neighborhood);
@@ -1689,20 +1321,10 @@ mod tests {
     }
 
     #[test]
-    fn zoo_doc_lines_nest_by_two_spaces() {
-        assert_eq!(parse("plain"), (0, false, "plain"));
-        assert_eq!(parse("- child"), (1, true, "child"));
-        assert_eq!(parse("  - grandchild"), (2, true, "grandchild"));
-        assert_eq!(parse("  continues"), (1, false, "continues"));
-    }
-
-    #[test]
     fn zoo_text_uses_only_glyphs_the_font_has() {
         let ok = |c: char| (' '..='~').contains(&c) || "×·…".contains(c);
         for i in ITEMS {
-            for t in i.doc.iter().chain([&i.title]) {
-                assert!(t.chars().all(ok), "{t}");
-            }
+            assert!(i.title.chars().all(ok), "{}", i.title);
         }
     }
 }
