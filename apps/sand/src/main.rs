@@ -405,6 +405,11 @@ impl App for Game {
                 Input::Tap(p) => {
                     self.zoo.tap(p, &a, &self.zoo_fits, s, physics);
                 }
+                Input::Pointer(p) => {
+                    let aimed = self.aim(p.pos);
+                    self.zoo.pointer(p, aimed, &self.zoo_fits, self.tuner.current.brush_size);
+                }
+                Input::Secondary(_) => self.zoo.secondary(),
                 Input::DragStart(p) => self.zoo.drag_start(p, &a),
                 Input::Drag(p) => self.zoo.drag(p, &a, s),
                 Input::DragEnd(_) => self.zoo.drag_end(),
@@ -469,7 +474,7 @@ impl App for Game {
             d.advance(dt, c.demo_rate, c.kinetic());
         }
         if c.zoo() {
-            self.zoo.advance(dt, c.demo_rate, c.kinetic());
+            self.zoo.advance(dt, c.demo_rate, c.kinetic(), (c.brush_hold, c.brush_repeat));
         }
     }
 
@@ -553,6 +558,7 @@ impl App for Game {
             let size = frame.size;
             let whole = Rect::new(Vec2::ZERO, size);
             let focus = self.zoo.focus().map(|(x, y)| (sim::to_axial(x, y), 1));
+            let mut ghost = self.zoo.ghost().map(|g| (g, sim::Material::Sand));
             let mut clear = Some(BACKDROP);
             for ((run, lattice), fit) in runs.iter().zip(&self.zoo_lattices).zip(&self.zoo_fits) {
                 run.kinetic.upload(gpu.queue, lattice);
@@ -562,7 +568,7 @@ impl App for Game {
                     origin: fit.origin.into(),
                     edges: c.hex_edges,
                     bricks: false,
-                    ghost: None,
+                    ghost: ghost.take(),
                     focus,
                 };
                 lattice.render(
