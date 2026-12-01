@@ -193,6 +193,17 @@ pub fn controls(bar: Rect, s: Screen) -> Vec<(Control, Rect)> {
         (Control::Reset, 1.0),
         (Control::Phase, 1.2),
     ];
+    // A bar taller than wide is a column: the controls stack down it.
+    if bar.size.y > bar.size.x {
+        let h = ((bar.size.y - gap * (items.len() - 1) as f32) / items.len() as f32).min(s.em(2.75));
+        return items
+            .iter()
+            .enumerate()
+            .map(|(i, &(c, _))| {
+                (c, Rect::new(Vec2::new(bar.min.x, bar.min.y + i as f32 * (h + gap)), Vec2::new(bar.size.x, h)))
+            })
+            .collect();
+    }
     let total: f32 = items.iter().map(|i| i.1).sum();
     let w = bar.size.x.min(s.em(40.0));
     let mut x = bar.center().x - w * 0.5;
