@@ -63,8 +63,9 @@ pub enum Mark {
     Dot { at: At, paint: Paint, radius: f32 },
     /// A stroke between two cells' centers. With `head`, a dot just short of `to` shows the way.
     Link { from: At, to: At, paint: Paint, weight: f32, head: bool },
-    /// A thin line out of a cell along a heading, `length` cells long.
-    Ray { at: At, heading: u16, length: f32, paint: Paint },
+    /// A direction out of a cell, in turns clockwise from up: an arrow, and a thin line on past it
+    /// `reach` cells long (none at 0).
+    Heading { at: At, turn: f32, paint: Paint, reach: f32 },
     /// A velocity's arrow, colored by its momentum; dimmed when not `lit`.
     Arrow { at: At, velocity: Velocity, lit: bool },
     /// Lines of text stacked on a cell, sized to fit it unless `size` is given.
@@ -105,9 +106,12 @@ pub fn neighborhood(at: At) -> Vec<At> {
     std::iter::once(at).chain(Dir::ALL.map(|d| sim::neighbor(at.0, at.1, d))).collect()
 }
 
-/// An origin and the two cells its velocity points most directly to (counterclockwise, then clockwise).
-pub fn tripling(at: At, v: Velocity) -> [At; 3] {
-    [at, sim::neighbor(at.0, at.1, v.ccw()), sim::neighbor(at.0, at.1, v.cw())]
+/// An origin and the two cells a direction (in turns clockwise from up) points most directly to:
+/// the two neighbors whose directions bracket it, counterclockwise one first.
+pub fn tripling(at: At, turn: f32) -> [At; 3] {
+    let k = (turn.rem_euclid(1.0) * 6.0) as usize % 6;
+    let near = |d: Dir| sim::neighbor(at.0, at.1, d);
+    [at, near(Dir::ALL[k]), near(Dir::ALL[(k + 1) % 6])]
 }
 
 /// Draws `marks` in order over the lattice `fit` places.
@@ -127,9 +131,18 @@ pub fn draw(shapes: &mut Shapes, fit: &Fit, marks: &[Mark], time: f32) {
                     shapes.circle(b - (b - a) * 0.18, hex * weight * 1.45, color);
                 }
             }
-            Mark::Ray { at, heading, length, paint } => {
-                let c = center(fit, *at);
-                stroke(shapes, c, c + along(*heading) * hex * length, hex * 0.025, paint.color(time));
+            Mark::Heading { at, turn, paint, reach } => {
+                let (c, color) = (center(fit, *at), paint.color(time));
+                let a = turn * TAU;
+                let dir = Vec2::new(a.sin(), -a.cos());
+                if *reach > 0.0 {
+                    stroke(shapes, c, c + dir * hex * reach, hex * 0.025, rgba(INK, 0.45));
+                }
+                let (tip, thick) = (c + dir * hex * 1.15, hex * 0.08);
+                stroke(shapes, c, tip, thick, color);
+                for side in [-1.0f32, 1.0] {
+                    stroke(shapes, tip, tip + Vec2::from_angle(side * 2.6).rotate(dir) * hex * 0.3, thick, color);
+                }
             }
             Mark::Arrow { at, velocity, lit } => {
                 demo::arrow(shapes, center(fit, *at), hex, velocity.heading, velocity.momentum, *lit);
@@ -160,12 +173,6 @@ pub fn draw(shapes: &mut Shapes, fit: &Fit, marks: &[Mark], time: f32) {
             }
         }
     }
-}
-
-/// The unit vector of a heading (clockwise from up, 384 to a turn), in screen space.
-fn along(heading: u16) -> Vec2 {
-    let a = heading as f32 / 384.0 * TAU;
-    Vec2::new(a.sin(), -a.cos())
 }
 
 /// A cell's center as drawn, hexagon or brick.
@@ -235,11 +242,11 @@ mod tests {
     }
 
     #[test]
-    fn marks_tripling_targets_are_neighbors_of_the_origin() {
-        let t = tripling((1, 1), Velocity { heading: 33, momentum: 10 });
-        assert_eq!(t[0], (1, 1));
-        assert!(t[1..].iter().all(|c| neighborhood((1, 1))[1..].contains(c)));
-        assert_ne!(t[1], t[2]);
+    fn marks_tripling_takes_the_two_neighbors_bracketing_the_direction() {
+        let near = |d: Dir| sim::neighbor(1, 1, d);
+        assert_eq!(tripling((1, 1), 0.53), [(1, 1), near(Dir::Down), near(Dir::DownLeft)]);
+        assert_eq!(tripling((1, 1), 0.04), [(1, 1), near(Dir::Up), near(Dir::UpRight)]);
+        assert_eq!(tripling((1, 1), 0.99), [(1, 1), near(Dir::UpLeft), near(Dir::Up)]);
     }
 
     #[test]
