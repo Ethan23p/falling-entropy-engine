@@ -560,14 +560,15 @@ impl App for Game {
             let focus = self.zoo.focus().map(|(x, y)| (sim::to_axial(x, y), 1));
             let mut ghost = self.zoo.ghost().map(|g| (g, sim::Material::Sand));
             let mut clear = Some(BACKDROP);
-            for ((run, lattice), fit) in runs.iter().zip(&self.zoo_lattices).zip(&self.zoo_fits) {
+            let draws = self.zoo.draws_cells();
+            for ((run, lattice), fit) in runs.iter().zip(&self.zoo_lattices).zip(&self.zoo_fits).filter(|_| draws) {
                 run.kinetic.upload(gpu.queue, lattice);
                 let look = Look {
                     size: fit.size,
                     texel: fit.texel,
                     origin: fit.origin.into(),
                     edges: c.hex_edges,
-                    bricks: false,
+                    bricks: fit.bricks,
                     ghost: ghost.take(),
                     focus,
                 };
