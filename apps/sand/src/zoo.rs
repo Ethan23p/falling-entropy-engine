@@ -43,8 +43,6 @@ const COARSE_PX: f32 = 5.0;
 pub enum Show {
     /// A lattice to step, built by `build`, with `overlay`, and the neighborhood of `focus` lit.
     Sim { build: fn() -> World, overlay: u32, focus: Option<(i32, i32)> },
-    /// Two copies of one lattice side by side: one updated row by row, one in reverse order.
-    Twin { build: fn() -> World, overlay: u32 },
     /// One lattice drawn twice: at the screen's resolution, and at a few pixels per hexagon.
     Resolution { build: fn() -> World },
     /// A heading turning through a whole turn, and the tripling it picks.
@@ -122,70 +120,30 @@ pub const ITEMS: &[Item] = &[
         E,
         3,
         "Cell",
-        &["A particular position on the lattice. All in-place state is held in cells."],
-        lit(b_neighborhood, ARROWS | CARD, (2, 2)),
-    ),
-    item(
-        E,
-        4,
-        "Position",
         &[
-            "A cell is at a particular position relative the lattice.",
-            "- This isn't typically accessible information within the simulation.",
+            "A particular position on the lattice. All in-place state is held in cells.",
+            "- Position",
+            "  A cell is at a particular position relative the lattice.",
+            "  - This isn't typically accessible information within the simulation.",
+            "- Phase",
+            "  A coordination mechanism of cells which determines when they update relative the simulation.",
+            "  - The phase of a cell advances once each of that cell's neighbors match or exceed its phase.",
+            "  - Advancing a phase is the trigger for the update cycle for a given cell.",
+            "  - A given cell's state is immutable between phases.",
+            "- Live particles",
+            "  A cell holds a number of particles at any point in time.",
+            "  - In these early versions, a cell only holds one particle at a time.",
+            "- Live contracts",
+            "  A cell holds a number of contracts at any point in time.",
+            "- Active Fields",
+            "  A cell serves as a node for a number of fields.",
+            "- Seed",
+            "  A seed specific to this cell, at this moment which other cells can use to derive outcomes of contracts which they can see both sides of.",
+            "- Published state",
+            "  An umbrella term for all of the state mentioned above which is made available for other cells to read.",
+            "- Live state",
+            "  An umbrella term for all of the above.",
         ],
-        sim(b_lattice, POSITION),
-    ),
-    item(
-        E,
-        4,
-        "Phase",
-        &[
-            "A coordination mechanism of cells which determines when they update relative the simulation.",
-            "- The phase of a cell advances once each of that cell's neighbors match or exceed its phase.",
-            "- Advancing a phase is the trigger for the update cycle for a given cell.",
-            "- A given cell's state is immutable between phases.",
-        ],
-        sim(b_phase, PHASE | TAP),
-    ),
-    item(
-        E,
-        4,
-        "Live particles",
-        &[
-            "A cell holds a number of particles at any point in time.",
-            "- In these early versions, a cell only holds one particle at a time.",
-        ],
-        sim(b_materials, ARROWS),
-    ),
-    item(
-        E,
-        4,
-        "Live contracts",
-        &["A cell holds a number of contracts at any point in time."],
-        sim(b_sand_onto_water, ARROWS | PROPOSALS),
-    ),
-    item(E, 4, "Active Fields", &["A cell serves as a node for a number of fields."], NOT_BUILT),
-    item(
-        E,
-        4,
-        "Seed",
-        &[
-            "A seed specific to this cell, at this moment which other cells can use to derive outcomes of contracts which they can see both sides of.",
-        ],
-        sim(b_sand_onto_water, SEED),
-    ),
-    item(
-        E,
-        4,
-        "Published state",
-        &["An umbrella term for all of the state mentioned above which is made available for other cells to read."],
-        lit(b_neighborhood, ARROWS | PROPOSALS | CARD, (2, 2)),
-    ),
-    item(
-        E,
-        4,
-        "Live state",
-        &["An umbrella term for all of the above."],
         lit(b_neighborhood, ARROWS | PROPOSALS | CARD, (2, 2)),
     ),
     item(
@@ -206,61 +164,30 @@ pub const ITEMS: &[Item] = &[
         E,
         0,
         "Particle",
-        &["An individual physics body. All in-transport state materializes as, or from, particles."],
+        &[
+            "An individual physics body. All in-transport state materializes as, or from, particles.",
+            "- Sub-cell position",
+            "  Particles are positioned relative the nearest cells.",
+            "  - At the early stages, cells simply hold one particle.",
+            "- Velocity",
+            "  A vector representing the trajectory of a given particle.",
+            "  - Momentum",
+            "    - Momentum technically saturates at the max speed of 100; in practice, objects with a mass of 1 or higher approach 100 asymptotically.",
+            "  - Directionality",
+            "    - Directionality dictates which two cells complete the tripling with a given origin.",
+            "      - Directionality can never point precisely at one neighbor.",
+            "- Material",
+            "  Each particle is of a particular type of material, which is downstream from the relevant material properties. A given material is a point relative each material property.",
+            "  - Constants",
+            "    - Mass (0+)",
+            "      - 0: vacuum, light, quicksand",
+            "      - 1: air",
+            "      - 2: water",
+            "      - 3: sand",
+            "      - 4: slate",
+            "      - 5: bedrock",
+        ],
         sim(b_ball_pit, ARROWS),
-    ),
-    item(
-        E,
-        1,
-        "Sub-cell position",
-        &[
-            "Particles are positioned relative the nearest cells.",
-            "- At the early stages, cells simply hold one particle.",
-        ],
-        sim(b_accept, ARROWS),
-    ),
-    item(
-        E,
-        1,
-        "Velocity",
-        &["A vector representing the trajectory of a given particle."],
-        sim(b_throw, ARROWS | MOMENTUM),
-    ),
-    item(
-        E,
-        2,
-        "Momentum",
-        &[
-            "- Momentum technically saturates at the max speed of 100; in practice, objects with a mass of 1 or higher approach 100 asymptotically.",
-        ],
-        sim(b_column, ARROWS | MOMENTUM),
-    ),
-    item(
-        E,
-        2,
-        "Directionality",
-        &[
-            "- Directionality dictates which two cells complete the tripling with a given origin.",
-            "  - Directionality can never point precisely at one neighbor.",
-        ],
-        Show::Turning,
-    ),
-    item(
-        E,
-        1,
-        "Material",
-        &[
-            "Each particle is of a particular type of material, which is downstream from the relevant material properties. A given material is a point relative each material property.",
-        ],
-        sim(b_materials, ARROWS),
-    ),
-    item(E, 2, "Constants", &[], Show::Heading),
-    item(
-        E,
-        3,
-        "Mass (0+)",
-        &["- 0: vacuum, light, quicksand", "- 1: air", "- 2: water", "- 3: sand", "- 4: slate", "- 5: bedrock"],
-        sim(b_materials, MASS),
     ),
     item(
         E,
@@ -268,54 +195,33 @@ pub const ITEMS: &[Item] = &[
         "Proposal",
         &[
             "Proposals are negotiations between cells which codify all behavior within the simulation. They are directed and conditional.",
+            "- A proposal is a function of its inputs:",
+            "  - IDs: (origin cell, [CW target cell | nil], [CCW target cell | nil])",
+            "  - committed resources or capacities: origin or target (whichever is authoring)",
+            "  - verdicts: IF within the context of the resolve or evaluate stages",
+            "  - conditions & effects: effectively a tiny program run over this cell's live state with a deterministic outcome.",
+            "- Facts about proposals.",
+            "  A proposal",
+            "  - represents the flow of state between cells.",
+            "  - has a direction, from origin to target(s).",
+            "  - is authored by the target cell.",
+            "    - It would be neat if origin cells could author proposals but, compared to target cells, origin cells are usually the singular origin of a velocity, whereas targets could be targeted by multiple velocities.",
+            "  - is evaluated as accept or reject during the non-authoring cell's evaluate stage.",
+            "  - deals in resources and capacities.",
+            "  - ties up & reserves the appropriate resources and capacities which are accessible via self-write.",
+            "  - never implies the creation, deletion, or loss of resources and capacities. What remains is explicit operations.",
+            "  - runs at a fixed point in the cell's update cycle, independent of other contracts.",
+            "  - necessarily has conditionals which absorb, qualify, or disqualify based on changes any changes in context.",
+            "  - should be provably runnable, self-contained, and deterministic.",
+            "  - may deal in probabilities.",
+            "- facts about natural proposals.",
+            "  A natural proposal",
+            "  - implies basically all of the above.",
+            "  - represents flow of state (or information) related to events which occur only within the cell.",
+            "  - typically have a lower rate of acceptance (success). This is because movement or interaction is slightly preferred to evolution in place.",
             "- It's highly valuable to use general, reusable conditions and effects to construct proposals.",
         ],
         sim(b_sand_onto_water, ARROWS | PROPOSALS),
-    ),
-    item(
-        E,
-        1,
-        "A proposal is a function of its inputs:",
-        &[
-            "- IDs: (origin cell, [CW target cell | nil], [CCW target cell | nil])",
-            "- committed resources or capacities: origin or target (whichever is authoring)",
-            "- verdicts: IF within the context of the resolve or evaluate stages",
-            "- conditions & effects: effectively a tiny program run over this cell's live state with a deterministic outcome.",
-        ],
-        sim(b_sand_onto_water, ARROWS | PROPOSALS),
-    ),
-    item(
-        E,
-        1,
-        "Facts about proposals.",
-        &[
-            "A proposal",
-            "- represents the flow of state between cells.",
-            "- has a direction, from origin to target(s).",
-            "- is authored by the target cell.",
-            "  - It would be neat if origin cells could author proposals but, compared to target cells, origin cells are usually the singular origin of a velocity, whereas targets could be targeted by multiple velocities.",
-            "- is evaluated as accept or reject during the non-authoring cell's evaluate stage.",
-            "- deals in resources and capacities.",
-            "- ties up & reserves the appropriate resources and capacities which are accessible via self-write.",
-            "- never implies the creation, deletion, or loss of resources and capacities. What remains is explicit operations.",
-            "- runs at a fixed point in the cell's update cycle, independent of other contracts.",
-            "- necessarily has conditionals which absorb, qualify, or disqualify based on changes any changes in context.",
-            "- should be provably runnable, self-contained, and deterministic.",
-            "- may deal in probabilities.",
-        ],
-        sim(b_sand_onto_water, ARROWS | PROPOSALS),
-    ),
-    item(
-        E,
-        1,
-        "facts about natural proposals.",
-        &[
-            "A natural proposal",
-            "- implies basically all of the above.",
-            "- represents flow of state (or information) related to events which occur only within the cell.",
-            "- typically have a lower rate of acceptance (success). This is because movement or interaction is slightly preferred to evolution in place.",
-        ],
-        NOT_BUILT,
     ),
     item(
         E,
@@ -355,39 +261,26 @@ pub const ITEMS: &[Item] = &[
         ],
         Show::Brush,
     ),
-    item(E, 0, "View", &["The user interface and renderer."], IN_GAME),
     item(
         E,
-        1,
-        "A 128 by 128 lattice, rendered as proper hexagons.",
+        0,
+        "View",
         &[
-            "- I think it'd be fun to see what it looks like at different resolutions - render resolution should be an approximation of pixels per hexagon.",
-            "  - I'm imagining being able to tweak effective resolution separately from screen-space - screen-space will always be responsive/relative in size and rendering otherwise.",
-            "- this is centered, sized reasonably relative the viewport.",
-        ],
-        IN_GAME,
-    ),
-    item(
-        E,
-        1,
-        "A toy-case display - showing the actual toy cases.",
-        &[
-            "- this is in a constrained section to the left of the primary viewport",
-            "- size:",
-            "  - for test cases utilizing small lattices, it can be scaled such that cells are equivalent in size to the lattice of the main viewport",
-            "  - for test cases/scenarios with larger lattices, they can be scaled down to be much smaller than the lattice of the main viewport.",
-        ],
-        IN_GAME,
-    ),
-    item(
-        E,
-        1,
-        "An options panel (might be a floating widget later)",
-        &[
-            "- on the right relative the main viewport",
-            "- ergonomic, intuitive controls for the brush, eraser, etc.",
-            "- vertically arranged",
-            "- rendered names are horizontal with plenty of room",
+            "The user interface and renderer.",
+            "- A 128 by 128 lattice, rendered as proper hexagons.",
+            "  - I think it'd be fun to see what it looks like at different resolutions - render resolution should be an approximation of pixels per hexagon.",
+            "    - I'm imagining being able to tweak effective resolution separately from screen-space - screen-space will always be responsive/relative in size and rendering otherwise.",
+            "  - this is centered, sized reasonably relative the viewport.",
+            "- A toy-case display - showing the actual toy cases.",
+            "  - this is in a constrained section to the left of the primary viewport",
+            "  - size:",
+            "    - for test cases utilizing small lattices, it can be scaled such that cells are equivalent in size to the lattice of the main viewport",
+            "    - for test cases/scenarios with larger lattices, they can be scaled down to be much smaller than the lattice of the main viewport.",
+            "- An options panel (might be a floating widget later)",
+            "  - on the right relative the main viewport",
+            "  - ergonomic, intuitive controls for the brush, eraser, etc.",
+            "  - vertically arranged",
+            "  - rendered names are horizontal with plenty of room",
         ],
         IN_GAME,
     ),
@@ -490,18 +383,6 @@ pub const ITEMS: &[Item] = &[
     item(
         P,
         0,
-        "What constrains this particular iteration or version?",
-        &[
-            "- v02.00 - Starting a new iteration, repurposing much of the code from v01! v02 is exercising a new model, using 'kinetic Margolus blocks'.",
-            "  - In v01 I exercised the directed contracts model quite a bit and... It was just a bit too finnicky, and thus inelegant, for my liking.",
-            "  - Sticking with the constraints which feel most honest, most physical. Strict locality (I was tempted by read radius 2! But I held my ground.), order-independence, strictly self-writing.",
-            "  - Note: try as I might to be precise, I may use 'proposal' and 'contract' interchangeably.",
-        ],
-        Show::Twin { build: b_order, overlay: ARROWS },
-    ),
-    item(
-        P,
-        0,
         "Physics Distribution",
         &[
             "All interaction between cells is funneled through the selection process via the evaluate and propose stages of the update process. Therefore, the physics of this CA manifest simply as an overlay on the selection process, the physics distribution.",
@@ -582,10 +463,9 @@ pub const ITEMS: &[Item] = &[
         ],
         sim(b_ball_pit, 0),
     ),
-    item(A, 1, "Some examples might be:", &[], Show::Heading),
     item(
         A,
-        2,
+        1,
         "\"a triangular lattice is incompatible with the concept of 'straight down'\"",
         &[
             "- This is stated relative the primitive pieces, but in almost all cases we're speaking",
@@ -598,7 +478,7 @@ pub const ITEMS: &[Item] = &[
     ),
     item(
         A,
-        2,
+        1,
         "\"this thing is moving at 1 cell per tick, but that's not fast enough\"",
         &[
             "- This statement is neglecting the effect of our perspective - if we were to raise the rate of render relative the rate of simulation, the simulation would go 'faster'. They might need to incorporate into their simulation's physics a conception of things which move at the maximum speed vs things which move at an arbitrary speed relative the max.",
@@ -607,7 +487,7 @@ pub const ITEMS: &[Item] = &[
     ),
     item(
         A,
-        2,
+        1,
         "\"the resolution of render is the resolution of the simulation.\"",
         &[
             "- It's easy to mistakenly assume that anything more or less than 'one pixel equals one cell' is odd, but that's not the case. The relevant frame of reference is our perspective, and once we recognize that we can see that there's actually much room for art in between the resolution we render at and the resolution we simulate. Like extrapolation, interpolation, smoothing, etc.",
@@ -668,47 +548,8 @@ fn b_ball_pit() -> World {
     w
 }
 
-fn b_order() -> World {
-    let mut w = World::new(8, 7);
-    for y in 4..7 {
-        for x in 0..8 {
-            w.paint(x, y, Material::Water);
-        }
-    }
-    for x in 1..4 {
-        w.paint(x, 0, Material::Sand);
-    }
-    for x in 5..8 {
-        w.paint(x, 1, Material::Air);
-    }
-    w
-}
-
 fn b_lattice() -> World {
     World::new(7, 5)
-}
-
-fn b_phase() -> World {
-    let mut w = World::new(6, 5);
-    for x in 0..6 {
-        w.paint(x, 4, Material::Water);
-    }
-    w.paint(2, 0, Material::Sand);
-    w
-}
-
-fn b_materials() -> World {
-    let mut w = World::new(7, 4);
-    for x in 0..7 {
-        w.paint(x, 3, Material::Slate);
-    }
-    for (x, m) in [Material::Air, Material::Water, Material::Sand, Material::Slate, Material::Bedrock, Material::Vacuum]
-        .into_iter()
-        .enumerate()
-    {
-        w.paint(x as i32 + 1, 1, m);
-    }
-    w
 }
 
 fn b_column() -> World {
@@ -936,7 +777,7 @@ impl Zoo {
 
     fn overlay(&self) -> u32 {
         match self.item().show {
-            Show::Sim { overlay, .. } | Show::Twin { overlay, .. } => overlay,
+            Show::Sim { overlay, .. } => overlay,
             Show::Turning => ARROWS | TRIPLING,
             Show::Brush => ARROWS,
             _ => 0,
@@ -953,7 +794,7 @@ impl Zoo {
     }
 
     fn stepped(&self) -> bool {
-        matches!(self.item().show, Show::Sim { .. } | Show::Twin { .. } | Show::Resolution { .. } | Show::Brush)
+        matches!(self.item().show, Show::Sim { .. } | Show::Resolution { .. } | Show::Brush)
     }
 
     /// The brush's ghost, while it is pending over the brush exhibit's lattice.
@@ -973,15 +814,6 @@ impl Zoo {
         self.brush.cancel();
         self.runs = match self.item().show {
             Show::Sim { build, .. } => vec![Demo::of(build())],
-            Show::Twin { build, .. } => {
-                let world = build();
-                let mut order: Vec<(i32, i32)> =
-                    (0..world.height()).flat_map(|y| (0..world.width()).map(move |x| (x, y))).collect();
-                order.reverse();
-                let mut twin = Demo::of(world.clone());
-                twin.order = Some(order);
-                vec![Demo::of(world), twin]
-            }
             Show::Resolution { build } => vec![Demo::of(build()), Demo::of(build())],
             Show::Turning => vec![Demo::of(b_turning())],
             Show::Brush => {
@@ -1073,8 +905,7 @@ impl Zoo {
             Vec2::new(view.min.x, view.max().y - bar_h),
             Vec2::new((view.size.x - s.em(CONFIG_BUTTON)).max(s.em(10.0)), bar_h),
         );
-        let hud_lines = [CARD, TAP, TRIPLING].iter().filter(|&&f| self.overlay() & f != 0).count()
-            + matches!(self.item().show, Show::Twin { .. }) as usize;
+        let hud_lines = [CARD, TAP, TRIPLING].iter().filter(|&&f| self.overlay() & f != 0).count();
         let hud_h = s.em(1.2) * hud_lines as f32 * caption_text(s);
         let hud = Rect::new(Vec2::new(view.min.x, bar.min.y - g * 0.5 - hud_h), Vec2::new(view.size.x, hud_h));
         let top = caption.max().y + g;
@@ -1207,7 +1038,6 @@ impl Zoo {
         for (i, (run, fit)) in self.runs.iter().zip(fits).enumerate() {
             draw_cells(shapes, run.world(), fit, overlay, focus);
             let label = match item.show {
-                Show::Twin { .. } => Some(if i == 0 { "Row by row" } else { "Reverse order" }),
                 Show::Resolution { .. } => {
                     Some(if i == 0 { "Pixels per hexagon: the screen's" } else { "Pixels per hexagon: 5" })
                 }
@@ -1245,19 +1075,6 @@ impl Zoo {
                     DOC_INK,
                 ));
             }
-        }
-        if let (Show::Twin { .. }, [left, right]) = (item.show, &self.runs[..]) {
-            let (l, r) = (left.world(), right.world());
-            let differ = (0..l.height())
-                .flat_map(|y| (0..l.width()).map(move |x| (x, y)))
-                .filter(|&(x, y)| l.cell(x, y) != r.cell(x, y) || l.phase(x, y) != r.phase(x, y))
-                .count();
-            let cells = l.width() * l.height();
-            lines.push(if differ == 0 {
-                (format!("Phase {}: all {cells} cells identical in both orders.", left.phase), 0x9be39b)
-            } else {
-                (format!("Phase {}: {differ} of {cells} cells differ.", left.phase), 0xff6a5c)
-            });
         }
         let size = s.em(caption_text(s));
         for (i, (line, color)) in lines.iter().enumerate() {
