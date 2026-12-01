@@ -594,23 +594,56 @@ fn proposal_rows() -> Vec<(String, String)> {
     let row = |a: &str, b: &str| (a.to_string(), b.to_string());
     vec![
         row("IDs", "(A1, CW nil, CCW B1)"),
-        row("  origin", "A1, holding sand"),
-        row("  CW target", "nil: off the lattice"),
-        row("  CCW target", "B1, holding air"),
+        row("  origin", "A1: sand"),
+        row("  CW target", "nil"),
+        row("  CCW target", "B1: air"),
         row("Authored by", "B1, the target"),
-        row("Committed", "B1's capacity for a particle"),
-        row("Verdict", "none yet: A1 gives it in evaluate"),
+        row("Committed", "B1's capacity for one particle"),
+        row("Verdict", "given in A1's evaluate"),
         row("Conditions", ""),
-        row("  IF B1's mass < 2", "air, mass 1: yes"),
+        row("  B1's mass < 2", "met: air, mass 1"),
         row("Effects", ""),
-        row("  accepted", "sand into B1; B1's air, energy in A1"),
-        row("  rejected", "not yet in the doc"),
-        row("  deflection", "sand turns away; energy into B1"),
+        row("  accepted", "A1's sand transfers to B1"),
+        row("", "B1's air becomes energy in A1"),
+        row("  deflection", "A1's sand turns away"),
+        row("", "some of its energy goes to B1"),
     ]
 }
 
 /// The particle exhibit's particles, in A1, A2, A3.
-const PARTICLES: [Material; 3] = [Material::Water, Material::Sand, Material::Air];
+const PARTICLES: [ParticleExample; 3] = [
+    ParticleExample { material: Material::Water, momentum: 12, turn: 0.45 },
+    ParticleExample { material: Material::Sand, momentum: 40, turn: 0.53 },
+    ParticleExample { material: Material::Air, momentum: 8, turn: 0.12 },
+];
+
+/// One of the particle exhibit's particles, as the doc describes a particle: centered in its cell
+/// (cells hold one particle), with a velocity (momentum and a direction, in turns clockwise from up)
+/// and a material.
+struct ParticleExample {
+    material: Material,
+    momentum: u8,
+    turn: f32,
+}
+
+/// A material's mass, from the doc's list of constants.
+fn doc_mass(m: Material) -> u32 {
+    match m {
+        Material::Vacuum => 0,
+        Material::Air => 1,
+        Material::Water => 2,
+        Material::Sand => 3,
+        Material::Slate => 4,
+        Material::Bedrock => 5,
+    }
+}
+
+/// The two neighbors a direction lies between, by name.
+fn between(turn: f32) -> [String; 2] {
+    const NAMES: [&str; 6] = ["up", "up-right", "down-right", "down", "down-left", "up-left"];
+    let k = (turn.rem_euclid(1.0) * 6.0) as usize % 6;
+    [format!("between {}", NAMES[k]), format!("and {}", NAMES[(k + 1) % 6])]
+}
 
 /// The neighborhood exhibit's roots, in turn.
 const ROOTS: [(i32, i32); 3] = [(1, 1), (0, 0), (2, 2)];
@@ -1271,12 +1304,16 @@ impl Zoo {
             Show::Cell => self.chosen_cell().map(|at| marks::outline([at], HIGHLIGHT)).into_iter().collect(),
             Show::Particle => {
                 let mut out = vec![Mark::Axes { cols: 3, rows: 1 }];
-                for (x, &m) in PARTICLES.iter().enumerate() {
+                for (x, p) in PARTICLES.iter().enumerate() {
                     let at = (x as i32, 0);
                     if x == self.chosen {
                         out.push(Mark::Dot { at, paint: Paint::Solid(GOLD), radius: 0.5 });
                     }
-                    out.push(Mark::Dot { at, paint: Paint::Solid(marks::material_color(m)), radius: 0.42 });
+                    out.push(Mark::Dot { at, paint: Paint::Solid(marks::material_color(p.material)), radius: 0.42 });
+                }
+                for (x, p) in PARTICLES.iter().enumerate() {
+                    let paint = Paint::Solid(if x == self.chosen { GOLD } else { INK });
+                    out.push(Mark::Heading { at: (x as i32, 0), turn: p.turn, paint, reach: 0.0 });
                 }
                 out
             }
@@ -1308,28 +1345,41 @@ impl Zoo {
         }
     }
 
-    /// The particle row as text: each cell by name, and the particle it holds.
+    /// The particle row as text: each cell by name, and the particle it holds. Where three columns
+    /// would be too narrow to read (a phone), only the chosen cell's.
     fn draw_particle_text(&self, shapes: &mut Shapes, r: Rect, s: Screen) {
         shapes.rounded_rect(r.center(), r.size, s.em(0.4), rgb(PANEL));
-        let col = r.size.x / 3.0;
-        let size = s.em(caption_text(s)).min(r.size.y / 3.2);
-        for (x, &m) in PARTICLES.iter().enumerate() {
+        let shown: Vec<usize> = if r.size.x < s.em(36.0) { vec![self.chosen] } else { (0..3).collect() };
+        let col = r.size.x / shown.len() as f32;
+        for (slot, &x) in shown.iter().enumerate() {
+            let p = &PARTICLES[x];
+            let lines = [
+                (0, format!("Cell {}:", marks::name((x as i32, 0)))),
+                (1, format!("Particle: {:?}", p.material)),
+                (2, "Sub-cell position: centered".into()),
+                (2, "Velocity:".into()),
+                (3, format!("Momentum: {}", p.momentum)),
+                (3, "Directionality:".into()),
+                (4, between(p.turn)[0].clone()),
+                (4, between(p.turn)[1].clone()),
+                (2, format!("Material: {:?}", p.material)),
+                (3, format!("Mass: {}", doc_mass(p.material))),
+            ];
+            let line = (r.size.y - s.em(1.0)) / lines.len() as f32;
+            let size = s.em(caption_text(s)).min(line / 1.3);
             let chosen = x == self.chosen;
-            let left = r.min.x + col * x as f32 + s.em(0.8);
-            let room = col - s.em(1.0);
-            let mid = r.center().y;
-            let ink = if chosen { rgb(GOLD) } else { rgb(DOC_INK) };
-            let cell = format!("Cell {}:", marks::name((x as i32, 0)));
-            left_text(shapes, Vec2::new(left, mid - size * 0.75), size, &fit_text(shapes, &cell, size, room), ink);
-            let particle = format!("Particle: {m:?}");
-            let color = if chosen { rgb(GOLD) } else { rgb(NOTE_INK) };
-            left_text(
-                shapes,
-                Vec2::new(left, mid + size * 0.75),
-                size,
-                &fit_text(shapes, &particle, size, room),
-                color,
-            );
+            for (i, (level, text)) in lines.iter().enumerate() {
+                let left = r.min.x + col * slot as f32 + s.em(0.8) + *level as f32 * size * 0.9;
+                let room = r.min.x + col * (slot + 1) as f32 - left - s.em(0.3);
+                let y = r.min.y + s.em(0.5) + (i as f32 + 0.5) * line;
+                let color = match (chosen, *level) {
+                    (true, _) => rgb(GOLD),
+                    (false, 0) => rgb(DOC_INK),
+                    (false, 1) => rgb(NOTE_INK),
+                    _ => rgb(MUTED),
+                };
+                left_text(shapes, Vec2::new(left, y), size, &fit_text(shapes, text, size, room), color);
+            }
         }
     }
 
@@ -1419,7 +1469,7 @@ fn cell_split(r: Rect, s: Screen) -> (Rect, Rect) {
 
 /// The particle exhibit's room: the row of cells, and its text below.
 fn particle_split(r: Rect, s: Screen) -> (Rect, Rect) {
-    let h = s.em(4.5).min(r.size.y * 0.4);
+    let h = s.em(12.0).min(r.size.y * 0.6);
     let g = s.em(0.75);
     (
         Rect::new(r.min, Vec2::new(r.size.x, r.size.y - h - g)),
