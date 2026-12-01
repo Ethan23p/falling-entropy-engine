@@ -6,8 +6,6 @@
 //! code (`sim::kinetic`) with overlays, stepped by the bar below it. Nothing else is said: what
 //! the code adds or leaves out is judged against the doc elsewhere.
 
-use std::f32::consts::TAU;
-
 use engine::glam::Vec2;
 use engine::{Phase as PointerPhase, Pointer, Screen, Shapes, View, rgb, rgba};
 use sim::kinetic::{Side, State, Velocity, World};
@@ -16,6 +14,7 @@ use sim::{Dir, Material, Placed};
 use crate::brush::Brush;
 use crate::demo::{self, Control, Demo, INK};
 use crate::gpu::{Shape, Stamp};
+use crate::marks::{self, CYAN, GOLD, Mark, Paint};
 use crate::view::{CONFIG_BUTTON, Fit, Rect};
 
 // What an exhibit draws over its lattice.
@@ -1128,8 +1127,10 @@ impl Zoo {
         let overlay = self.overlay();
         let focus = self.focus();
         for (i, (run, fit)) in self.runs.iter().zip(fits).enumerate() {
-            draw_cells(shapes, run.world(), fit, overlay, focus, self.time);
-            self.draw_small(shapes, run.world(), fit, a, s);
+            let mut marks = cell_marks(run.world(), overlay, focus);
+            marks.extend(self.marks(run.world()));
+            marks::draw(shapes, fit, &marks, self.time);
+            self.draw_cell_panel(shapes, run.world(), a, s);
             let label = match item.show {
                 Show::Resolution { .. } => {
                     Some(if i == 0 { "Pixels per hexagon: the screen's" } else { "Pixels per hexagon: 5" })
@@ -1183,43 +1184,41 @@ impl Zoo {
         }
     }
 
-    /// What the small exhibits draw over their lattice.
-    fn draw_small(&self, shapes: &mut Shapes, w: &World, fit: &Fit, a: &Areas, s: Screen) {
-        let hex = fit.scale();
-        let all: Vec<(i32, i32)> = (0..w.height()).flat_map(|y| (0..w.width()).map(move |x| (x, y))).collect();
+    /// What the small exhibits point at on their lattice.
+    fn marks(&self, w: &World) -> Vec<Mark> {
+        let all = || (0..w.height()).flat_map(move |y| (0..w.width()).map(move |x| (x, y)));
         match self.item().show {
             Show::Lattice if self.mode == 2 => {
-                // The graph: a node per cell, an edge to each neighbor on the lattice.
-                for &(x, y) in &all {
-                    let c = demo::center(fit, x, y);
-                    for d in Dir::ALL {
-                        let (nx, ny) = sim::neighbor(x, y, d);
-                        if w.in_bounds(nx, ny) && (ny, nx) > (y, x) {
-                            line(shapes, c, demo::center(fit, nx, ny), hex * 0.05, rgba(INK, 0.55));
-                        }
-                    }
-                }
-                for &(x, y) in &all {
-                    shapes.circle(demo::center(fit, x, y), hex * 0.14, rgb(INK));
-                }
+                // The graph: a node per cell, an edge to each neighbor on the lattice, each once.
+                let edges = all().flat_map(|a| Dir::ALL.map(move |d| (a, sim::neighbor(a.0, a.1, d))));
+                let edges = edges.filter(|&(a, b)| w.in_bounds(b.0, b.1) && (b.1, b.0) > (a.1, a.0));
+                let edges = edges.map(|(a, b)| marks::link(a, b, Paint::Faded(INK, 0.55)));
+                let nodes = all().map(|at| Mark::Dot { at, paint: Paint::Solid(INK), radius: 0.14 });
+                edges.chain(nodes).collect()
             }
-            Show::Lattice => outline(shapes, fit, &all, hex * 0.07, rgb(INK)),
+            Show::Lattice => vec![marks::outline(all(), Paint::Solid(INK))],
             Show::Neighborhood => {
-                let (rx, ry) = self.root();
-                let mut cells = vec![(rx, ry)];
-                cells.extend(Dir::ALL.map(|d| sim::neighbor(rx, ry, d)));
-                outline(shapes, fit, &cells, hex * 0.08, rgb(0xffd23f));
-                shapes.circle(cell_center(fit, rx, ry), hex * 0.16, rgb(0xffd23f));
+                let root = self.root();
+                vec![
+                    marks::outline(marks::neighborhood(root), Paint::Solid(GOLD)),
+                    marks::dot(root, Paint::Solid(GOLD)),
+                ]
             }
-            Show::Cell => {
-                let cells = self.substance();
-                if let Some(&(x, y)) = cells.get(self.chosen.min(cells.len().saturating_sub(1))) {
-                    outline(shapes, fit, &[(x, y)], hex * 0.09, rgb(0xffd23f));
-                    let panel = cell_split(a.lattice, s).1;
-                    draw_panel(shapes, panel, &cell_rows(w, x, y), s);
-                }
-            }
-            _ => {}
+            Show::Cell => self.chosen_cell().map(|at| marks::outline([at], Paint::Solid(GOLD))).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The cell exhibit's chosen cell.
+    fn chosen_cell(&self) -> Option<(i32, i32)> {
+        let cells = self.substance();
+        cells.get(self.chosen.min(cells.len().saturating_sub(1))).copied()
+    }
+
+    /// The cell exhibit's panel: what the chosen cell holds.
+    fn draw_cell_panel(&self, shapes: &mut Shapes, w: &World, a: &Areas, s: Screen) {
+        if let (Show::Cell, Some((x, y))) = (self.item().show, self.chosen_cell()) {
+            draw_panel(shapes, cell_split(a.lattice, s).1, &cell_rows(w, x, y), s);
         }
     }
 
@@ -1317,69 +1316,6 @@ fn chooser(bar: Rect, n: usize, s: Screen) -> Vec<Rect> {
     let total = w * n as f32 + gap * (n - 1) as f32;
     let x0 = bar.min.x + (bar.size.x - total) * 0.5;
     (0..n).map(|i| Rect::new(Vec2::new(x0 + i as f32 * (w + gap), bar.min.y), Vec2::new(w, bar.size.y))).collect()
-}
-
-/// `a` toward `b` by `t`, as a color.
-fn mix(a: u32, b: u32, t: f32) -> [f32; 4] {
-    let (a, b) = (rgb(a), rgb(b));
-    [0, 1, 2, 3].map(|i| a[i] + (b[i] - a[i]) * t)
-}
-
-fn line(shapes: &mut Shapes, from: Vec2, to: Vec2, thick: f32, color: [f32; 4]) {
-    let along = to - from;
-    shapes
-        .rounded_rect(from + along * 0.5, Vec2::new(along.length() + thick, thick), thick * 0.5, color)
-        .rotate(along.y.atan2(along.x));
-}
-
-/// A cell's center as drawn, hexagon or brick; off the lattice too.
-fn cell_center(fit: &Fit, x: i32, y: i32) -> Vec2 {
-    if fit.bricks {
-        let s = fit.size;
-        return fit.origin
-            + fit.texel * Vec2::new(2.0 * s * x as f32 + s, 2.0 * s * (y as f32 + 0.5 * (x & 1) as f32) + s);
-    }
-    demo::center(fit, x, y)
-}
-
-/// A cell's outline as drawn: a flat-topped hexagon, or a brick.
-fn cell_shape(fit: &Fit, x: i32, y: i32) -> Vec<Vec2> {
-    let c = cell_center(fit, x, y);
-    let r = fit.scale();
-    if fit.bricks {
-        return [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(a, b)| c + Vec2::new(a, b) * r).to_vec();
-    }
-    (0..6).map(|k| c + Vec2::from_angle(k as f32 * TAU / 6.0) * r).collect()
-}
-
-fn inside(poly: &[Vec2], p: Vec2) -> bool {
-    (0..poly.len()).all(|i| {
-        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        (b - a).perp_dot(p - a) >= 0.0
-    })
-}
-
-/// The boundary of a set of cells (on the lattice or not): every stretch of a cell's edge with no
-/// other cell of the set across it.
-fn outline(shapes: &mut Shapes, fit: &Fit, cells: &[(i32, i32)], thick: f32, color: [f32; 4]) {
-    let polys: Vec<Vec<Vec2>> = cells.iter().map(|&(x, y)| cell_shape(fit, x, y)).collect();
-    let eps = fit.scale() * 0.08;
-    const PIECES: usize = 4;
-    for (n, poly) in polys.iter().enumerate() {
-        for i in 0..poly.len() {
-            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-            let out = (b - a).perp().normalize() * -1.0;
-            for k in 0..PIECES {
-                let (p0, p1) =
-                    (a + (b - a) * (k as f32 / PIECES as f32), a + (b - a) * ((k + 1) as f32 / PIECES as f32));
-                let probe = (p0 + p1) * 0.5 + out * eps;
-                let covered = polys.iter().enumerate().any(|(m, q)| m != n && inside(q, probe));
-                if !covered {
-                    line(shapes, p0, p1, thick, color);
-                }
-            }
-        }
-    }
 }
 
 /// What a cell holds, by the doc's names, a row each; sub-rows start with two spaces.
@@ -1532,89 +1468,67 @@ fn draw_caption(shapes: &mut Shapes, item: &Item, r: Rect, scroll: f32, s: Scree
 }
 
 /// The overlays on one lattice.
-fn draw_cells(shapes: &mut Shapes, w: &World, fit: &Fit, overlay: u32, focus: Option<(i32, i32)>, time: f32) {
-    let hex = fit.scale();
-    let lit = |x: i32, y: i32| {
-        focus.is_none_or(|(fx, fy)| (x, y) == (fx, fy) || Dir::ALL.iter().any(|&d| sim::neighbor(fx, fy, d) == (x, y)))
-    };
+/// The overlays an exhibit turns on, as marks; with a focus, cells outside its neighborhood dim.
+fn cell_marks(w: &World, overlay: u32, focus: Option<(i32, i32)>) -> Vec<Mark> {
+    let near = focus.map(marks::neighborhood);
+    let lit = |at: (i32, i32)| near.as_ref().is_none_or(|n| n.contains(&at));
+    let cells: Vec<(i32, i32)> = (0..w.height()).flat_map(|y| (0..w.width()).map(move |x| (x, y))).collect();
+    let mut out = Vec::new();
     if overlay & PROPOSALS != 0 {
-        for y in 0..w.height() {
-            for x in 0..w.width() {
-                if let Some(d) = w.cell(x, y).proposal {
-                    let (ox, oy) = sim::neighbor(x, y, d);
-                    let (to, from) = (demo::center(fit, x, y), demo::center(fit, ox, oy));
-                    let color = rgba(0x5ad1ff, if lit(x, y) { 0.95 } else { 0.4 });
-                    let along = to - from;
-                    let mid = from + along * 0.5;
-                    let thick = hex * 0.09;
-                    shapes
-                        .rounded_rect(mid, Vec2::new(along.length(), thick), thick * 0.5, color)
-                        .rotate(along.y.atan2(along.x));
-                    shapes.circle(to - along * 0.18, hex * 0.13, color);
-                }
+        for &(x, y) in &cells {
+            if let Some(d) = w.cell(x, y).proposal {
+                let paint = Paint::Faded(CYAN, if lit((x, y)) { 0.95 } else { 0.4 });
+                out.push(Mark::Link { from: sim::neighbor(x, y, d), to: (x, y), paint, weight: 0.09, head: true });
             }
         }
     }
-    for y in 0..w.height() {
-        for x in 0..w.width() {
-            let c = demo::center(fit, x, y);
-            let cell = w.cell(x, y);
-            if overlay & ARROWS != 0 && cell.material.moves() && cell.velocity.momentum > 0 {
-                demo::arrow(shapes, c, hex, cell.velocity.heading, cell.velocity.momentum, lit(x, y));
-            }
-            let mut labels: Vec<String> = Vec::new();
-            if overlay & POSITION != 0 {
-                labels.push(format!("{x},{y}"));
-            }
-            if overlay & PHASE != 0 {
-                labels.push(w.phase(x, y).to_string());
-            }
-            if overlay & MOMENTUM != 0 && cell.material.moves() && cell.velocity.momentum > 0 {
-                labels.push(format!("p{}", cell.velocity.momentum));
-            }
-            if overlay & ENERGY != 0 && cell.energy > 0 {
-                labels.push(format!("e{}", cell.energy));
-            }
-            if overlay & SEED != 0 {
-                labels.push(format!("{:04x}", cell.seed & 0xffff));
-            }
-            if overlay & MASS != 0 {
-                labels.push(format!("m{}", w.physics.mass(cell.material)));
-            }
-            let size =
-                (hex * 0.42).min(hex * 1.5 / labels.iter().map(|l| l.len()).max().unwrap_or(1).max(3) as f32 * 1.6);
-            let n = labels.len() as f32;
-            for (i, l) in labels.iter().enumerate() {
-                let at = c + Vec2::new(0.0, (i as f32 - (n - 1.0) * 0.5) * size * 1.1);
-                shapes.text(at + Vec2::splat(size * 0.06), size, l, rgba(0x000000, 0.8));
-                shapes.text(at, size, l, rgb(INK));
-            }
+    for &(x, y) in &cells {
+        let cell = w.cell(x, y);
+        let moving = cell.material.moves() && cell.velocity.momentum > 0;
+        if overlay & ARROWS != 0 && moving {
+            out.push(Mark::Arrow { at: (x, y), velocity: cell.velocity, lit: lit((x, y)) });
+        }
+        let mut lines = Vec::new();
+        if overlay & POSITION != 0 {
+            lines.push(format!("{x},{y}"));
+        }
+        if overlay & PHASE != 0 {
+            lines.push(w.phase(x, y).to_string());
+        }
+        if overlay & MOMENTUM != 0 && moving {
+            lines.push(format!("p{}", cell.velocity.momentum));
+        }
+        if overlay & ENERGY != 0 && cell.energy > 0 {
+            lines.push(format!("e{}", cell.energy));
+        }
+        if overlay & SEED != 0 {
+            lines.push(format!("{:04x}", cell.seed & 0xffff));
+        }
+        if overlay & MASS != 0 {
+            lines.push(format!("m{}", w.physics.mass(cell.material)));
+        }
+        if !lines.is_empty() {
+            out.push(marks::text((x, y), lines));
         }
     }
     if overlay & TRIPLING != 0
-        && let Some((fx, fy)) = focus
+        && let Some(origin) = focus
     {
-        let v = w.cell(fx, fy).velocity;
-        let pulse = 0.5 + 0.5 * (time * TAU / 1.4).sin();
-        let tripling = [(fx, fy), sim::neighbor(fx, fy, v.ccw()), sim::neighbor(fx, fy, v.cw())];
-        outline(shapes, fit, &tripling, hex * 0.09, mix(0xffd23f, 0x5ad1ff, pulse));
-        for (side, d) in [(Side::Ccw, v.ccw()), (Side::Cw, v.cw())] {
-            let (x, y) = sim::neighbor(fx, fy, d);
-            let c = demo::center(fit, x, y);
-            let size = hex * 0.45;
-            let t = format!("{}", v.alignment(side));
-            shapes.text(c + Vec2::splat(size * 0.06), size, &t, rgba(0x000000, 0.8));
-            shapes.text(c, size, &t, rgb(0xffd23f));
+        let v = w.cell(origin.0, origin.1).velocity;
+        let tripling = marks::tripling(origin, v);
+        out.push(Mark::Outline {
+            cells: tripling.to_vec(),
+            paint: Paint::Pulse { a: GOLD, b: CYAN, period: 1.4 },
+            weight: 0.09,
+        });
+        for (side, at) in [(Side::Ccw, tripling[1]), (Side::Cw, tripling[2])] {
+            let lines = vec![v.alignment(side).to_string()];
+            out.push(Mark::Text { at, lines, paint: Paint::Solid(GOLD), size: Some(0.45) });
         }
         // The heading's exact line, past the arrow.
-        let a = v.heading as f32 / 384.0 * TAU;
-        let dir = Vec2::new(a.sin(), -a.cos());
-        let c = demo::center(fit, fx, fy);
-        let len = hex * 3.4;
-        shapes
-            .rounded_rect(c + dir * len * 0.5, Vec2::new(len, hex * 0.025), hex * 0.0125, rgba(INK, 0.5))
-            .rotate(dir.y.atan2(dir.x));
+        out.push(Mark::Ray { at: origin, heading: v.heading, length: 3.4, paint: Paint::Faded(INK, 0.5) });
     }
+    out
 }
 
 #[cfg(test)]

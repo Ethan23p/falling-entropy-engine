@@ -17,6 +17,7 @@ mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness;
 mod kinetic;
+mod marks;
 mod options;
 mod toys;
 mod view;
