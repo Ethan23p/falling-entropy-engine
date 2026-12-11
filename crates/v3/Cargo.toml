@@ -1,0 +1,8 @@
+[package]
+name = "v3"
+description = "Falling Entropy Engine v3: the conceptual model's entities (sim, physics, node, particle, field). The CPU reference; no dependencies."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
