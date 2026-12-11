@@ -75,12 +75,10 @@ pub fn chip(shapes: &mut Shapes, left: Vec2, text: &str, size: f32, ink: u32, li
     w
 }
 
-/// A visual tag: a leader line from `at` to `left`, then a label and a row of chips, wrapping
-/// before `right`. Returns how many rows it took.
-#[allow(clippy::too_many_arguments)]
+/// A row of a details panel: a label and a row of chips, wrapping before `right`. Returns how many
+/// rows it took. (The panel points at its subject with one line; see [`pointer`].)
 pub fn tag(
     shapes: &mut Shapes,
-    at: Vec2,
     left: Vec2,
     right: f32,
     label: &str,
@@ -88,7 +86,6 @@ pub fn tag(
     size: f32,
     lit: Option<u32>,
 ) -> usize {
-    line(shapes, at, left, size * 0.08, rgba(lit.unwrap_or(MUTED), 0.55));
     let label_w = shapes.text_width(size * 0.8, label);
     let x0 = left.x + size * 0.3;
     shapes.text(Vec2::new(x0 + label_w * 0.5, left.y), size * 0.8, label, rgba(MUTED, 1.0));
@@ -107,4 +104,30 @@ pub fn tag(
         x += chip(shapes, Vec2::new(x, y), item, size, ink, lit) + size * 0.3;
     }
     rows
+}
+
+/// A details panel's one pointing line: from its subject at `at` to the nearest point of the
+/// panel's edge (the rule from `a` to `b`), with that rule drawn along the edge.
+pub fn pointer(shapes: &mut Shapes, at: Vec2, a: Vec2, b: Vec2, width: f32, color: [f32; 4]) {
+    let d = b - a;
+    let t = if d.length_squared() > 0.0 { ((at - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+    line(shapes, at, a + d * t, width, color);
+    line(shapes, a, b, width, color);
+}
+
+/// A field effect's pattern: dots drifting through the region along `push`, fading at its ends.
+pub fn drift(shapes: &mut Shapes, center: Vec2, reach: f32, push: Vec2, time: f32, color: u32, dot: f32) {
+    if push.length() < 1e-4 {
+        return;
+    }
+    let dir = push.normalize();
+    let perp = dir.perp();
+    let speed = 0.25 + push.length() * 3.0;
+    for k in 0..9 {
+        let t = (time * speed + k as f32 / 9.0).fract();
+        let lane = (k % 3) as f32 - 1.0;
+        let p = center + dir * (t * 2.0 - 1.0) * reach * 0.75 + perp * lane * reach * 0.28;
+        let fade = 1.0 - (t * 2.0 - 1.0).abs();
+        shapes.circle(p, dot, rgba(color, 0.85 * fade));
+    }
 }

@@ -18,12 +18,15 @@ pub struct Particle {
     pub feedback: Vec<Feedback>,
     /// The intended next position.
     pub intention: Pos,
+    /// The step it keeps intending, in node spacings per phase.
+    pub heading: Pos,
     /// Phases lived: the natural process the zoo's particles track (evolve state).
     pub age: u32,
 }
 
 impl Particle {
-    pub fn new(id: Id, position: Pos, color: u32, intention: Pos) -> Particle {
-        Particle { id, position, color, phase: 0, nodes: Vec::new(), feedback: Vec::new(), intention, age: 0 }
+    pub fn new(id: Id, position: Pos, color: u32, heading: Pos) -> Particle {
+        let intention = Pos::new(position.x + heading.x, position.y + heading.y);
+        Particle { id, position, color, phase: 0, nodes: Vec::new(), feedback: Vec::new(), intention, heading, age: 0 }
     }
 }
