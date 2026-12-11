@@ -1,21 +1,24 @@
 //! The v3 zoo (a mode of the doc's View, opened with `?demo`): the conceptual model's entities,
 //! drawn straight from `v3`'s own data, so what the zoo shows is what the implementation holds.
 //!
-//! Primarily a viewport; secondarily a floating menu, the property tree: each entity with its
-//! properties nested beneath it, one group open at a time. A row's dot toggles its overlay on every
-//! instance; a parent's name opens its group. Hovering a row (or tapping it, on a phone) pulses its
-//! overlays and shows its note. Tapping a node or particle selects it; its details stand in a panel
-//! that points at it with one line. The Movement group steps the movement loop and lights what each
-//! step reads and writes.
+//! One focal point at a time, like a website. The viewport fills the top; the bottom fifth is a
+//! strip holding the menu and the panel side by side, each a bucket with one text size.
+//! - The menu selects one item at a time. Selecting an entity emphasizes it, in full, on every
+//!   instance; selecting a property emphasizes it the same way and also its data in the panel.
+//! - The panel holds the visual tags of one instance (tap a node or particle to pick it), and
+//!   points at it with one line.
+//! - Movement steps the loop, lighting what each step reads (green) and writes (orange).
+
+use std::cell::RefCell;
 
 use engine::glam::Vec2;
-use engine::{Phase as PointerPhase, Pointer, Screen, Shapes, rgba};
+use engine::{Pointer, Screen, Shapes, rgba};
 use v3::{Arrangement, Id, Physics, Pos, Sim, Step};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
 
-/// Every item of the property tree.
+/// Every item of the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Node,
@@ -43,154 +46,200 @@ pub enum Item {
     Reset,
 }
 
-/// The tree, in order: each item, its depth, its name (the doc's words), and the zoo's note on it.
-const TREE: [(Item, u8, &str, &str); 25] = [
-    (
+struct Entry {
+    item: Item,
+    /// 0 for an entity, 1 for its properties (and Movement's steps and actions).
+    depth: u8,
+    /// The doc's words.
+    name: &'static str,
+    /// The menu's label.
+    short: &'static str,
+    /// The zoo's own note.
+    note: &'static str,
+}
+
+const fn e(item: Item, depth: u8, name: &'static str, short: &'static str, note: &'static str) -> Entry {
+    Entry { item, depth, name, short, note }
+}
+
+const TREE: [Entry; 25] = [
+    e(
         Item::Node,
         0,
         "Node",
-        "Four nodes in offset rows: one node within the context of four. Tap a node or a particle to select it; its details stand in the panel, which points at it.",
+        "Node",
+        "The environment: four nodes in offset rows, one node within the context of four. Tap one to see its tags.",
     ),
-    (Item::NodePosition, 1, "position", "Static, global, constant: in node spacings, adjacent nodes one apart."),
-    (Item::NodeColor, 1, "color", "Set per node, for demonstration: an overlay on the node."),
-    (Item::NodePhase, 1, "phase", "A tiny badge on each node. It advances when the node resolves intentions."),
-    (Item::NodeFields, 1, "fields", "The fields this node carries, by pronounceable ID."),
-    (
+    e(
+        Item::NodePosition,
+        1,
+        "position",
+        "position",
+        "Static, global, constant: in node spacings, adjacent nodes one apart.",
+    ),
+    e(Item::NodeColor, 1, "color", "color", "Set per node, for demonstration: an overlay on the node."),
+    e(Item::NodePhase, 1, "phase", "phase", "A badge on each node. It advances when the node resolves intentions."),
+    e(Item::NodeFields, 1, "fields", "fields", "The fields this node carries, by pronounceable ID."),
+    e(
         Item::NodeParticles,
         1,
         "ID of particles in vicinity",
-        "Observed at the start of the node's update: the particles whose published locale holds this node. Each draws its own line to the node.",
+        "particles",
+        "Observed at the start of the node's update: the particles whose published locale holds this node.",
     ),
-    (
+    e(
         Item::NodeIntentions,
         1,
         "incoming intention of local particles",
+        "intentions",
         "Indexed by ID and phase: each local particle's intended next position, as the node observed it.",
     ),
-    (
+    e(
         Item::NodeFeedback,
         1,
         "feedback for local particles",
-        "Indexed by ID and phase: the position this node proposes to each local particle, drawn from the particle. Placeholder: physics is deferred, so a node proposes the intended position unchanged.",
+        "feedback",
+        "Indexed by ID and phase: the position this node proposes to each local particle, drawn from the particle. Placeholder: physics is deferred, so it proposes the intended position unchanged.",
     ),
-    (
+    e(
         Item::Field,
         0,
         "field",
-        "A soft region from its node, full at the node, transparent at its reach. Placeholder: how far a field reaches is a number the zoo chose.",
+        "field",
+        "The arbiter of physics: a soft region from its node, full at the node, transparent at its reach. Placeholder: the reach is a number the zoo chose.",
     ),
-    (
+    e(
         Item::FieldEffect,
         1,
         "effect",
-        "Placeholder: an effect here is a push, drawn as dots drifting through the field's region. Effects add across fields; nothing reads them until physics arrives.",
+        "effect",
+        "Placeholder: an effect here is a push, drawn as dots drifting through the region. Effects add across fields; nothing reads them until physics arrives.",
     ),
-    (Item::Particle, 0, "Particle", "Immaterial points, free-floating relative to the nodes. Tap one to select it."),
-    (Item::ParticleId, 1, "ID", "A UUID and its derived pronounceable ID, written beside the particle."),
-    (Item::ParticlePosition, 1, "position", "Global here, for simplicity: where the particle reports itself."),
-    (Item::ParticleColor, 1, "color", "Simple, for demonstration."),
-    (
+    e(
+        Item::Particle,
+        0,
+        "Particle",
+        "Particle",
+        "The things of the simulation: immaterial points, free-floating relative to the nodes. Tap one to see its tags.",
+    ),
+    e(Item::ParticleId, 1, "ID", "ID", "A UUID and its derived pronounceable ID."),
+    e(
+        Item::ParticlePosition,
+        1,
+        "position",
+        "position",
+        "Global here, for simplicity: where the particle reports itself.",
+    ),
+    e(Item::ParticleColor, 1, "color", "color", "Simple, for demonstration."),
+    e(
         Item::ParticlePhase,
         1,
         "phase",
-        "A tiny badge on each particle. It advances when the particle finds its new intention.",
+        "phase",
+        "A badge on each particle. It advances when the particle finds its new intention.",
     ),
-    (
+    e(
         Item::ParticleNodes,
         1,
         "nodes within vicinity",
-        "Its locale: the 3 nodes closest to its intent, published with its intention. Lines in the particle's colour, for the selected particle.",
+        "vicinity",
+        "Its locale: the 3 nodes closest to its intent, published with its intention.",
     ),
-    (
+    e(
         Item::ParticleFeedback,
         1,
         "feedback from local nodes",
-        "Gathered from its local nodes at its own phase, then resolved into its new position. Each proposal is a ring, joined to the node it came from. Placeholder: proposals combine as their mean.",
+        "feedback",
+        "Gathered from its local nodes at its own phase, then resolved into its new position. Each proposal is a ring, joined to its node. Placeholder: proposals combine as their mean.",
     ),
-    (
+    e(
         Item::ParticleIntention,
         1,
         "intention",
-        "Its intended next position: an arrow from the particle. Placeholder: until physics arrives, a particle keeps intending the same step (its heading).",
+        "intention",
+        "Its intended next position: an arrow from the particle. Placeholder: until physics arrives, it keeps intending the same step.",
     ),
-    (Item::ParticleAge, 1, "age", "Evolve state: phases lived, the natural process these particles track."),
-    (
+    e(Item::ParticleAge, 1, "age", "age", "Evolve state: phases lived, the natural process these particles track."),
+    e(
         Item::Movement,
         0,
         "Movement",
-        "The movement loop, one step at a time. While open, it lights what the next step reads (green) and writes (orange). Every entity reads the state published before the step and writes only itself; zz marks one that slept because a neighbor or local node was behind its phase.",
+        "Movement",
+        "A step at a time: green is read, orange is written; zz slept (a neighbor behind its phase). Each entity reads what was published before the step and writes only itself.",
     ),
-    (
+    e(
         Item::Step(Step::PublishIntention),
         1,
         "1 publish intention",
+        "1 publish",
         "Particle: find & publish new nodes within vicinity, with its intention.",
     ),
-    (
+    e(
         Item::Step(Step::ResolveIntentions),
         1,
         "2 resolve intentions",
+        "2 resolve intentions",
         "Node: check local phases; then observe local particles, resolve their intentions into feedback, advance phase.",
     ),
-    (
+    e(
         Item::Step(Step::ResolveFeedback),
         1,
         "3 resolve feedback",
+        "3 resolve feedback",
         "Particle: check local phases; then aggregate feedback from local nodes, resolve it, change position, evolve state (age).",
     ),
-    (
+    e(
         Item::Step(Step::FindIntention),
         1,
         "4 find intention",
+        "4 find intention",
         "Particle: find its new intention from where it is now, then advance phase. Repeat.",
     ),
-    (Item::RunStep, 1, "run next step", "Runs the next step (marked >) for every entity it names."),
+    e(Item::RunStep, 1, "run next step", "run >", "Runs the next step (marked >) for every entity it names."),
 ];
 
-/// Rows after the tree proper: actions under Movement.
-const RESET: (Item, u8, &str, &str) =
-    (Item::Reset, 1, "reset", "Back to the start: every particle at phase 0, one node a phase behind its neighbors.");
+const RESET: Entry = e(
+    Item::Reset,
+    1,
+    "reset",
+    "reset",
+    "Back to the start: every particle at phase 0, one node a phase behind its neighbors.",
+);
 
+const ENTITIES: [Item; 4] = [Item::Node, Item::Field, Item::Particle, Item::Movement];
 const NODE_COLORS: [u32; 4] = [0xe06c75, 0x98c379, 0x61afef, 0xe5c07b];
 const FIELD_COLORS: [u32; 4] = [0x4fc3b5, 0xa77bf3, 0xf2a65a, 0x6aa9ff];
 const READS: u32 = 0x7ee0a0;
 const WRITES: u32 = 0xff8a2a;
-/// How long a tapped item keeps pulsing, in seconds.
-const FOCUS_TIME: f32 = 3.0;
 
+/// The instance whose tags the panel holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Selected {
+enum Instance {
     Node(usize),
     Particle(usize),
 }
 
 pub struct Zoo3 {
     pub sim: Sim,
-    selected: Selected,
-    shown: [bool; TREE.len()],
-    /// The open group (a top-level row of the tree).
-    open: Option<usize>,
-    hover: Option<Item>,
-    /// The last tapped item, and when.
-    focus: Option<(Item, f32)>,
+    selected: Item,
+    instance: Instance,
     time: f32,
-    /// The menu folded to its title row (tap the title to fold or unfold).
-    folded: bool,
     /// The step the loop runs next.
     next: Step,
     /// Entities that slept through the last step.
     slept: Vec<Id>,
+    /// The menu's tappable chips as last drawn.
+    hits: RefCell<Vec<(Rect, Item)>>,
 }
 
 /// Where everything sits this frame.
 #[derive(Clone, Copy)]
 pub struct Areas {
-    pub menu: Rect,
     pub view: Rect,
-    /// Where the selected entity's details stand: beside the nodes, or below them in portrait.
-    tags: Rect,
-    portrait: bool,
-    row: f32,
+    pub menu: Rect,
+    panel: Rect,
+    /// The one text size of the strip.
+    size: f32,
     /// Sim units to pixels.
     scale: f32,
     origin: Vec2,
@@ -200,15 +249,12 @@ impl Default for Zoo3 {
     fn default() -> Self {
         Zoo3 {
             sim: scene(),
-            selected: Selected::Node(1),
-            shown: [true; TREE.len()],
-            open: Some(index(Item::Particle)),
-            hover: None,
-            focus: None,
+            selected: Item::Node,
+            instance: Instance::Node(1),
             time: 0.0,
-            folded: false,
             next: Step::PublishIntention,
             slept: Vec::new(),
+            hits: RefCell::new(Vec::new()),
         }
     }
 }
@@ -243,15 +289,30 @@ fn scene() -> Sim {
     sim
 }
 
-fn index(item: Item) -> usize {
-    TREE.iter().position(|t| t.0 == item).expect("item in tree")
+fn entry(item: Item) -> &'static Entry {
+    if item == Item::Reset { &RESET } else { TREE.iter().find(|t| t.item == item).expect("item in tree") }
 }
 
-fn entry(item: Item) -> (Item, u8, &'static str, &'static str) {
-    if item == Item::Reset { RESET } else { TREE[index(item)] }
+/// The entity an item belongs to (an entity belongs to itself).
+fn entity_of(item: Item) -> Item {
+    if item == Item::Reset {
+        return Item::Movement;
+    }
+    let i = TREE.iter().position(|t| t.item == item).expect("item in tree");
+    TREE[..=i].iter().rev().find(|t| t.depth == 0).expect("an entity").item
 }
 
-/// What a step reads and writes, as items of the tree.
+/// An entity's items below it, in order.
+fn children(entity: Item) -> Vec<Item> {
+    let i = TREE.iter().position(|t| t.item == entity).expect("entity in tree");
+    let mut items: Vec<Item> = TREE[i + 1..].iter().take_while(|t| t.depth > 0).map(|t| t.item).collect();
+    if entity == Item::Movement {
+        items.push(Item::Reset);
+    }
+    items
+}
+
+/// What a step reads and writes, as items of the menu.
 fn reads_writes(step: Step) -> (&'static [Item], &'static [Item]) {
     match step {
         Step::PublishIntention => (&[Item::ParticleIntention], &[Item::ParticleNodes]),
@@ -270,45 +331,34 @@ fn reads_writes(step: Step) -> (&'static [Item], &'static [Item]) {
 }
 
 impl Zoo3 {
-    fn shown(&self, item: Item) -> bool {
-        TREE.iter().position(|t| t.0 == item).is_none_or(|i| self.shown[i])
+    fn entity(&self) -> Item {
+        entity_of(self.selected)
     }
 
-    /// The rows the menu shows: every top-level row, and the open group's children.
-    fn visible(&self) -> Vec<Item> {
-        let mut rows = Vec::new();
-        let mut group = 0;
-        for (k, t) in TREE.iter().enumerate() {
-            if t.1 == 0 {
-                group = k;
-            }
-            if t.1 == 0 || self.open == Some(group) {
-                rows.push(t.0);
-            }
-        }
-        if self.open == Some(index(Item::Movement)) {
-            rows.push(Item::Reset);
-        }
-        rows
-    }
-
-    /// The step the lens shows: the hovered or focused step, else the next one, while Movement is open.
+    /// The step Movement shows: the selected step, else the next one.
     fn lens(&self) -> Option<Step> {
-        if self.open != Some(index(Item::Movement)) || !self.shown(Item::Movement) {
-            return None;
+        match self.selected {
+            Item::Step(s) => Some(s),
+            _ if self.entity() == Item::Movement => Some(self.next),
+            _ => None,
         }
-        let pick = |i: Item| if let Item::Step(s) = i { Some(s) } else { None };
-        self.hover
-            .and_then(pick)
-            .or(self.focus.filter(|f| self.time - f.1 < FOCUS_TIME).and_then(|f| pick(f.0)))
-            .or(Some(self.next))
     }
 
-    /// The highlight for `item`'s overlays: a pulse if it's hovered or was just tapped; else the
-    /// lens's colour, if the lensed step reads or writes it.
+    /// Is `entity` shown in full (selected, or Movement, which shows nodes and particles together)?
+    fn full(&self, entity: Item) -> bool {
+        let e = self.entity();
+        e == entity || (e == Item::Movement && entity != Item::Field)
+    }
+
+    /// Is this property's overlay drawn: selected, or read or written by the lensed step?
+    fn on(&self, item: Item) -> bool {
+        self.selected == item
+            || self.lens().is_some_and(|s| reads_writes(s).0.contains(&item) || reads_writes(s).1.contains(&item))
+    }
+
+    /// The highlight for `item`: a pulse if it's selected; else the lens's colour.
     fn lit(&self, item: Item) -> Option<u32> {
-        let focused = self.focus.is_some_and(|(f, at)| f == item && self.time - at < FOCUS_TIME);
-        if self.hover == Some(item) || focused {
+        if self.selected == item {
             return Some(overlay::pulse(self.time));
         }
         let (reads, writes) = reads_writes(self.lens()?);
@@ -321,13 +371,8 @@ impl Zoo3 {
         }
     }
 
-    /// The item whose note the menu shows.
-    fn noted(&self) -> Option<Item> {
-        self.hover.or(self.focus.filter(|(_, at)| self.time - at < FOCUS_TIME * 2.0).map(|f| f.0))
-    }
-
     fn slept(&self, id: Id) -> bool {
-        self.shown(Item::Movement) && self.slept.contains(&id)
+        self.entity() == Item::Movement && self.slept.contains(&id)
     }
 
     pub fn advance(&mut self, dt: f32) {
@@ -346,127 +391,92 @@ impl Zoo3 {
     }
 
     pub fn areas(&self, s: Screen) -> Areas {
-        let g = s.em(0.75);
+        let g = s.em(0.5);
         let portrait = s.size.y > s.size.x;
-        let row = if portrait { s.em(1.65) } else { s.em(1.9) };
-        let w = if portrait { s.size.x - 2.0 * g } else { s.em(19.0).min(s.vw(42.0)) };
-        let h = if self.folded {
-            row * 1.2
-        } else {
-            row * (self.visible().len() as f32 + 1.0) + s.em(if portrait { 3.6 } else { 6.0 })
-        };
-        let menu = Rect::new(Vec2::splat(g), Vec2::new(w, h));
-        let view = if portrait {
-            let top = menu.max().y + g;
-            Rect::new(Vec2::new(g, top), Vec2::new(w, (s.size.y - top - s.em(4.5)).max(s.em(6.0))))
-        } else {
-            let left = menu.max().x + g;
-            Rect::new(Vec2::new(left, g), Vec2::new(s.size.x - left - g, s.size.y - 2.0 * g))
-        };
-        // The nodes take one part of the view; the selected entity's details, the rest.
-        let (nodes, tags) = if portrait {
-            let h = view.size.y * 0.55;
-            (
-                Rect::new(view.min, Vec2::new(view.size.x, h)),
-                Rect::new(view.min + Vec2::new(0.0, h), Vec2::new(view.size.x, view.size.y - h)),
-            )
-        } else {
-            let w = view.size.x * 0.58;
-            (
-                Rect::new(view.min, Vec2::new(w, view.size.y)),
-                Rect::new(view.min + Vec2::new(w, 0.0), Vec2::new(view.size.x - w, view.size.y)),
-            )
-        };
+        // The strip: the bottom fifth, leaving the config button its corner.
+        let strip_h = (s.size.y * 0.2).max(s.em(7.5));
+        let right = s.size.x - g - s.em(3.0);
+        let top = s.size.y - g - strip_h;
+        let menu_w = (right - g) * if portrait { 0.44 } else { 0.38 };
+        let menu = Rect::new(Vec2::new(g, top), Vec2::new(menu_w, strip_h));
+        let panel = Rect::new(Vec2::new(g * 2.0 + menu_w, top), Vec2::new(right - g * 2.0 - menu_w, strip_h));
+        let size = (strip_h / 9.0).clamp(s.em(0.5), s.em(0.75));
+        let view = Rect::new(Vec2::splat(g), Vec2::new(s.size.x - 2.0 * g, top - 2.0 * g));
         // Fit the nodes, padded by their fields' reach.
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for n in &self.sim.nodes {
-            let reach = n.fields.iter().map(|f| f.reach).fold(0.3, f32::max);
+            let reach = n.fields.iter().map(|f| f.reach).fold(0.3, f32::max) * 0.8;
             let p = Vec2::new(n.position.x, n.position.y);
             lo = lo.min(p - Vec2::splat(reach));
             hi = hi.max(p + Vec2::splat(reach));
         }
-        let scale = (nodes.size.x / (hi.x - lo.x)).min(nodes.size.y / (hi.y - lo.y));
-        let origin = nodes.center() - (lo + hi) * 0.5 * scale;
-        Areas { menu, view, tags, portrait, row, scale, origin }
+        let scale = (view.size.x / (hi.x - lo.x)).min(view.size.y / (hi.y - lo.y));
+        let origin = view.center() - (lo + hi) * 0.5 * scale;
+        Areas { view, menu, panel, size, scale, origin }
     }
 
     pub fn tap(&mut self, p: Vec2, a: &Areas) {
-        let title = Rect::new(a.menu.min, Vec2::new(a.menu.size.x, a.row));
-        if title.contains(p) {
-            self.folded = !self.folded;
-            self.hover = None;
-            return;
-        }
-        if !self.folded
-            && let Some((k, item)) = self.row_at(a, p)
-        {
-            self.focus = Some((item, self.time));
+        let hit = self.hits.borrow().iter().find(|(r, _)| r.contains(p)).map(|h| h.1);
+        if let Some(item) = hit {
             match item {
-                Item::RunStep => self.run_step(),
+                Item::RunStep => {
+                    self.run_step();
+                    if !matches!(self.selected, Item::Step(_)) {
+                        self.selected = Item::Movement;
+                    }
+                }
                 Item::Reset => {
                     self.sim = scene();
                     self.next = Step::PublishIntention;
                     self.slept.clear();
                 }
-                Item::Step(_) => {}
-                _ => {
-                    let depth = entry(item).1;
-                    let on_dot = p.x < row_rect(a, k).min.x + a.row * (0.9 + depth as f32 * 0.65);
-                    if depth == 0 && !on_dot {
-                        let i = index(item);
-                        self.open = if self.open == Some(i) { None } else { Some(i) };
-                    } else {
-                        self.toggle(item);
-                    }
-                }
+                _ => self.select(item),
             }
             return;
         }
         if a.view.contains(p)
-            && let Some(sel) = self.entity_at(a, p)
+            && let Some(instance) = self.instance_at(a, p)
         {
-            self.selected = sel;
+            self.instance = instance;
+            // Tapping an instance of another entity selects that entity.
+            let entity = match instance {
+                Instance::Node(_) if !matches!(self.entity(), Item::Node | Item::Field | Item::Movement) => {
+                    Some(Item::Node)
+                }
+                Instance::Particle(_) if !matches!(self.entity(), Item::Particle | Item::Movement) => {
+                    Some(Item::Particle)
+                }
+                _ => None,
+            };
+            if let Some(e) = entity {
+                self.selected = e;
+            }
         }
     }
 
-    pub fn pointer(&mut self, p: Pointer, a: &Areas) {
-        if p.phase == PointerPhase::Move {
-            self.hover = self.row_at(a, p.pos).filter(|_| !self.folded).map(|r| r.1);
-        }
-    }
+    pub fn pointer(&mut self, _p: Pointer, _a: &Areas) {}
 
-    fn toggle(&mut self, item: Item) {
-        let i = index(item);
-        let on = !self.shown[i];
-        self.shown[i] = on;
-        let depth = TREE[i].1;
-        if depth == 0 {
-            // A parent carries its children.
-            let children = TREE[i + 1..].iter().take_while(|t| t.1 > 0).count();
-            self.shown[i + 1..=i + children].fill(on);
-        } else if on {
-            // A child shown shows its parent.
-            let parent = TREE[..i].iter().rposition(|t| t.1 == 0).expect("parent");
-            self.shown[parent] = true;
+    fn select(&mut self, item: Item) {
+        self.selected = item;
+        // Keep the panel's instance matched to the entity.
+        match (entity_of(item), self.instance) {
+            (Item::Particle, Instance::Node(_)) => self.instance = Instance::Particle(0),
+            (Item::Node | Item::Field, Instance::Particle(_)) => self.instance = Instance::Node(1),
+            _ => {}
         }
-    }
-
-    fn row_at(&self, a: &Areas, p: Vec2) -> Option<(usize, Item)> {
-        self.visible().into_iter().enumerate().find(|(k, _)| row_rect(a, *k).contains(p))
     }
 
     /// The particle or node under `p`: particles first, as they float over the nodes.
-    fn entity_at(&self, a: &Areas, p: Vec2) -> Option<Selected> {
-        let reach = (a.scale * 0.12).max(a.row * 0.5);
+    fn instance_at(&self, a: &Areas, p: Vec2) -> Option<Instance> {
         let near = |at: Pos| to_screen(a, at).distance(p);
+        let reach = (a.scale * 0.1).max(a.size * 1.6);
         let particle = (0..self.sim.particles.len())
             .filter(|&j| near(self.sim.particles[j].position) < reach)
             .min_by(|&x, &y| near(self.sim.particles[x].position).total_cmp(&near(self.sim.particles[y].position)));
-        if let Some(j) = particle.filter(|_| self.shown(Item::Particle)) {
-            return Some(Selected::Particle(j));
+        if let Some(j) = particle {
+            return Some(Instance::Particle(j));
         }
-        let node = self.sim.nodes.iter().position(|n| near(n.position) < a.scale * 0.35);
-        node.filter(|_| self.shown(Item::Node)).map(Selected::Node)
+        self.sim.nodes.iter().position(|n| near(n.position) < a.scale * 0.35).map(Instance::Node)
     }
 
     pub fn draw(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
@@ -475,28 +485,28 @@ impl Zoo3 {
         self.draw_lines(shapes, a, s);
         self.draw_nodes(shapes, a, s);
         self.draw_particles(shapes, a, s);
-        self.draw_details(shapes, a, s);
-        self.draw_menu(shapes, a, s);
+        let size = self.strip_size(shapes, a);
+        self.draw_menu(shapes, a, s, size);
+        self.draw_panel(shapes, a, s, size);
     }
 
     fn draw_fields(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        if !self.shown(Item::Field) {
-            return;
-        }
-        let lit = self.lit(Item::Field);
-        for n in &self.sim.nodes {
+        let full = self.full(Item::Field);
+        for (i, n) in self.sim.nodes.iter().enumerate() {
             let c = to_screen(a, n.position);
+            let own = self.selected == Item::NodeFields && self.instance == Instance::Node(i);
             for (k, f) in n.fields.iter().enumerate() {
                 let color = FIELD_COLORS[k % FIELD_COLORS.len()];
-                overlay::region(shapes, c, f.reach * a.scale, color, 0.3);
-                if let Some(l) = lit {
-                    shapes.circle(c, f.reach * a.scale, rgba(l, 0.0)).outline(s.em(0.08), rgba(l, 0.6));
+                let alpha = if full || own { 0.32 } else { 0.1 };
+                overlay::region(shapes, c, f.reach * a.scale, color, alpha);
+                if own {
+                    let l = overlay::pulse(self.time);
+                    shapes.circle(c, f.reach * a.scale, rgba(l, 0.0)).outline(s.em(0.06), rgba(l, 0.6));
                 }
-                if self.shown(Item::FieldEffect) {
+                if full {
                     let push = Vec2::new(f.effect.push.x, f.effect.push.y);
                     let color = self.lit(Item::FieldEffect).unwrap_or(color);
-                    let time = self.time + k as f32 * 0.37;
-                    overlay::drift(shapes, c, f.reach * a.scale, push, time, color, s.em(0.11));
+                    overlay::drift(shapes, c, f.reach * a.scale, push, self.time + k as f32 * 0.37, color, s.em(0.11));
                 }
             }
         }
@@ -506,50 +516,58 @@ impl Zoo3 {
     fn draw_lines(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         let sim = &self.sim;
         let thin = s.em(0.06);
-        if let Selected::Node(i) = self.selected {
+        if let Instance::Node(i) = self.instance {
             let node = &sim.nodes[i];
             let at = to_screen(a, node.position);
-            if self.shown(Item::NodeParticles) {
-                let lit = self.lit(Item::NodeParticles);
+            if self.on(Item::NodeParticles) || self.on(Item::NodeIntentions) {
+                let lit = self.lit(Item::NodeParticles).or(self.lit(Item::NodeIntentions));
                 for p in node.particles.iter().filter_map(|id| sim.particle(*id)) {
                     overlay::line(shapes, to_screen(a, p.position), at, thin, rgba(lit.unwrap_or(p.color), 0.7));
                 }
             }
-            if self.shown(Item::NodeFeedback) {
-                // The node's feedback, drawn from each particle to the position proposed to it.
-                let color = self.lit(Item::NodeFeedback).unwrap_or(INK);
-                for f in &node.feedback {
-                    if let Some(p) = sim.particle(f.particle) {
-                        self.proposal(shapes, a, s, p.position, f.position, None, color);
+            if self.on(Item::NodeIntentions) {
+                let color = self.lit(Item::NodeIntentions).unwrap_or(INK);
+                for it in &node.intentions {
+                    if let Some(p) = sim.particle(it.particle) {
+                        let (from, to) = (to_screen(a, p.position), to_screen(a, it.target));
+                        overlay::arrow(shapes, from, to, s.em(0.08), rgba(color, 0.9));
                     }
                 }
             }
         }
-        // A particle's locale and feedback: the selected particle's, or every particle's while lit.
-        for (j, p) in sim.particles.iter().enumerate() {
-            let selected = self.selected == Selected::Particle(j);
-            let at = to_screen(a, p.position);
-            let lit = self.lit(Item::ParticleNodes);
-            if self.shown(Item::ParticleNodes) && (selected || lit.is_some()) {
-                let color = lit.unwrap_or(p.color);
-                for n in p.nodes.iter().filter_map(|id| sim.node_index(*id)) {
-                    overlay::line(shapes, at, to_screen(a, sim.nodes[n].position), thin, rgba(color, 0.75));
+        // A node's feedback, drawn from each particle to the position proposed to it: the
+        // selected node's, or every node's while Movement lights it.
+        if self.on(Item::NodeFeedback) {
+            let color = self.lit(Item::NodeFeedback).unwrap_or(INK);
+            for (i, n) in sim.nodes.iter().enumerate() {
+                if self.selected == Item::NodeFeedback && self.instance != Instance::Node(i) {
+                    continue;
+                }
+                for f in &n.feedback {
+                    if let Some(p) = sim.particle(f.particle) {
+                        self.proposal(shapes, a, s, p.position, f.position, Some(n.position), color);
+                    }
                 }
             }
-            let lit = self.lit(Item::ParticleFeedback);
-            if self.shown(Item::ParticleFeedback) && (selected || lit.is_some()) {
-                let color = lit.unwrap_or(INK);
+        }
+        for p in &sim.particles {
+            let at = to_screen(a, p.position);
+            if self.on(Item::ParticleNodes) {
+                let color = self.lit(Item::ParticleNodes).unwrap_or(p.color);
+                for n in p.nodes.iter().filter_map(|id| sim.node_index(*id)) {
+                    overlay::line(shapes, at, to_screen(a, sim.nodes[n].position), thin, rgba(color, 0.6));
+                }
+            }
+            if self.on(Item::ParticleFeedback) {
+                let color = self.lit(Item::ParticleFeedback).unwrap_or(INK);
                 for f in &p.feedback {
                     let from = sim.node_index(f.node).map(|n| sim.nodes[n].position);
                     self.proposal(shapes, a, s, p.position, f.position, from, color);
                 }
             }
-        }
-        if self.shown(Item::ParticleIntention) && self.shown(Item::Particle) {
-            let lit = self.lit(Item::ParticleIntention);
-            for p in &sim.particles {
-                let (from, to) = (to_screen(a, p.position), to_screen(a, p.intention));
-                overlay::arrow(shapes, from, to, s.em(0.1), rgba(lit.unwrap_or(p.color), 0.95));
+            if self.full(Item::Particle) {
+                let color = self.lit(Item::ParticleIntention).unwrap_or(p.color);
+                overlay::arrow(shapes, at, to_screen(a, p.intention), s.em(0.1), rgba(color, 0.95));
             }
         }
     }
@@ -567,26 +585,29 @@ impl Zoo3 {
     }
 
     fn draw_nodes(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        if !self.shown(Item::Node) {
-            return;
-        }
+        let full = self.full(Item::Node);
         for (i, n) in self.sim.nodes.iter().enumerate() {
             let c = to_screen(a, n.position);
-            if self.shown(Item::NodeColor) {
-                let overlay = shapes.circle(c, s.em(0.7), rgba(n.color, 0.45));
-                if let Some(l) = self.lit(Item::NodeColor) {
-                    overlay.outline(s.em(0.1), rgba(l, 1.0));
-                }
+            if !full {
+                shapes.circle(c, s.em(0.16), rgba(INK, 0.45));
+                continue;
             }
-            if self.selected == Selected::Node(i) {
-                let ring = self.lit(Item::Node).unwrap_or(overlay::pulse(self.time));
-                shapes.circle(c, s.em(1.0), rgba(ring, 0.0)).outline(s.em(0.12), rgba(ring, 0.9));
+            let overlay = shapes.circle(c, s.em(0.7), rgba(n.color, 0.45));
+            if let Some(l) = self.lit(Item::NodeColor) {
+                overlay.outline(s.em(0.1), rgba(l, 1.0));
+            }
+            if self.instance == Instance::Node(i) {
+                let ring = overlay::pulse(self.time);
+                shapes.circle(c, s.em(1.0), rgba(ring, 0.0)).outline(s.em(0.1), rgba(ring, 0.8));
             }
             // The node itself: an immaterial point.
             shapes.circle(c, s.em(0.22), rgba(INK, 1.0));
-            if self.shown(Item::NodePhase) {
-                let at = c + Vec2::new(s.em(0.75), -s.em(0.75));
-                overlay::badge(shapes, at, &n.phase.to_string(), s.em(0.8), self.lit(Item::NodePhase));
+            let at = c + Vec2::new(s.em(0.75), -s.em(0.75));
+            overlay::badge(shapes, at, &n.phase.to_string(), s.em(0.8), self.lit(Item::NodePhase));
+            if self.on(Item::NodePosition) {
+                let text = format!("{:.2}, {:.2}", n.position.x, n.position.y);
+                let ink = self.lit(Item::NodePosition).unwrap_or(INK);
+                shapes.text(c + Vec2::new(0.0, s.em(1.3)), s.em(0.65), &text, rgba(ink, 1.0));
             }
             if self.slept(n.id) {
                 zz(shapes, c + Vec2::new(-s.em(0.85), -s.em(0.8)), s.em(0.7));
@@ -595,37 +616,38 @@ impl Zoo3 {
     }
 
     fn draw_particles(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        if !self.shown(Item::Particle) {
-            return;
-        }
-        let lit = self.lit(Item::Particle);
+        let full = self.full(Item::Particle);
         for (j, p) in self.sim.particles.iter().enumerate() {
             let c = to_screen(a, p.position);
-            let color = if self.shown(Item::ParticleColor) { p.color } else { INK };
-            let blob = shapes.circle(c, s.em(0.32), rgba(color, 0.95));
-            match (lit, self.lit(Item::ParticleColor)) {
-                (Some(l), _) | (None, Some(l)) => {
-                    blob.outline(s.em(0.08), rgba(l, 1.0));
-                }
-                _ => {}
+            if !full {
+                shapes.circle(c, s.em(0.2), rgba(p.color, 0.4));
+                continue;
             }
-            if self.selected == Selected::Particle(j) {
+            let blob = shapes.circle(c, s.em(0.32), rgba(p.color, 0.95));
+            if let Some(l) = self.lit(Item::ParticleColor) {
+                blob.outline(s.em(0.08), rgba(l, 1.0));
+            }
+            if self.instance == Instance::Particle(j) {
                 let ring = overlay::pulse(self.time);
                 shapes.circle(c, s.em(0.62), rgba(ring, 0.0)).outline(s.em(0.1), rgba(ring, 0.9));
             }
-            if self.lit(Item::ParticlePosition).is_some() {
-                shapes.circle(c, s.em(0.12), rgba(self.lit(Item::ParticlePosition).unwrap_or(INK), 1.0));
+            if let Some(l) = self.lit(Item::ParticlePosition) {
+                shapes.circle(c, s.em(0.12), rgba(l, 1.0));
             }
-            if self.shown(Item::ParticlePhase) {
-                let at = c + Vec2::new(s.em(0.55), -s.em(0.55));
-                overlay::badge(shapes, at, &p.phase.to_string(), s.em(0.65), self.lit(Item::ParticlePhase));
+            let at = c + Vec2::new(s.em(0.55), -s.em(0.55));
+            overlay::badge(shapes, at, &p.phase.to_string(), s.em(0.65), self.lit(Item::ParticlePhase));
+            let ink = self.lit(Item::ParticleId).unwrap_or(MUTED);
+            shapes.text(c + Vec2::new(0.0, s.em(0.95)), s.em(0.6), &p.id.name(), rgba(ink, 1.0));
+            let mut below = s.em(1.7);
+            if self.on(Item::ParticlePosition) {
+                let text = format!("{:.2}, {:.2}", p.position.x, p.position.y);
+                let ink = self.lit(Item::ParticlePosition).unwrap_or(INK);
+                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &text, rgba(ink, 1.0));
+                below += s.em(0.75);
             }
-            if self.shown(Item::ParticleId) {
-                let name = p.id.name();
-                let size = s.em(0.6);
-                let ink = self.lit(Item::ParticleId).unwrap_or(MUTED);
-                let at = c + Vec2::new(0.0, s.em(0.95));
-                shapes.text(at, size, &name, rgba(ink, 1.0));
+            if self.on(Item::ParticleAge) {
+                let ink = self.lit(Item::ParticleAge).unwrap_or(INK);
+                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &format!("age {}", p.age), rgba(ink, 1.0));
             }
             if self.slept(p.id) {
                 zz(shapes, c + Vec2::new(-s.em(0.6), -s.em(0.55)), s.em(0.6));
@@ -633,208 +655,189 @@ impl Zoo3 {
         }
     }
 
-    /// The selected entity's details: a panel of visual tags, pointing at its subject with one line.
-    fn draw_details(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        let sim = &self.sim;
-        let size = s.em(0.72);
-        let pt = |p: Pos| format!("{:.2}, {:.2}", p.x, p.y);
-        let mut rows: Vec<(Item, &str, Vec<String>)> = Vec::new();
-        let (title, at) = match self.selected {
-            Selected::Node(i) => {
-                if !self.shown(Item::Node) {
-                    return;
-                }
-                let n = &sim.nodes[i];
-                if self.shown(Item::NodePosition) {
-                    rows.push((Item::NodePosition, "position", vec![pt(n.position)]));
-                }
-                if self.shown(Item::NodePhase) {
-                    rows.push((Item::NodePhase, "phase", vec![n.phase.to_string()]));
-                }
-                if self.shown(Item::NodeFields) {
-                    rows.push((Item::NodeFields, "fields", n.fields.iter().map(|f| f.id.name()).collect()));
-                }
-                if self.shown(Item::NodeParticles) {
-                    rows.push((
-                        Item::NodeParticles,
-                        "particles in vicinity",
-                        n.particles.iter().map(|p| p.name()).collect(),
-                    ));
-                }
-                if self.shown(Item::NodeIntentions) {
-                    let list =
-                        n.intentions.iter().map(|i| format!("{}@{}: {}", i.particle.name(), i.phase, pt(i.target)));
-                    rows.push((Item::NodeIntentions, "intentions", list.collect()));
-                }
-                if self.shown(Item::NodeFeedback) {
-                    let list =
-                        n.feedback.iter().map(|f| format!("{}@{}: {}", f.particle.name(), f.phase, pt(f.position)));
-                    rows.push((Item::NodeFeedback, "feedback", list.collect()));
-                }
-                if self.shown(Item::Field) && self.shown(Item::FieldEffect) {
-                    let list = n.fields.iter().map(|f| format!("{} push {}", f.id.name(), pt(f.effect.push)));
-                    rows.push((Item::FieldEffect, "effects", list.collect()));
-                }
-                (format!("node {}", n.id.name()), n.position)
+    /// The menu's chips at text size `size`: the entities first, then the selected entity's
+    /// items, wrapping. None if they overflow the bucket.
+    fn menu_layout(&self, shapes: &Shapes, m: Rect, size: f32) -> Option<Vec<(Rect, Item, String)>> {
+        let pad = size * 0.8;
+        let gap = size * 0.4;
+        let h = size * 1.6;
+        let (left, right) = (m.min.x + pad, m.max().x - pad);
+        let mut chips = Vec::new();
+        let (mut x, mut y) = (left, m.min.y + pad + h * 0.5);
+        let entity = self.entity();
+        let items = ENTITIES.iter().copied().chain(std::iter::once(Item::Reset)).chain(children(entity));
+        for (k, item) in items.enumerate() {
+            // A placeholder after the entities starts the items on a fresh row.
+            if k == ENTITIES.len() {
+                x = left;
+                y += h + gap * 1.5;
+                continue;
             }
-            Selected::Particle(j) => {
-                if !self.shown(Item::Particle) {
-                    return;
-                }
-                let p = &sim.particles[j];
-                if self.shown(Item::ParticleId) {
-                    let uuid = p.id.uuid();
-                    rows.push((Item::ParticleId, "ID", vec![p.id.name(), format!("{}..", &uuid[..8])]));
-                }
-                if self.shown(Item::ParticlePosition) {
-                    rows.push((Item::ParticlePosition, "position", vec![pt(p.position)]));
-                }
-                if self.shown(Item::ParticleColor) {
-                    rows.push((Item::ParticleColor, "color", vec![format!("#{:06x}", p.color)]));
-                }
-                if self.shown(Item::ParticlePhase) {
-                    rows.push((Item::ParticlePhase, "phase", vec![p.phase.to_string()]));
-                }
-                if self.shown(Item::ParticleNodes) {
-                    rows.push((
-                        Item::ParticleNodes,
-                        "nodes within vicinity",
-                        p.nodes.iter().map(|n| n.name()).collect(),
-                    ));
-                }
-                if self.shown(Item::ParticleFeedback) {
-                    let list = p.feedback.iter().map(|f| format!("{}@{}: {}", f.node.name(), f.phase, pt(f.position)));
-                    rows.push((Item::ParticleFeedback, "feedback", list.collect()));
-                }
-                if self.shown(Item::ParticleIntention) {
-                    rows.push((Item::ParticleIntention, "intention", vec![pt(p.intention)]));
-                }
-                if self.shown(Item::ParticleAge) {
-                    rows.push((Item::ParticleAge, "age", vec![p.age.to_string()]));
-                }
-                (format!("particle {}", p.id.name()), p.position)
+            let label = match item {
+                Item::Step(step) if step == self.next => format!("> {}", entry(item).short),
+                _ => entry(item).short.to_string(),
+            };
+            let w = shapes.text_width(size, &label) + size * 1.1;
+            if x > left && x + w > right {
+                x = left;
+                y += h + gap;
             }
-        };
-        let t = a.tags;
-        let pad = s.em(0.9);
-        let gap = size * 1.7;
-        let left = t.min.x + pad;
-        let right = t.max().x - s.em(0.4);
-        let mut y = t.min.y + pad + size;
-        shapes.text(Vec2::new(left + shapes.text_width(size, &title) * 0.5, y), size, &title, rgba(INK, 1.0));
-        let top = y - size;
-        y += gap;
-        for (item, label, items) in &rows {
-            if y > t.max().y - size {
-                break;
+            if w > right - left || y + h * 0.5 > m.max().y - pad * 0.4 {
+                return None;
             }
-            let used = overlay::tag(shapes, Vec2::new(left, y), right, label, items, size, self.lit(*item));
-            y += gap * used as f32 + size * 0.35;
+            chips.push((Rect::new(Vec2::new(x, y - h * 0.5), Vec2::new(w, h)), item, label));
+            x += w + gap;
         }
-        let bottom = y - gap;
-        let subject = to_screen(a, at);
-        let color = rgba(overlay::pulse(self.time), 0.7);
-        let width = s.em(0.06);
-        if a.portrait {
-            let edge = t.min.y + pad * 0.4;
-            overlay::pointer(shapes, subject, Vec2::new(left, edge), Vec2::new(right, edge), width, color);
-        } else {
-            let edge = t.min.x + pad * 0.4;
-            overlay::pointer(shapes, subject, Vec2::new(edge, top), Vec2::new(edge, bottom.max(top)), width, color);
+        Some(chips)
+    }
+
+    /// The strip's one text size: the largest that fits the menu in its bucket.
+    fn strip_size(&self, shapes: &Shapes, a: &Areas) -> f32 {
+        let mut size = a.size;
+        while size > a.size * 0.45 && self.menu_layout(shapes, a.menu, size).is_none() {
+            size *= 0.93;
+        }
+        size
+    }
+
+    /// The menu: the entities on the first row, the selected entity's items below, as chips.
+    fn draw_menu(&self, shapes: &mut Shapes, a: &Areas, s: Screen, size: f32) {
+        let m = a.menu;
+        shapes.rounded_rect(m.center(), m.size, s.em(0.5), rgba(PANEL, 0.94)).outline(s.em(0.05), rgba(MUTED, 0.4));
+        let mut hits = self.hits.borrow_mut();
+        hits.clear();
+        let entity = self.entity();
+        let chips = self.menu_layout(shapes, m, size).unwrap_or_default();
+        for (r, item, label) in chips {
+            let is_entity = ENTITIES.contains(&item);
+            let action = matches!(item, Item::RunStep | Item::Reset);
+            let on = is_entity && item == entity;
+            let fill = if on || action { SURFACE } else { PANEL };
+            let chip = shapes.rounded_rect(r.center(), r.size, size * 0.4, rgba(fill, 1.0));
+            match () {
+                _ if item == self.selected => chip.outline(size * 0.12, rgba(overlay::pulse(self.time), 1.0)),
+                _ if on || action => chip.outline(size * 0.08, rgba(NOTE_INK, 0.85)),
+                _ => chip.outline(size * 0.05, rgba(MUTED, 0.55)),
+            };
+            let ink = match () {
+                _ if action => NOTE_INK,
+                _ if is_entity && !on => MUTED,
+                _ => INK,
+            };
+            shapes.text(r.center(), size, &label, rgba(ink, 1.0));
+            hits.push((r, item));
         }
     }
 
-    fn draw_menu(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        let m = a.menu;
-        shapes.rounded_rect(m.center(), m.size, s.em(0.6), rgba(PANEL, 0.94)).outline(s.em(0.05), rgba(MUTED, 0.4));
-        let size = s.em(0.8);
-        let pad = s.em(0.8);
-        let title = if self.folded { "ZOO  v3   +" } else { "ZOO  v3   -" };
-        shapes.text(
-            Vec2::new(m.min.x + pad + shapes.text_width(size, title) * 0.5, m.min.y + a.row * 0.6),
-            size,
-            title,
-            rgba(MUTED, 1.0),
-        );
-        if self.folded {
-            return;
+    /// The panel: what's selected, the zoo's note on it, and the instance's visual tags, the
+    /// selected property's first.
+    fn draw_panel(&self, shapes: &mut Shapes, a: &Areas, s: Screen, size: f32) {
+        let p = a.panel;
+        shapes.rounded_rect(p.center(), p.size, s.em(0.5), rgba(PANEL, 0.94)).outline(s.em(0.05), rgba(MUTED, 0.4));
+        let pad = size * 0.8;
+        let left = p.min.x + pad;
+        let right = p.max().x - pad;
+        let mut y = p.min.y + pad + size * 0.5;
+        let sel = entry(self.selected);
+        let sim = &self.sim;
+        let (subject, at) = match self.instance {
+            Instance::Node(i) => (format!("node {}", sim.nodes[i].id.name()), sim.nodes[i].position),
+            Instance::Particle(j) => (format!("particle {}", sim.particles[j].id.name()), sim.particles[j].position),
+        };
+        let title = if self.entity() == Item::Movement {
+            format!("Movement  {}   ({subject})", if sel.depth > 0 { sel.name } else { "" })
+        } else if sel.depth == 0 {
+            format!("{}  ({subject})", sel.name)
+        } else {
+            format!("{subject}  >  {}", sel.name)
+        };
+        let title = fit_text(shapes, &title, size, right - left);
+        shapes.text(Vec2::new(left + shapes.text_width(size, &title) * 0.5, y), size, &title, rgba(INK, 1.0));
+        y += size * 1.45;
+        for line in wrap(shapes, sel.note, size * 0.85, right - left).iter().take(3) {
+            let w = shapes.text_width(size * 0.85, line);
+            shapes.text(Vec2::new(left + w * 0.5, y), size * 0.85, line, rgba(NOTE_INK, 1.0));
+            y += size * 1.2;
         }
-        let visible = self.visible();
-        for (k, &item) in visible.iter().enumerate() {
-            let (_, depth, name, _) = entry(item);
-            let r = row_rect(a, k);
-            if self.hover == Some(item) || self.lit(item).is_some() {
-                shapes.rounded_rect(r.center(), r.size, s.em(0.35), rgba(SURFACE, 1.0));
+        y += size * 0.5;
+        let mut rows = self.rows();
+        if let Some(k) = rows.iter().position(|r| r.0 == self.selected) {
+            let row = rows.remove(k);
+            rows.insert(0, row);
+        }
+        let tag = size;
+        for (item, label, items) in &rows {
+            if y + tag > p.max().y - pad * 0.3 {
+                break;
             }
-            // A child hangs from its parent by a short rule.
-            let x = r.min.x + pad + depth as f32 * s.em(1.2);
-            if depth > 0 {
-                overlay::line(
-                    shapes,
-                    Vec2::new(x - s.em(0.8), r.center().y),
-                    Vec2::new(x - s.em(0.3), r.center().y),
-                    s.em(0.05),
-                    rgba(MUTED, 0.7),
-                );
-            }
-            let dot = Vec2::new(x + s.em(0.3), r.center().y);
-            let ink = match item {
-                Item::Step(step) => {
-                    if step == self.next {
-                        shapes.text(dot, size, ">", rgba(overlay::pulse(self.time), 1.0));
-                    }
-                    INK
-                }
-                Item::RunStep | Item::Reset => {
-                    let button = Vec2::new(r.size.x - (x - r.min.x) - pad * 0.5, r.size.y * 0.8);
-                    let c = Vec2::new(x + button.x * 0.5, r.center().y);
-                    shapes
-                        .rounded_rect(c, button, s.em(0.35), rgba(SURFACE, 1.0))
-                        .outline(s.em(0.05), rgba(NOTE_INK, 0.6));
-                    NOTE_INK
-                }
-                _ => {
-                    let on = self.shown(item);
-                    let parent_open = depth == 0 && self.open == Some(index(item));
-                    let mark = shapes.circle(dot, s.em(0.3), rgba(if on { NOTE_INK } else { PANEL }, 1.0));
-                    mark.outline(s.em(0.06), rgba(if on { NOTE_INK } else { MUTED }, 1.0));
-                    if depth == 0 {
-                        let fold = if parent_open { "-" } else { "+" };
-                        let fx = r.max().x - pad * 0.8;
-                        shapes.text(Vec2::new(fx, r.center().y), size, fold, rgba(MUTED, 1.0));
-                    }
-                    if on { INK } else { MUTED }
-                }
+            let lit = match *label {
+                "reads" if *item == Item::Movement => Some(READS),
+                "writes" if *item == Item::Movement => Some(WRITES),
+                _ if *item == self.selected => Some(overlay::pulse(self.time)),
+                _ => self.lit(*item),
             };
-            let tx = x + s.em(1.0);
-            let text_size = if depth == 0 { size } else { size * 0.9 };
-            let fits = fit_text(shapes, name, text_size, r.max().x - tx - pad * 1.2);
-            shapes.text(
-                Vec2::new(tx + shapes.text_width(text_size, &fits) * 0.5, r.center().y),
-                text_size,
-                &fits,
-                rgba(ink, 1.0),
-            );
+            let used = overlay::tag(shapes, Vec2::new(left - tag * 0.3, y), right, label, items, tag, lit);
+            y += tag * 1.7 * used as f32;
         }
-        // The note on the hovered or tapped item: the zoo's own words.
-        if let Some(item) = self.noted() {
-            let note = entry(item).3;
-            let top = row_rect(a, visible.len()).min.y + s.em(0.4);
-            let width = m.size.x - 2.0 * pad;
-            for (k, line) in wrap(shapes, note, size * 0.85, width).iter().enumerate() {
-                let y = top + k as f32 * size * 1.35;
-                if y > m.max().y - size * 0.6 {
-                    break;
+        // One line from the panel to its instance.
+        let subject = to_screen(a, at);
+        let edge = p.min.y - s.em(0.25);
+        let color = rgba(overlay::pulse(self.time), 0.5);
+        overlay::pointer(shapes, subject, Vec2::new(p.min.x, edge), Vec2::new(p.max().x, edge), s.em(0.05), color);
+    }
+
+    /// The instance's visual tags: (item, label, values).
+    fn rows(&self) -> Vec<(Item, &'static str, Vec<String>)> {
+        let sim = &self.sim;
+        let pt = |p: Pos| format!("{:.2}, {:.2}", p.x, p.y);
+        let mut rows = Vec::new();
+        if let Some(step) = self.lens() {
+            let (reads, writes) = reads_writes(step);
+            let names = |items: &[Item]| items.iter().map(|i| full_name(*i)).collect();
+            rows.push((Item::Movement, "reads", names(reads)));
+            rows.push((Item::Movement, "writes", names(writes)));
+        }
+        match self.instance {
+            Instance::Node(i) => {
+                let n = &sim.nodes[i];
+                if self.entity() == Item::Field {
+                    let list = n.fields.iter().map(|f| format!("{} reach {:.2}", f.id.name(), f.reach));
+                    rows.push((Item::Field, "fields", list.collect()));
+                    let list = n.fields.iter().map(|f| format!("{} push {}", f.id.name(), pt(f.effect.push)));
+                    rows.push((Item::FieldEffect, "effects", list.collect()));
+                    return rows;
                 }
-                shapes.text(
-                    Vec2::new(m.min.x + pad + shapes.text_width(size * 0.85, line) * 0.5, y),
-                    size * 0.85,
-                    line,
-                    rgba(NOTE_INK, 1.0),
-                );
+                rows.push((Item::NodePosition, "position", vec![pt(n.position)]));
+                rows.push((Item::NodeColor, "color", vec![format!("#{:06x}", n.color)]));
+                rows.push((Item::NodePhase, "phase", vec![n.phase.to_string()]));
+                rows.push((Item::NodeFields, "fields", n.fields.iter().map(|f| f.id.name()).collect()));
+                rows.push((Item::NodeParticles, "particles", n.particles.iter().map(|p| p.name()).collect()));
+                let list = n.intentions.iter().map(|i| format!("{}@{}: {}", i.particle.name(), i.phase, pt(i.target)));
+                rows.push((Item::NodeIntentions, "intentions", list.collect()));
+                let list = n.feedback.iter().map(|f| format!("{}@{}: {}", f.particle.name(), f.phase, pt(f.position)));
+                rows.push((Item::NodeFeedback, "feedback", list.collect()));
+            }
+            Instance::Particle(j) => {
+                let p = &sim.particles[j];
+                let uuid = p.id.uuid();
+                rows.push((Item::ParticleId, "ID", vec![p.id.name(), format!("{}..", &uuid[..8])]));
+                rows.push((Item::ParticlePosition, "position", vec![pt(p.position)]));
+                rows.push((Item::ParticleColor, "color", vec![format!("#{:06x}", p.color)]));
+                rows.push((Item::ParticlePhase, "phase", vec![p.phase.to_string()]));
+                rows.push((Item::ParticleNodes, "vicinity", p.nodes.iter().map(|n| n.name()).collect()));
+                let list = p.feedback.iter().map(|f| format!("{}@{}: {}", f.node.name(), f.phase, pt(f.position)));
+                rows.push((Item::ParticleFeedback, "feedback", list.collect()));
+                rows.push((Item::ParticleIntention, "intention", vec![pt(p.intention)]));
+                rows.push((Item::ParticleAge, "age", vec![p.age.to_string()]));
             }
         }
+        rows
     }
+}
+
+/// An item's name with its entity, e.g. "particle phase".
+fn full_name(item: Item) -> String {
+    format!("{} {}", entry(entity_of(item)).name.to_lowercase(), entry(item).short)
 }
 
 /// The mark of an entity that slept through the last step.
@@ -844,15 +847,6 @@ fn zz(shapes: &mut Shapes, at: Vec2, size: f32) {
 
 fn to_screen(a: &Areas, p: Pos) -> Vec2 {
     a.origin + Vec2::new(p.x, p.y) * a.scale
-}
-
-/// Row `k` of the menu, below the title row.
-fn row_rect(a: &Areas, k: usize) -> Rect {
-    let m = a.menu;
-    Rect::new(
-        Vec2::new(m.min.x + a.row * 0.15, m.min.y + a.row * (k as f32 + 1.0)),
-        Vec2::new(m.size.x - a.row * 0.3, a.row),
-    )
 }
 
 /// `text`, cut short with ".." if it would run past `width`.
