@@ -34,6 +34,19 @@ impl Arrangement {
     }
 }
 
+impl Physics {
+    /// How a node resolves one intention into feedback. Physics is deferred: for now the node
+    /// proposes the intended position unchanged.
+    pub fn resolve(&self, target: Pos) -> Pos {
+        target
+    }
+
+    /// A particle's new intention, from where it is: keep its heading.
+    pub fn intend(&self, position: Pos, heading: Pos) -> Pos {
+        Pos::new(position.x + heading.x, position.y + heading.y)
+    }
+}
+
 impl Default for Physics {
     fn default() -> Self {
         Physics { arrangement: Arrangement::OffsetRows { columns: 2, rows: 2 }, locale: 3 }

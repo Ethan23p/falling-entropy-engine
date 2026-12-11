@@ -17,6 +17,7 @@ mod particle;
 mod physics;
 mod pos;
 mod sim;
+mod update;
 
 pub use id::{Id, Kind};
 pub use node::{Effect, Feedback, Field, Intention, Node};
@@ -24,6 +25,7 @@ pub use particle::Particle;
 pub use physics::{Arrangement, Physics};
 pub use pos::Pos;
 pub use sim::Sim;
+pub use update::Step;
 
 #[cfg(test)]
 mod tests;

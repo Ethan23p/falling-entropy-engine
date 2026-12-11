@@ -64,10 +64,11 @@ fn locale_is_the_three_nodes_closest_to_the_intent() {
 #[test]
 fn observe_reads_local_particles_and_writes_only_the_node() {
     let mut sim = four();
-    let p = sim.add_particle(Pos::new(0.2, 0.1), 0xff0000, Pos::new(0.3, 0.2));
+    let p = sim.add_particle(Pos::new(0.2, 0.1), 0xff0000, Pos::new(0.1, 0.1));
     let before = sim.particles.clone();
+    let published = sim.clone();
     for i in 0..sim.nodes.len() {
-        sim.observe(i);
+        sim.observe(&published, i);
     }
     let holding: Vec<usize> = (0..4).filter(|&i| sim.nodes[i].particles.contains(&p)).collect();
     assert_eq!(holding.len(), 3);
@@ -83,4 +84,99 @@ fn fields_belong_to_their_node() {
     assert_ne!(a, b);
     assert_eq!(sim.nodes[1].fields.len(), 2);
     assert!(sim.nodes[0].fields.is_empty());
+}
+
+/// Four nodes, one behind; a particle near each node, all phase 0.
+fn moving() -> Sim {
+    let mut sim = four();
+    for (i, phase) in [1, 0, 1, 1].into_iter().enumerate() {
+        sim.nodes[i].phase = phase;
+    }
+    for n in 0..4 {
+        let at = sim.nodes[n].position;
+        sim.add_particle(Pos::new(at.x + 0.1, at.y), 0, Pos::new(0.05, 0.02));
+    }
+    sim
+}
+
+#[test]
+fn check_local_phases_sleeps_a_node_while_a_neighbor_is_behind() {
+    let mut sim = moving();
+    let updated = sim.step(Step::ResolveIntentions);
+    // Node 1 is behind its neighbors 0, 2 and 3: it updates; they sleep.
+    assert_eq!(updated, vec![false, true, false, false]);
+    assert_eq!(sim.nodes.iter().map(|n| n.phase).collect::<Vec<_>>(), vec![1, 1, 1, 1]);
+    // Now level, every node updates.
+    assert_eq!(sim.step(Step::ResolveIntentions), vec![true; 4]);
+}
+
+#[test]
+fn resolve_intentions_gives_feedback_indexed_by_particle_and_phase() {
+    let mut sim = moving();
+    sim.step(Step::PublishIntention);
+    sim.step(Step::ResolveIntentions);
+    let n = &sim.nodes[1];
+    assert!(!n.feedback.is_empty());
+    for f in &n.feedback {
+        let p = sim.particle(f.particle).expect("particle");
+        assert_eq!(f.phase, p.phase);
+        assert!(p.nodes.contains(&n.id));
+    }
+}
+
+#[test]
+fn movement_loop_moves_particles_by_their_feedback() {
+    let mut sim = moving();
+    let start: Vec<Pos> = sim.particles.iter().map(|p| p.position).collect();
+    for _ in 0..3 {
+        for step in Step::ALL {
+            sim.step(step);
+        }
+    }
+    let moved = sim.particles.iter().zip(&start).filter(|(p, s)| p.position != **s).count();
+    assert_eq!(moved, 4);
+    assert!(sim.particles.iter().all(|p| p.age == 3 && p.phase >= 1));
+}
+
+#[test]
+fn conservation_particles_are_neither_made_nor_lost_by_movement() {
+    let mut sim = moving();
+    let ids: Vec<Id> = sim.particles.iter().map(|p| p.id).collect();
+    for _ in 0..5 {
+        for step in Step::ALL {
+            sim.step(step);
+        }
+    }
+    assert_eq!(sim.particles.iter().map(|p| p.id).collect::<Vec<_>>(), ids);
+}
+
+#[test]
+fn self_write_a_node_update_changes_no_particle() {
+    let mut sim = moving();
+    sim.step(Step::PublishIntention);
+    let before = format!("{:?}", sim.particles);
+    sim.step(Step::ResolveIntentions);
+    assert_eq!(before, format!("{:?}", sim.particles));
+}
+
+#[test]
+fn order_independence_reversed_entities_reach_the_same_state() {
+    let mut a = moving();
+    let mut b = a.clone();
+    b.nodes.reverse();
+    b.particles.reverse();
+    for _ in 0..4 {
+        for step in Step::ALL {
+            a.step(step);
+            b.step(step);
+        }
+    }
+    for p in &a.particles {
+        let q = b.particle(p.id).expect("same particle");
+        assert_eq!(format!("{p:?}"), format!("{q:?}"));
+    }
+    for n in &a.nodes {
+        let m = &b.nodes[b.node_index(n.id).expect("same node")];
+        assert_eq!((n.phase, n.feedback.len()), (m.phase, m.feedback.len()));
+    }
 }

@@ -32,11 +32,11 @@ impl Sim {
         id
     }
 
-    /// Adds a particle at `position` intending `intention`, and lets it find its locale.
-    pub fn add_particle(&mut self, position: Pos, color: u32, intention: Pos) -> Id {
+    /// Adds a particle at `position` heading by `heading` each phase, and lets it find its locale.
+    pub fn add_particle(&mut self, position: Pos, color: u32, heading: Pos) -> Id {
         let id = Id::new(Kind::Particle, self.particles.len() as u32, self.seed);
-        let mut p = Particle::new(id, position, color, intention);
-        p.nodes = self.locale(intention).into_iter().map(|i| self.nodes[i].id).collect();
+        let mut p = Particle::new(id, position, color, heading);
+        p.nodes = self.locale(p.intention).into_iter().map(|i| self.nodes[i].id).collect();
         self.particles.push(p);
         id
     }
@@ -69,9 +69,9 @@ impl Sim {
     /// Node `node` observes its local particles' published state, as at the beginning of its turn:
     /// the particles whose locale holds it, and their intentions, indexed by ID and phase. It
     /// writes only itself.
-    pub fn observe(&mut self, node: usize) {
+    pub fn observe(&mut self, published: &Sim, node: usize) {
         let id = self.nodes[node].id;
-        let local: Vec<&Particle> = self.particles.iter().filter(|p| p.nodes.contains(&id)).collect();
+        let local: Vec<&Particle> = published.particles.iter().filter(|p| p.nodes.contains(&id)).collect();
         let particles = local.iter().map(|p| p.id).collect();
         let intentions =
             local.iter().map(|p| Intention { particle: p.id, phase: p.phase, target: p.intention }).collect();
