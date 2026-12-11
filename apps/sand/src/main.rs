@@ -8,8 +8,9 @@
 //! and its sim: v02, the kinetic sim, on the CPU (`kinetic`), or v01 on the GPU. The toy cases run v01.
 //!
 //! Native: `cargo run -p sand [-- --scene NAME] [--demo]`. Web: `trunk serve` from this folder, with
-//! `?scene=NAME` to start in a scene, `?demo` in the process demo (`demo`), `?zoo` in the implementation
-//! zoo (`zoo`), with `--zoo` natively. The harness: `cargo run -p sand -- strip|bench ...`.
+//! `?scene=NAME` to start in a scene, `?demo` in the v3 zoo (`v3zoo`), `?zoo` in the v02 implementation
+//! zoo (`zoo`), with `--zoo` natively. The v02 process demo (`demo`) is in the config panel's View.
+//! The harness: `cargo run -p sand -- strip|bench ...`.
 
 mod brush;
 mod demo;
@@ -19,7 +20,9 @@ mod harness;
 mod kinetic;
 mod marks;
 mod options;
+mod overlay;
 mod toys;
+mod v3zoo;
 mod view;
 mod vocab;
 mod zoo;
@@ -162,6 +165,11 @@ impl Config {
         self.demo == 2
     }
 
+    /// Whether the view shows the v3 zoo: the conceptual model's entities, from `v3`'s own data.
+    pub fn zoo3(&self) -> bool {
+        self.demo == 3
+    }
+
     pub fn scene(&self) -> &'static Scene {
         &scenes::ALL[self.scene.min(scenes::ALL.len() - 1)]
     }
@@ -178,9 +186,12 @@ impl Tunable for Config {
             |c| &mut c.version,
         );
         s.group("Process demo")
-            .choice("demo", "View", &["Game", "Process demo (v02, one neighborhood)", "Implementation zoo"], |c| {
-                &mut c.demo
-            })
+            .choice(
+                "demo",
+                "View",
+                &["Game", "Process demo (v02, one neighborhood)", "Implementation zoo (v02)", "Zoo (v3)"],
+                |c| &mut c.demo,
+            )
             .choice("demo_setup", "Setup (resets)", &demo::SETUPS, |c| &mut c.demo_setup)
             .float("demo_rate", "Play speed", "phases/s", 0.25..=30.0, 0.25, |c| &mut c.demo_rate);
         s.group("Physics v02")
@@ -242,6 +253,9 @@ struct Game {
     zoo_areas: zoo::Areas,
     zoo_fits: Vec<Fit>,
     zoo_lattices: Vec<Lattice>,
+    /// The v3 zoo and where it sits.
+    zoo3: v3zoo::Zoo3,
+    zoo3_areas: Option<v3zoo::Areas>,
     /// What the lattice was built with, and whether a rebuild was asked for.
     built: (i32, usize, usize),
     rebuild: bool,
@@ -292,6 +306,8 @@ impl Game {
             zoo_areas: zoo::Areas::default(),
             zoo_fits: Vec::new(),
             zoo_lattices: Vec::new(),
+            zoo3: v3zoo::Zoo3::default(),
+            zoo3_areas: None,
             built: (0, 0, 0),
             rebuild: false,
             pending: 0,
@@ -330,6 +346,10 @@ impl Game {
     fn arrange(&mut self, frame: &Frame) {
         self.screen = frame.screen();
         self.layout = Layout::of(self.screen);
+        if self.tuner.current.zoo3() {
+            self.zoo3_areas = Some(self.zoo3.areas(self.screen));
+            return;
+        }
         if self.tuner.current.zoo() {
             self.zoo.ensure();
             self.zoo_areas = self.zoo.areas(self.screen);
@@ -400,6 +420,15 @@ impl App for Game {
     }
 
     fn input(&mut self, input: Input, frame: &Frame) {
+        if self.tuner.current.zoo3() {
+            let a = self.zoo3_areas.unwrap_or_else(|| self.zoo3.areas(self.screen));
+            match input {
+                Input::Tap(p) => self.zoo3.tap(p, &a),
+                Input::Pointer(p) => self.zoo3.pointer(p, &a),
+                _ => {}
+            }
+            return;
+        }
         if self.tuner.current.zoo() {
             let physics = self.tuner.current.kinetic();
             let (a, s) = (self.zoo_areas, self.screen);
@@ -475,6 +504,9 @@ impl App for Game {
         {
             d.advance(dt, c.demo_rate, c.kinetic());
         }
+        if c.zoo3() {
+            self.zoo3.advance(dt);
+        }
         if c.zoo() {
             self.zoo.advance(dt, c.demo_rate, c.kinetic(), (c.brush_hold, c.brush_repeat));
         }
@@ -484,6 +516,11 @@ impl App for Game {
         self.arrange(frame);
         let l = self.layout;
         let c = &self.tuner.current;
+        if c.zoo3() {
+            let a = self.zoo3_areas.unwrap_or_else(|| self.zoo3.areas(self.screen));
+            self.zoo3.draw(shapes, &a, self.screen);
+            return;
+        }
         if c.zoo() {
             self.zoo.draw(shapes, &self.zoo_areas, &self.zoo_fits, self.screen);
             return;
@@ -510,6 +547,12 @@ impl App for Game {
         frame: &Frame,
     ) -> bool {
         self.arrange(frame);
+        if self.tuner.current.zoo3() {
+            // The v3 zoo draws only shapes.
+            self.stamps.clear();
+            self.pending = 0;
+            return false;
+        }
         let Some(pipelines) = self.pipelines.as_ref() else { return false };
         let c = self.tuner.current.clone();
         let cleared = self.rebuild;
@@ -777,7 +820,7 @@ fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     let demo = std::env::args().any(|a| a == "--demo");
     if demo {
-        tuner.current.demo = 1;
+        tuner.current.demo = 3;
     }
     #[cfg(target_arch = "wasm32")]
     let zoo = web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|q| q.contains("zoo"));

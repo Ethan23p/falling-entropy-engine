@@ -28,6 +28,7 @@ Ethan designs; Claude engineers (code, tooling, verification).
 
 - `crates/sim` is the CPU reference (no dependencies) and holds every rule first. `apps/sand/src/sim.wgsl` mirrors it bit for bit; the GPU parity test checks that.
 - v02 (`sim::kinetic`) isn't in `sim.wgsl` yet: the game runs it on the CPU (`apps/sand/src/kinetic.rs`) and uploads materials for the renderer. The config's Version picks v02 or v01.
+- v3 ("CA + particle pass") starts in `crates/v3`: the conceptual model's entities (sim, physics, node, particle, field, IDs), no dependencies. The v3 zoo (`?demo`, `apps/sand/src/v3zoo.rs`) draws them straight from that data, with reusable overlays (`overlay.rs`), so its pieces become the implementation.
 - Every write is a self-write: a cell affects a neighbor only through a contract the neighbor answers, and reads only published state. Randomness comes only from the hash of position, phase and salt.
 - Tunables live in the config (`Config` in `apps/sand/src/main.rs`, shown in the engine's config panel); its `Default` is the shipped values.
 - Colours will come from the engine's shared palette system (roles, never raw hex); the plan for moving over is `docs/palette.md`.
