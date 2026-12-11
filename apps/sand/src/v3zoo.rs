@@ -2,17 +2,20 @@
 //! drawn straight from `v3`'s own data, so what the zoo shows is what the implementation holds.
 //!
 //! One focal point at a time, like a website. The viewport fills the top; the bottom fifth is a
-//! strip holding the menu and the panel side by side, each a bucket with one text size.
-//! - The menu selects one item at a time. Selecting an entity emphasizes it, in full, on every
-//!   instance; selecting a property emphasizes it the same way and also its data in the panel.
-//! - The panel holds the visual tags of one instance (tap a node or particle to pick it), and
-//!   points at it with one line.
-//! - Movement steps the loop, lighting what each step reads (green) and writes (orange).
+//! strip holding the menu and the panel side by side, with one text size.
+//! - The menu is a tree: every entity with its properties, filling its bucket. It selects one item
+//!   at a time. Selecting an entity emphasizes it, in full, on every instance; selecting a property
+//!   emphasizes it the same way and also its data in the panel.
+//! - The panel scrolls (drag it). It holds everything that changes and its context: what's
+//!   selected, the zoo's note, Movement's steps, and the visual tags of one instance (tap a node or
+//!   particle to pick it), pointing at it with one line.
+//! - Movement walks the loop with one particle at a time, lighting what each step reads (green)
+//!   and writes (orange).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
-use engine::{Pointer, Screen, Shapes, rgba};
+use engine::{Input, Pointer, Screen, Shapes, rgba};
 use v3::{Arrangement, Id, Physics, Pos, Sim, Step};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
@@ -165,7 +168,7 @@ const TREE: [Entry; 25] = [
         0,
         "Movement",
         "Movement",
-        "A step at a time: green is read, orange is written; zz slept (a neighbor behind its phase). Each entity reads what was published before the step and writes only itself.",
+        "The movement loop, one step at a time, followed through one particle (tap another to follow it). Every entity runs each step, reading only what was published before the step and writing only itself. Green is what the step reads, orange what it writes; zz marks an entity that slept because a neighbor or local node was behind its phase.",
     ),
     e(
         Item::Step(Step::PublishIntention),
@@ -228,8 +231,14 @@ pub struct Zoo3 {
     next: Step,
     /// Entities that slept through the last step.
     slept: Vec<Id>,
-    /// The menu's tappable chips as last drawn.
+    /// The tappable chips (menu and panel) as last drawn.
     hits: RefCell<Vec<(Rect, Item)>>,
+    /// How far the panel is scrolled, in pixels.
+    scroll: f32,
+    /// The panel content's height as last drawn.
+    content: Cell<f32>,
+    /// Where the drag scrolling the panel last was.
+    dragging: Option<f32>,
 }
 
 /// Where everything sits this frame.
@@ -255,6 +264,9 @@ impl Default for Zoo3 {
             next: Step::PublishIntention,
             slept: Vec::new(),
             hits: RefCell::new(Vec::new()),
+            scroll: 0.0,
+            content: Cell::new(0.0),
+            dragging: None,
         }
     }
 }
@@ -344,6 +356,19 @@ impl Zoo3 {
         }
     }
 
+    /// The particle Movement follows.
+    fn focus(&self) -> Option<usize> {
+        match self.instance {
+            Instance::Particle(j) if self.entity() == Item::Movement => Some(j),
+            _ => None,
+        }
+    }
+
+    /// Does particle `j` show its relations (all of them, except while Movement follows another)?
+    fn follows(&self, j: usize) -> bool {
+        self.focus().is_none_or(|f| f == j)
+    }
+
     /// Is `entity` shown in full (selected, or Movement, which shows nodes and particles together)?
     fn full(&self, entity: Item) -> bool {
         let e = self.entity();
@@ -393,15 +418,15 @@ impl Zoo3 {
     pub fn areas(&self, s: Screen) -> Areas {
         let g = s.em(0.5);
         let portrait = s.size.y > s.size.x;
-        // The strip: the bottom fifth, leaving the config button its corner.
+        // The strip: the bottom fifth.
         let strip_h = (s.size.y * 0.2).max(s.em(7.5));
-        let right = s.size.x - g - s.em(3.0);
+        let width = s.size.x - 2.0 * g;
         let top = s.size.y - g - strip_h;
-        let menu_w = (right - g) * if portrait { 0.44 } else { 0.38 };
+        let menu_w = (width - g) * if portrait { 0.5 } else { 0.42 };
         let menu = Rect::new(Vec2::new(g, top), Vec2::new(menu_w, strip_h));
-        let panel = Rect::new(Vec2::new(g * 2.0 + menu_w, top), Vec2::new(right - g * 2.0 - menu_w, strip_h));
-        let size = (strip_h / 9.0).clamp(s.em(0.5), s.em(0.75));
-        let view = Rect::new(Vec2::splat(g), Vec2::new(s.size.x - 2.0 * g, top - 2.0 * g));
+        let panel = Rect::new(Vec2::new(g * 2.0 + menu_w, top), Vec2::new(width - g - menu_w, strip_h));
+        let size = (strip_h / 7.0).clamp(s.em(0.5), s.em(1.1));
+        let view = Rect::new(Vec2::splat(g), Vec2::new(width, top - 2.0 * g));
         // Fit the nodes, padded by their fields' reach.
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         for n in &self.sim.nodes {
@@ -419,12 +444,7 @@ impl Zoo3 {
         let hit = self.hits.borrow().iter().find(|(r, _)| r.contains(p)).map(|h| h.1);
         if let Some(item) = hit {
             match item {
-                Item::RunStep => {
-                    self.run_step();
-                    if !matches!(self.selected, Item::Step(_)) {
-                        self.selected = Item::Movement;
-                    }
-                }
+                Item::RunStep => self.run_step(),
                 Item::Reset => {
                     self.sim = scene();
                     self.next = Step::PublishIntention;
@@ -437,30 +457,51 @@ impl Zoo3 {
         if a.view.contains(p)
             && let Some(instance) = self.instance_at(a, p)
         {
+            if self.entity() == Item::Movement {
+                // Movement follows a particle; a node can't be followed.
+                if let Instance::Particle(_) = instance {
+                    self.instance = instance;
+                }
+                return;
+            }
             self.instance = instance;
             // Tapping an instance of another entity selects that entity.
-            let entity = match instance {
-                Instance::Node(_) if !matches!(self.entity(), Item::Node | Item::Field | Item::Movement) => {
-                    Some(Item::Node)
-                }
-                Instance::Particle(_) if !matches!(self.entity(), Item::Particle | Item::Movement) => {
-                    Some(Item::Particle)
-                }
-                _ => None,
-            };
-            if let Some(e) = entity {
-                self.selected = e;
+            match instance {
+                Instance::Node(_) if !matches!(self.entity(), Item::Node | Item::Field) => self.selected = Item::Node,
+                Instance::Particle(_) if self.entity() != Item::Particle => self.selected = Item::Particle,
+                _ => {}
             }
+            self.scroll = 0.0;
         }
     }
 
     pub fn pointer(&mut self, _p: Pointer, _a: &Areas) {}
 
+    /// Dragging in the panel scrolls it.
+    pub fn drag(&mut self, input: Input, a: &Areas) {
+        match input {
+            Input::DragStart(p) if a.panel.contains(p) => self.dragging = Some(p.y),
+            Input::Drag(p) => {
+                if let Some(last) = self.dragging {
+                    let room = (self.content.get() - a.panel.size.y).max(0.0);
+                    self.scroll = (self.scroll - (p.y - last)).clamp(0.0, room);
+                    self.dragging = Some(p.y);
+                }
+            }
+            Input::DragEnd(_) => self.dragging = None,
+            _ => {}
+        }
+    }
+
     fn select(&mut self, item: Item) {
+        let (before, after) = (self.entity(), entity_of(item));
+        if before != after || after != Item::Movement {
+            self.scroll = 0.0;
+        }
         self.selected = item;
-        // Keep the panel's instance matched to the entity.
-        match (entity_of(item), self.instance) {
-            (Item::Particle, Instance::Node(_)) => self.instance = Instance::Particle(0),
+        // Keep the panel's instance matched to the entity: Movement follows a particle.
+        match (after, self.instance) {
+            (Item::Particle | Item::Movement, Instance::Node(_)) => self.instance = Instance::Particle(0),
             (Item::Node | Item::Field, Instance::Particle(_)) => self.instance = Instance::Node(1),
             _ => {}
         }
@@ -486,6 +527,7 @@ impl Zoo3 {
         self.draw_nodes(shapes, a, s);
         self.draw_particles(shapes, a, s);
         let size = self.strip_size(shapes, a);
+        self.hits.borrow_mut().clear();
         self.draw_menu(shapes, a, s, size);
         self.draw_panel(shapes, a, s, size);
     }
@@ -516,6 +558,7 @@ impl Zoo3 {
     fn draw_lines(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         let sim = &self.sim;
         let thin = s.em(0.06);
+        let followed = |id: Id| sim.particles.iter().position(|p| p.id == id).is_some_and(|j| self.follows(j));
         if let Instance::Node(i) = self.instance {
             let node = &sim.nodes[i];
             let at = to_screen(a, node.position);
@@ -536,23 +579,26 @@ impl Zoo3 {
             }
         }
         // A node's feedback, drawn from each particle to the position proposed to it: the
-        // selected node's, or every node's while Movement lights it.
+        // selected node's, or (while Movement lights it) every node's for the followed particle.
         if self.on(Item::NodeFeedback) {
             let color = self.lit(Item::NodeFeedback).unwrap_or(INK);
             for (i, n) in sim.nodes.iter().enumerate() {
                 if self.selected == Item::NodeFeedback && self.instance != Instance::Node(i) {
                     continue;
                 }
-                for f in &n.feedback {
+                for f in n.feedback.iter().filter(|f| followed(f.particle)) {
                     if let Some(p) = sim.particle(f.particle) {
                         self.proposal(shapes, a, s, p.position, f.position, Some(n.position), color);
                     }
                 }
             }
         }
-        for p in &sim.particles {
+        for (j, p) in sim.particles.iter().enumerate() {
+            if !self.follows(j) {
+                continue;
+            }
             let at = to_screen(a, p.position);
-            if self.on(Item::ParticleNodes) {
+            if self.on(Item::ParticleNodes) || self.focus() == Some(j) {
                 let color = self.lit(Item::ParticleNodes).unwrap_or(p.color);
                 for n in p.nodes.iter().filter_map(|id| sim.node_index(*id)) {
                     overlay::line(shapes, at, to_screen(a, sim.nodes[n].position), thin, rgba(color, 0.6));
@@ -619,7 +665,7 @@ impl Zoo3 {
         let full = self.full(Item::Particle);
         for (j, p) in self.sim.particles.iter().enumerate() {
             let c = to_screen(a, p.position);
-            if !full {
+            if !full || !self.follows(j) {
                 shapes.circle(c, s.em(0.2), rgba(p.color, 0.4));
                 continue;
             }
@@ -655,129 +701,150 @@ impl Zoo3 {
         }
     }
 
-    /// The menu's chips at text size `size`: the entities first, then the selected entity's
-    /// items, wrapping. None if they overflow the bucket.
-    fn menu_layout(&self, shapes: &Shapes, m: Rect, size: f32) -> Option<Vec<(Rect, Item, String)>> {
-        let pad = size * 0.8;
+    /// The menu as a tree at text size `size`: each entity on the left, its properties flowing
+    /// beside it. None if it overflows the bucket.
+    fn menu_layout(&self, shapes: &Shapes, m: Rect, size: f32) -> Option<Vec<(Rect, Item)>> {
+        let pad = size * 0.7;
         let gap = size * 0.4;
         let h = size * 1.6;
+        let width = |item: Item| shapes.text_width(size, entry(item).short) + size * 1.1;
+        let column = ENTITIES.iter().map(|e| width(*e)).fold(0.0, f32::max);
         let (left, right) = (m.min.x + pad, m.max().x - pad);
+        let indent = left + column + gap * 2.0;
         let mut chips = Vec::new();
-        let (mut x, mut y) = (left, m.min.y + pad + h * 0.5);
-        let entity = self.entity();
-        let items = ENTITIES.iter().copied().chain(std::iter::once(Item::Reset)).chain(children(entity));
-        for (k, item) in items.enumerate() {
-            // A placeholder after the entities starts the items on a fresh row.
-            if k == ENTITIES.len() {
-                x = left;
-                y += h + gap * 1.5;
-                continue;
+        let mut y = m.min.y + pad + h * 0.5;
+        for &entity in &ENTITIES {
+            chips.push((Rect::new(Vec2::new(left, y - h * 0.5), Vec2::new(width(entity), h)), entity));
+            let mut x = indent;
+            for item in children(entity).into_iter().filter(|i| entry(*i).depth > 0 && !is_movement_control(*i)) {
+                let w = width(item);
+                if x > indent && x + w > right {
+                    x = indent;
+                    y += h + gap * 0.6;
+                }
+                if indent + w > right {
+                    return None;
+                }
+                chips.push((Rect::new(Vec2::new(x, y - h * 0.5), Vec2::new(w, h)), item));
+                x += w + gap;
             }
-            let label = match item {
-                Item::Step(step) if step == self.next => format!("> {}", entry(item).short),
-                _ => entry(item).short.to_string(),
-            };
-            let w = shapes.text_width(size, &label) + size * 1.1;
-            if x > left && x + w > right {
-                x = left;
-                y += h + gap;
-            }
-            if w > right - left || y + h * 0.5 > m.max().y - pad * 0.4 {
+            if y + h * 0.5 > m.max().y - pad * 0.4 {
                 return None;
             }
-            chips.push((Rect::new(Vec2::new(x, y - h * 0.5), Vec2::new(w, h)), item, label));
-            x += w + gap;
+            y += h + gap * 1.4;
         }
         Some(chips)
     }
 
-    /// The strip's one text size: the largest that fits the menu in its bucket.
+    /// The strip's one text size: the largest that fits the menu's tree in its bucket.
     fn strip_size(&self, shapes: &Shapes, a: &Areas) -> f32 {
         let mut size = a.size;
-        while size > a.size * 0.45 && self.menu_layout(shapes, a.menu, size).is_none() {
-            size *= 0.93;
+        while size > a.size * 0.4 && self.menu_layout(shapes, a.menu, size).is_none() {
+            size *= 0.94;
         }
         size
     }
 
-    /// The menu: the entities on the first row, the selected entity's items below, as chips.
     fn draw_menu(&self, shapes: &mut Shapes, a: &Areas, s: Screen, size: f32) {
         let m = a.menu;
         shapes.rounded_rect(m.center(), m.size, s.em(0.5), rgba(PANEL, 0.94)).outline(s.em(0.05), rgba(MUTED, 0.4));
-        let mut hits = self.hits.borrow_mut();
-        hits.clear();
         let entity = self.entity();
         let chips = self.menu_layout(shapes, m, size).unwrap_or_default();
-        for (r, item, label) in chips {
+        // The tree's branches: a rule from each entity to its properties.
+        for (r, item) in &chips {
+            if ENTITIES.contains(item) {
+                continue;
+            }
+            let parent = chips.iter().find(|(_, e)| *e == entity_of(*item)).map(|c| c.0);
+            if let Some(pr) = parent
+                && (r.center().y - pr.center().y).abs() < 1.0
+                && chips
+                    .iter()
+                    .filter(|c| entity_of(c.1) == entity_of(*item) && !ENTITIES.contains(&c.1))
+                    .map(|c| c.0.min.x)
+                    .fold(f32::MAX, f32::min)
+                    == r.min.x
+            {
+                let from = Vec2::new(pr.max().x, pr.center().y);
+                overlay::line(shapes, from, Vec2::new(r.min.x, r.center().y), s.em(0.04), rgba(MUTED, 0.6));
+            }
+        }
+        let mut hits = self.hits.borrow_mut();
+        for (r, item) in chips {
             let is_entity = ENTITIES.contains(&item);
-            let action = matches!(item, Item::RunStep | Item::Reset);
-            let on = is_entity && item == entity;
-            let fill = if on || action { SURFACE } else { PANEL };
+            let in_focus = entity_of(item) == entity;
+            let fill = if is_entity && in_focus { SURFACE } else { PANEL };
             let chip = shapes.rounded_rect(r.center(), r.size, size * 0.4, rgba(fill, 1.0));
             match () {
                 _ if item == self.selected => chip.outline(size * 0.12, rgba(overlay::pulse(self.time), 1.0)),
-                _ if on || action => chip.outline(size * 0.08, rgba(NOTE_INK, 0.85)),
-                _ => chip.outline(size * 0.05, rgba(MUTED, 0.55)),
+                _ if is_entity && in_focus => chip.outline(size * 0.08, rgba(NOTE_INK, 0.85)),
+                _ => chip.outline(size * 0.05, rgba(MUTED, 0.5)),
             };
-            let ink = match () {
-                _ if action => NOTE_INK,
-                _ if is_entity && !on => MUTED,
-                _ => INK,
-            };
-            shapes.text(r.center(), size, &label, rgba(ink, 1.0));
+            let ink = if in_focus || item == self.selected { INK } else { MUTED };
+            shapes.text(r.center(), size, entry(item).short, rgba(ink, 1.0));
             hits.push((r, item));
         }
     }
 
-    /// The panel: what's selected, the zoo's note on it, and the instance's visual tags, the
-    /// selected property's first.
+    /// The panel: everything that changes, with its context, scrolled by dragging. Rows outside
+    /// the panel aren't drawn.
     fn draw_panel(&self, shapes: &mut Shapes, a: &Areas, s: Screen, size: f32) {
         let p = a.panel;
         shapes.rounded_rect(p.center(), p.size, s.em(0.5), rgba(PANEL, 0.94)).outline(s.em(0.05), rgba(MUTED, 0.4));
         let pad = size * 0.8;
-        let left = p.min.x + pad;
-        let right = p.max().x - pad;
-        let mut y = p.min.y + pad + size * 0.5;
+        let mut f = Flow {
+            left: p.min.x + pad,
+            right: p.max().x - pad,
+            top: p.min.y + pad * 0.4,
+            bottom: p.max().y - pad * 0.4,
+            y: p.min.y + pad + size * 0.5 - self.scroll,
+            size,
+        };
+        let start = f.y;
         let sel = entry(self.selected);
         let sim = &self.sim;
         let (subject, at) = match self.instance {
             Instance::Node(i) => (format!("node {}", sim.nodes[i].id.name()), sim.nodes[i].position),
             Instance::Particle(j) => (format!("particle {}", sim.particles[j].id.name()), sim.particles[j].position),
         };
-        let title = if self.entity() == Item::Movement {
-            format!("Movement  {}   ({subject})", if sel.depth > 0 { sel.name } else { "" })
-        } else if sel.depth == 0 {
-            format!("{}  ({subject})", sel.name)
-        } else {
-            format!("{subject}  >  {}", sel.name)
+        let movement = self.entity() == Item::Movement;
+        let title = match () {
+            _ if movement => format!("Movement, following {subject}"),
+            _ if sel.depth == 0 => format!("{}: {subject}", sel.name),
+            _ => format!("{subject}  >  {}", sel.name),
         };
-        let title = fit_text(shapes, &title, size, right - left);
-        shapes.text(Vec2::new(left + shapes.text_width(size, &title) * 0.5, y), size, &title, rgba(INK, 1.0));
-        y += size * 1.45;
-        for line in wrap(shapes, sel.note, size * 0.85, right - left).iter().take(3) {
-            let w = shapes.text_width(size * 0.85, line);
-            shapes.text(Vec2::new(left + w * 0.5, y), size * 0.85, line, rgba(NOTE_INK, 1.0));
-            y += size * 1.2;
+        f.text(shapes, &title, size, INK);
+        f.y += size * 0.2;
+        for line in wrap(shapes, sel.note, size * 0.85, f.right - f.left) {
+            f.text(shapes, &line, size * 0.85, NOTE_INK);
         }
-        y += size * 0.5;
+        f.y += size * 0.5;
+        if movement {
+            self.movement_controls(shapes, &mut f);
+        }
         let mut rows = self.rows();
-        if let Some(k) = rows.iter().position(|r| r.0 == self.selected) {
+        if let Some(k) = rows.iter().position(|r| r.0 == self.selected && !r.2.is_empty()) {
             let row = rows.remove(k);
             rows.insert(0, row);
         }
-        let tag = size;
         for (item, label, items) in &rows {
-            if y + tag > p.max().y - pad * 0.3 {
-                break;
-            }
             let lit = match *label {
-                "reads" if *item == Item::Movement => Some(READS),
-                "writes" if *item == Item::Movement => Some(WRITES),
+                "reads" => Some(READS),
+                "writes" => Some(WRITES),
                 _ if *item == self.selected => Some(overlay::pulse(self.time)),
                 _ => self.lit(*item),
             };
-            let used = overlay::tag(shapes, Vec2::new(left - tag * 0.3, y), right, label, items, tag, lit);
-            y += tag * 1.7 * used as f32;
+            f.tags(shapes, label, items, lit);
+        }
+        self.content.set(f.y - start + pad * 1.5);
+        // A scroll bar, when the content overflows.
+        let content = self.content.get();
+        if content > p.size.y {
+            let track = p.size.y - pad;
+            let bar = track * p.size.y / content;
+            let y = p.min.y + pad * 0.5 + (track - bar) * self.scroll / (content - p.size.y);
+            let x = p.max().x - pad * 0.35;
+            overlay::line(shapes, Vec2::new(x, y), Vec2::new(x, y + bar), size * 0.2, rgba(MUTED, 0.6));
         }
         // One line from the panel to its instance.
         let subject = to_screen(a, at);
@@ -786,7 +853,56 @@ impl Zoo3 {
         overlay::pointer(shapes, subject, Vec2::new(p.min.x, edge), Vec2::new(p.max().x, edge), s.em(0.05), color);
     }
 
-    /// The instance's visual tags: (item, label, values).
+    /// Movement's steps, as chips in the panel: tap a step to see what it reads and writes; run the
+    /// next (marked >), or reset.
+    fn movement_controls(&self, shapes: &mut Shapes, f: &mut Flow) {
+        let size = f.size;
+        let mut items: Vec<Item> = Step::ALL.iter().map(|s| Item::Step(*s)).collect();
+        items.extend([Item::RunStep, Item::Reset]);
+        let h = size * 1.6;
+        let mut x = f.left;
+        let mut hits = self.hits.borrow_mut();
+        for item in items {
+            let label = match item {
+                Item::Step(step) if step == self.next => format!("> {}", entry(item).name),
+                _ => entry(item).name.to_string(),
+            };
+            let w = shapes.text_width(size, &label) + size * 1.1;
+            if x > f.left && x + w > f.right {
+                x = f.left;
+                f.y += h + size * 0.3;
+            }
+            let r = Rect::new(Vec2::new(x, f.y - h * 0.5), Vec2::new(w, h));
+            if f.shows(f.y, h) {
+                let action = matches!(item, Item::RunStep | Item::Reset);
+                let chip = shapes.rounded_rect(
+                    r.center(),
+                    r.size,
+                    size * 0.4,
+                    rgba(if action { SURFACE } else { PANEL }, 1.0),
+                );
+                match () {
+                    _ if item == self.selected => chip.outline(size * 0.12, rgba(overlay::pulse(self.time), 1.0)),
+                    _ if action => chip.outline(size * 0.08, rgba(NOTE_INK, 0.85)),
+                    _ => chip.outline(size * 0.05, rgba(MUTED, 0.6)),
+                };
+                shapes.text(r.center(), size, &label, rgba(if action { NOTE_INK } else { INK }, 1.0));
+                hits.push((r, item));
+            }
+            x += w + size * 0.4;
+        }
+        f.y += h + size * 0.4;
+        if let Item::Step(_) = self.selected {
+            let note = entry(self.selected).note;
+            for line in wrap(shapes, note, size * 0.85, f.right - f.left) {
+                f.text(shapes, &line, size * 0.85, NOTE_INK);
+            }
+            f.y += size * 0.4;
+        }
+    }
+
+    /// The panel's visual tags: what the lensed step reads and writes, the instance's own data,
+    /// and its context.
     fn rows(&self) -> Vec<(Item, &'static str, Vec<String>)> {
         let sim = &self.sim;
         let pt = |p: Pos| format!("{:.2}, {:.2}", p.x, p.y);
@@ -805,6 +921,11 @@ impl Zoo3 {
                     rows.push((Item::Field, "fields", list.collect()));
                     let list = n.fields.iter().map(|f| format!("{} push {}", f.id.name(), pt(f.effect.push)));
                     rows.push((Item::FieldEffect, "effects", list.collect()));
+                    let total = n
+                        .fields
+                        .iter()
+                        .fold(Pos::new(0.0, 0.0), |t, f| Pos::new(t.x + f.effect.push.x, t.y + f.effect.push.y));
+                    rows.push((Item::FieldEffect, "effects added", vec![format!("push {}", pt(total))]));
                     return rows;
                 }
                 rows.push((Item::NodePosition, "position", vec![pt(n.position)]));
@@ -816,11 +937,16 @@ impl Zoo3 {
                 rows.push((Item::NodeIntentions, "intentions", list.collect()));
                 let list = n.feedback.iter().map(|f| format!("{}@{}: {}", f.particle.name(), f.phase, pt(f.position)));
                 rows.push((Item::NodeFeedback, "feedback", list.collect()));
+                let neighbors = sim.neighbors(i).into_iter().map(|k| {
+                    let m = &sim.nodes[k];
+                    format!("{} phase {}", m.id.name(), m.phase)
+                });
+                rows.push((Item::NodePhase, "neighbors", neighbors.collect()));
             }
             Instance::Particle(j) => {
                 let p = &sim.particles[j];
                 let uuid = p.id.uuid();
-                rows.push((Item::ParticleId, "ID", vec![p.id.name(), format!("{}..", &uuid[..8])]));
+                rows.push((Item::ParticleId, "ID", vec![p.id.name(), format!("{}..", &uuid[..13])]));
                 rows.push((Item::ParticlePosition, "position", vec![pt(p.position)]));
                 rows.push((Item::ParticleColor, "color", vec![format!("#{:06x}", p.color)]));
                 rows.push((Item::ParticlePhase, "phase", vec![p.phase.to_string()]));
@@ -829,9 +955,85 @@ impl Zoo3 {
                 rows.push((Item::ParticleFeedback, "feedback", list.collect()));
                 rows.push((Item::ParticleIntention, "intention", vec![pt(p.intention)]));
                 rows.push((Item::ParticleAge, "age", vec![p.age.to_string()]));
+                // Context: what each local node holds for this particle.
+                for n in p.nodes.iter().filter_map(|id| sim.node_index(*id)) {
+                    let node = &sim.nodes[n];
+                    let mut items = vec![format!("phase {}", node.phase)];
+                    items.extend(
+                        node.intentions
+                            .iter()
+                            .filter(|i| i.particle == p.id)
+                            .map(|i| format!("intention @{}: {}", i.phase, pt(i.target))),
+                    );
+                    items.extend(
+                        node.feedback
+                            .iter()
+                            .filter(|f| f.particle == p.id)
+                            .map(|f| format!("feedback @{}: {}", f.phase, pt(f.position))),
+                    );
+                    let label = if self.slept(node.id) { "local node (zz)" } else { "local node" };
+                    rows.push((Item::NodeFeedback, label, std::iter::once(node.id.name()).chain(items).collect()));
+                }
             }
         }
         rows
+    }
+}
+
+/// Movement's steps and actions, which live in the panel rather than the menu.
+fn is_movement_control(item: Item) -> bool {
+    matches!(item, Item::Step(_) | Item::RunStep | Item::Reset)
+}
+
+/// The panel's content, laid out top to bottom; anything outside `top..bottom` isn't drawn.
+struct Flow {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    /// The middle of the next line.
+    y: f32,
+    size: f32,
+}
+
+impl Flow {
+    fn shows(&self, y: f32, h: f32) -> bool {
+        y - h * 0.5 >= self.top && y + h * 0.5 <= self.bottom
+    }
+
+    fn text(&mut self, shapes: &mut Shapes, text: &str, size: f32, ink: u32) {
+        if self.shows(self.y, size) {
+            let w = shapes.text_width(size, text);
+            shapes.text(Vec2::new(self.left + w * 0.5, self.y), size, text, rgba(ink, 1.0));
+        }
+        self.y += size * 1.3;
+    }
+
+    /// A label and its chips, wrapping before `right`.
+    fn tags(&mut self, shapes: &mut Shapes, label: &str, items: &[String], lit: Option<u32>) {
+        let size = self.size;
+        let h = size * 1.7;
+        let label_w = shapes.text_width(size * 0.8, label);
+        if self.shows(self.y, size) {
+            shapes.text(Vec2::new(self.left + label_w * 0.5, self.y), size * 0.8, label, rgba(MUTED, 1.0));
+        }
+        let start = self.left + label_w + size * 0.5;
+        let mut x = start;
+        let empty = ["none".to_string()];
+        let shown = if items.is_empty() { &empty[..] } else { items };
+        for item in shown {
+            let w = shapes.text_width(size, item) + size * 0.9;
+            if x > start && x + w > self.right {
+                x = start;
+                self.y += h;
+            }
+            if self.shows(self.y, size * 1.45) {
+                let ink = if items.is_empty() { MUTED } else { INK };
+                overlay::chip(shapes, Vec2::new(x, self.y), item, size, ink, lit);
+            }
+            x += w + size * 0.3;
+        }
+        self.y += h;
     }
 }
 
@@ -847,18 +1049,6 @@ fn zz(shapes: &mut Shapes, at: Vec2, size: f32) {
 
 fn to_screen(a: &Areas, p: Pos) -> Vec2 {
     a.origin + Vec2::new(p.x, p.y) * a.scale
-}
-
-/// `text`, cut short with ".." if it would run past `width`.
-fn fit_text(shapes: &Shapes, text: &str, size: f32, width: f32) -> String {
-    if shapes.text_width(size, text) <= width {
-        return text.to_string();
-    }
-    let mut s: String = text.to_string();
-    while !s.is_empty() && shapes.text_width(size, &format!("{s}..")) > width {
-        s.pop();
-    }
-    format!("{}..", s.trim_end())
 }
 
 /// `text` broken into lines no wider than `width`.

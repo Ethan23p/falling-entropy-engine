@@ -425,7 +425,7 @@ impl App for Game {
             match input {
                 Input::Tap(p) => self.zoo3.tap(p, &a),
                 Input::Pointer(p) => self.zoo3.pointer(p, &a),
-                _ => {}
+                drag => self.zoo3.drag(drag, &a),
             }
             return;
         }

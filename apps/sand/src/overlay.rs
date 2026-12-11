@@ -75,37 +75,6 @@ pub fn chip(shapes: &mut Shapes, left: Vec2, text: &str, size: f32, ink: u32, li
     w
 }
 
-/// A row of a details panel: a label and a row of chips, wrapping before `right`. Returns how many
-/// rows it took. (The panel points at its subject with one line; see [`pointer`].)
-pub fn tag(
-    shapes: &mut Shapes,
-    left: Vec2,
-    right: f32,
-    label: &str,
-    items: &[String],
-    size: f32,
-    lit: Option<u32>,
-) -> usize {
-    let label_w = shapes.text_width(size * 0.8, label);
-    let x0 = left.x + size * 0.3;
-    shapes.text(Vec2::new(x0 + label_w * 0.5, left.y), size * 0.8, label, rgba(MUTED, 1.0));
-    let start = x0 + label_w + size * 0.5;
-    let (mut x, mut y, mut rows) = (start, left.y, 1);
-    let empty = ["none".to_string()];
-    let shown = if items.is_empty() { &empty[..] } else { items };
-    for item in shown {
-        let w = shapes.text_width(size, item) + size * 0.9;
-        if x > start && x + w > right {
-            x = start;
-            y += size * 1.7;
-            rows += 1;
-        }
-        let ink = if items.is_empty() { MUTED } else { INK };
-        x += chip(shapes, Vec2::new(x, y), item, size, ink, lit) + size * 0.3;
-    }
-    rows
-}
-
 /// A details panel's one pointing line: from its subject at `at` to the nearest point of the
 /// panel's edge (the rule from `a` to `b`), with that rule drawn along the edge.
 pub fn pointer(shapes: &mut Shapes, at: Vec2, a: Vec2, b: Vec2, width: f32, color: [f32; 4]) {
