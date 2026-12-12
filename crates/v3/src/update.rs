@@ -5,7 +5,8 @@
 //! 3. particle: resolve all feedback;
 //! 4. particle: find new intention; repeat.
 
-use crate::{Feedback, Pos, Sim};
+use crate::capability::combine;
+use crate::{Feedback, Sim};
 
 /// The four steps of movement, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +35,7 @@ impl Sim {
         let published = self.clone();
         let p = &published;
         match step {
-            Step::PublishIntention => (0..self.particles.len()).map(|j| self.publish_intention(p, j)).collect(),
+            Step::PublishIntention => (0..self.particles.len()).map(|j| self.publish_locale(p, j)).collect(),
             Step::ResolveIntentions => (0..self.nodes.len()).map(|i| self.update_node(p, i)).collect(),
             Step::ResolveFeedback => (0..self.particles.len()).map(|j| self.resolve_feedback(p, j)).collect(),
             Step::FindIntention => (0..self.particles.len()).map(|j| self.find_intention(j)).collect(),
@@ -55,7 +56,7 @@ impl Sim {
 
     /// Particle: find & publish new nodes within vicinity (its locale: the nodes closest to its
     /// intent), with its intention.
-    fn publish_intention(&mut self, published: &Sim, particle: usize) -> bool {
+    fn publish_locale(&mut self, published: &Sim, particle: usize) -> bool {
         let locale = published.locale(self.particles[particle].intention);
         let ids = locale.into_iter().map(|i| published.nodes[i].id).collect();
         self.particles[particle].nodes = ids;
@@ -123,14 +124,4 @@ impl Sim {
         p.phase += 1;
         true
     }
-}
-
-/// Proposals combine: the mean of the proposed positions.
-fn combine(feedback: &[Feedback]) -> Option<Pos> {
-    if feedback.is_empty() {
-        return None;
-    }
-    let n = feedback.len() as f32;
-    let (x, y) = feedback.iter().fold((0.0, 0.0), |(x, y), f| (x + f.position.x, y + f.position.y));
-    Some(Pos::new(x / n, y / n))
 }
