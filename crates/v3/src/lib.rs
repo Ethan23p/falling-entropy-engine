@@ -11,6 +11,7 @@
 //! A node or particle holds state *from* other entities only by observing (reading) their
 //! published state at the beginning of its own turn; nothing writes into another entity.
 
+mod capability;
 mod id;
 mod node;
 mod particle;
@@ -19,6 +20,7 @@ mod pos;
 mod sim;
 mod update;
 
+pub use capability::{Capability, Entity, Op, trace};
 pub use id::{Id, Kind};
 pub use node::{Effect, Feedback, Field, Intention, Node};
 pub use particle::Particle;

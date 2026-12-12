@@ -180,3 +180,44 @@ fn order_independence_reversed_entities_reach_the_same_state() {
         assert_eq!((n.phase, n.feedback.len()), (m.phase, m.feedback.len()));
     }
 }
+
+#[test]
+fn trace_covers_three_phases_for_every_entity() {
+    let sim = moving();
+    let ops = crate::trace(&sim, 3);
+    let last = &ops.last().expect("operations").1;
+    assert!(last.nodes.iter().all(|n| n.phase >= 3));
+    assert!(last.particles.iter().all(|p| p.phase >= 3));
+    // Every operation falls in phases 0..3, and each update ends by advancing a phase.
+    assert!(ops.iter().all(|(op, _)| op.phase < 3));
+    let advances = ops.iter().filter(|(op, _)| matches!(op.capability, crate::Capability::AdvancePhase)).count();
+    assert!(advances >= 4);
+}
+
+#[test]
+fn check_local_phases_a_node_behind_updates_while_its_neighbors_sleep() {
+    let sim = moving();
+    let ops = crate::trace(&sim, 3);
+    let first: Vec<_> =
+        ops.iter().take_while(|(op, _)| matches!(op.entity, crate::Entity::Node(_))).map(|(op, _)| *op).collect();
+    let slept: Vec<usize> = first
+        .iter()
+        .filter(|op| op.capability == crate::Capability::Sleep)
+        .filter_map(|op| if let crate::Entity::Node(i) = op.entity { Some(i) } else { None })
+        .collect();
+    assert_eq!(slept, vec![0, 2, 3]);
+}
+
+#[test]
+fn order_independence_trace_ends_the_same_for_reversed_entities() {
+    let a = moving();
+    let mut b = a.clone();
+    b.nodes.reverse();
+    b.particles.reverse();
+    let (ta, tb) = (crate::trace(&a, 3), crate::trace(&b, 3));
+    let (ea, eb) = (&ta.last().expect("ops").1, &tb.last().expect("ops").1);
+    for p in &ea.particles {
+        let q = eb.particle(p.id).expect("same particle");
+        assert_eq!(format!("{p:?}"), format!("{q:?}"));
+    }
+}
