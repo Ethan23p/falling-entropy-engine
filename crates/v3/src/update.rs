@@ -43,8 +43,7 @@ impl Sim {
 
     /// Check local phases, for a node: is the phase of any neighboring node below its own?
     pub fn node_may_update(&self, node: usize) -> bool {
-        let phase = self.nodes[node].phase;
-        self.neighbors(node).iter().all(|&n| self.nodes[n].phase >= phase)
+        self.node_ready(node)
     }
 
     /// Check local phases, for a particle: has each local node resolved its intention at its

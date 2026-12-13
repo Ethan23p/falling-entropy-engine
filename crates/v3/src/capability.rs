@@ -68,6 +68,17 @@ impl Sim {
     /// fields' effects where it is. Publishes that as feedback for local particles.
     pub fn resolve_particles(&mut self, published: &Sim, node: usize) {
         self.observe(published, node);
+        self.publish_feedback(node);
+    }
+
+    /// Node: from the intentions it observed, publish feedback for each local particle.
+    pub fn publish_feedback(&mut self, node: usize) {
+        let edges = self.physics.edges();
+        self.publish_feedback_with(&edges, node);
+    }
+
+    /// [`Sim::publish_feedback`] against barrier sides already listed.
+    pub fn publish_feedback_with(&mut self, edges: &[crate::Edge], node: usize) {
         let n = &self.nodes[node];
         let feedback = n
             .intentions
@@ -82,7 +93,7 @@ impl Sim {
                     node: n.id,
                     particle: i.particle,
                     phase: i.phase,
-                    contacts: self.physics.ahead(n.position, i.from, i.target + push),
+                    contacts: self.physics.ahead_of(edges, n.position, i.from, i.target + push),
                     push,
                 }
             })

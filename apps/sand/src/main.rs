@@ -22,6 +22,8 @@ mod marks;
 mod options;
 mod overlay;
 mod toys;
+mod v3game;
+mod v3gpu;
 mod v3zoo;
 mod view;
 mod vocab;
@@ -37,6 +39,8 @@ use sim::World;
 use view::{Fit, Layout, Rect};
 
 static SCENE_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(scenes::names);
+static LEVEL_NAMES: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| v3game::level_names().into_iter().map(|n| &*n.leak()).collect());
 
 #[derive(Clone)]
 pub struct Config {
@@ -66,6 +70,9 @@ pub struct Config {
     pub deflect_water: i32,
     pub deflect_sand: i32,
     pub version: usize,
+    pub v3_field: usize,
+    pub v3_level: usize,
+    pub v3_passes: i32,
     pub v02_gravity: i32,
     pub v02_drag: i32,
     pub v02_max_phases: i32,
@@ -107,6 +114,9 @@ impl Default for Config {
             deflect_water: of(Water).deflect as i32,
             deflect_sand: of(Sand).deflect as i32,
             version: 0,
+            v3_field: 1,
+            v3_level: 3,
+            v3_passes: 1,
             v02_gravity: k.gravity as i32,
             v02_drag: k.drag as i32,
             v02_max_phases: 4,
@@ -150,9 +160,14 @@ impl Config {
         }
     }
 
+    /// Whether the main view is v3's play field: run on the GPU, or by the CPU reference.
+    pub fn v3(&self) -> bool {
+        self.version <= 1
+    }
+
     /// Whether the main lattice runs v02, the kinetic sim, on the CPU.
     pub fn v02(&self) -> bool {
-        self.version == 0
+        self.version == 2
     }
 
     /// Whether the view shows the process demo instead of the main lattice.
@@ -181,10 +196,14 @@ impl Tunable for Config {
     fn schema(s: &mut Schema<Self>) {
         s.group("Version").choice(
             "version",
-            "Main lattice's sim (rebuilds)",
-            &["v02 kinetic (CPU)", "v01 (GPU)"],
+            "Main view's sim (rebuilds)",
+            &["v03 (GPU)", "v03 (CPU reference)", "v02 kinetic (CPU)", "v01 (GPU)"],
             |c| &mut c.version,
         );
+        s.group("Play field (v03)")
+            .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
+            .choice("v3_level", "Particles (rebuilds)", &LEVEL_NAMES, |c| &mut c.v3_level)
+            .int("v3_passes", "Passes per frame", "", 1..=16, |c| &mut c.v3_passes);
         s.group("Process demo")
             .choice(
                 "demo",
@@ -256,6 +275,8 @@ struct Game {
     /// The v3 zoo and where it sits.
     zoo3: v3zoo::Zoo3,
     zoo3_areas: Option<v3zoo::Areas>,
+    /// v03's play field.
+    game3: v3game::Game3,
     /// What the lattice was built with, and whether a rebuild was asked for.
     built: (i32, usize, usize),
     rebuild: bool,
@@ -308,6 +329,7 @@ impl Game {
             zoo_lattices: Vec::new(),
             zoo3: v3zoo::Zoo3::default(),
             zoo3_areas: None,
+            game3: v3game::Game3::default(),
             built: (0, 0, 0),
             rebuild: false,
             pending: 0,
@@ -327,6 +349,12 @@ impl Game {
             scene_text: None,
             copied: 0,
         }
+    }
+
+    /// Whether the view is v03's play field: the game, running v3.
+    fn v3_view(&self) -> bool {
+        let c = &self.tuner.current;
+        c.v3() && c.demo == 0
     }
 
     fn bricks(&self) -> bool {
@@ -429,6 +457,14 @@ impl App for Game {
             }
             return;
         }
+        if self.v3_view() {
+            match input {
+                Input::Pointer(p) => self.game3.pointer(p),
+                Input::Secondary(_) => self.game3.cancel(),
+                _ => {}
+            }
+            return;
+        }
         if self.tuner.current.zoo() {
             let physics = self.tuner.current.kinetic();
             let (a, s) = (self.zoo_areas, self.screen);
@@ -525,6 +561,10 @@ impl App for Game {
             self.zoo.draw(shapes, &self.zoo_areas, &self.zoo_fits, self.screen);
             return;
         }
+        if self.v3_view() {
+            self.game3.draw(shapes, self.screen);
+            return;
+        }
         options::draw(shapes, l.options, l.portrait, self.screen, c.tool, c.brush_size);
         let slots = self.toy_slots();
         toys::draw(shapes, &self.toys, &slots, l.toys, self.screen);
@@ -552,6 +592,20 @@ impl App for Game {
             self.stamps.clear();
             self.pending = 0;
             return false;
+        }
+        if self.v3_view() {
+            self.stamps.clear();
+            self.pending = 0;
+            let c = &self.tuner.current;
+            let setup = v3game::Setup {
+                field: c.v3_field,
+                level: c.v3_level,
+                cpu: c.version == 1,
+                portrait: frame.size.y > frame.size.x,
+            };
+            let passes = c.v3_passes.max(1) as u32;
+            self.game3.gpu_frame(gpu, encoder, target, frame.size, self.screen, setup, passes, frame.dt);
+            return true;
         }
         let Some(pipelines) = self.pipelines.as_ref() else { return false };
         let c = self.tuner.current.clone();
