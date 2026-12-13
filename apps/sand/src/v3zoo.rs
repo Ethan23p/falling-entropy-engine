@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Pointer, Screen, Shapes, rgba};
-use v3::{Arrangement, Bounds, Capability, Entity, Id, Op, Physics, Pos, Sim, Step};
+use v3::{Arrangement, Barrier, Bounds, Capability, Entity, Id, Op, Physics, Pos, Sim, Step};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -45,6 +45,9 @@ pub enum Item {
     ParticleAge,
     Capabilities,
     Cap(Capability),
+    View,
+    ViewAccumulate,
+    ViewDisplay,
     Movement,
     Step(Step),
     RunStep,
@@ -67,7 +70,7 @@ const fn e(item: Item, depth: u8, name: &'static str, short: &'static str, note:
     Entry { item, depth, name, short, note }
 }
 
-const TREE: [Entry; 35] = [
+const TREE: [Entry; 38] = [
     e(Item::Node, 0, "Node", "Node", "Four nodes in offset rows. Tap one to see its tags."),
     e(Item::NodePosition, 1, "position", "position", "Each node's x, y, written below it."),
     e(Item::NodeColor, 1, "color", "color", "The disc around each node."),
@@ -176,6 +179,21 @@ const TREE: [Entry; 35] = [
         "Run by particles. Lit: its badge.",
     ),
     e(
+        Item::View,
+        0,
+        "View",
+        "View",
+        "Each node as a disc in the colour render gives it. Scrub the phases to watch the picture change.",
+    ),
+    e(
+        Item::ViewAccumulate,
+        1,
+        "accumulate colors",
+        "accumulate",
+        "A line from each node to the local particle whose colour it took (ringed).",
+    ),
+    e(Item::ViewDisplay, 1, "display in renderer", "display", "The discs alone, as the screen would show them."),
+    e(
         Item::Movement,
         0,
         "Movement",
@@ -191,7 +209,7 @@ const TREE: [Entry; 35] = [
 
 const RESET: Entry = e(Item::Reset, 1, "reset", "reset", "Back to the starting scene.");
 
-const ENTITIES: [Item; 5] = [Item::Node, Item::Field, Item::Particle, Item::Capabilities, Item::Movement];
+const ENTITIES: [Item; 6] = [Item::Node, Item::Field, Item::Particle, Item::Capabilities, Item::View, Item::Movement];
 const NODE_COLORS: [u32; 4] = [0xe06c75, 0x98c379, 0x61afef, 0xe5c07b];
 const FIELD_COLORS: [u32; 4] = [0x4fc3b5, 0xa77bf3, 0xf2a65a, 0x6aa9ff];
 const READS: u32 = 0x7ee0a0;
@@ -275,7 +293,11 @@ impl Default for Zoo3 {
 fn scene() -> Sim {
     let physics = Physics {
         arrangement: Arrangement::OffsetRows { columns: 2, rows: 2 },
-        bounds: Some(Bounds { min: Pos::new(-0.45, -0.45), max: Pos::new(1.95, 1.32), restitution: 1.0 }),
+        barriers: vec![Barrier::Bounds(Bounds {
+            min: Pos::new(-0.45, -0.45),
+            max: Pos::new(1.95, 1.32),
+            restitution: 1.0,
+        })],
         ..Physics::default()
     };
     let mut sim = Sim::new(physics, 20_261_210, |i| NODE_COLORS[i % NODE_COLORS.len()]);
@@ -545,11 +567,11 @@ impl Zoo3 {
         let view = Rect::new(Vec2::splat(g), Vec2::new(width, scrub.min.y - 2.0 * g));
         // Fit the bounds, or else the nodes padded by their fields' reach.
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        if let Some(b) = self.sim.physics.bounds {
-            lo = Vec2::new(b.min.x, b.min.y) - Vec2::splat(0.08);
-            hi = Vec2::new(b.max.x, b.max.y) + Vec2::splat(0.08);
+        for Barrier::Bounds(b) in &self.sim.physics.barriers {
+            lo = lo.min(Vec2::new(b.min.x, b.min.y) - Vec2::splat(0.08));
+            hi = hi.max(Vec2::new(b.max.x, b.max.y) + Vec2::splat(0.08));
         }
-        for n in self.sim.nodes.iter().filter(|_| self.sim.physics.bounds.is_none()) {
+        for n in self.sim.nodes.iter().filter(|_| self.sim.physics.barriers.is_empty()) {
             let reach = n.fields.iter().map(|f| f.reach).fold(0.3, f32::max) * 0.8;
             let p = Vec2::new(n.position.x, n.position.y);
             lo = lo.min(p - Vec2::splat(reach));
@@ -689,7 +711,7 @@ impl Zoo3 {
         // Keep the panel's instance matched to the entity: Movement follows a particle.
         match (after, self.instance) {
             (Item::Particle | Item::Movement, Instance::Node(_)) => self.instance = Instance::Particle(0),
-            (Item::Node | Item::Field, Instance::Particle(_)) => self.instance = Instance::Node(1),
+            (Item::Node | Item::Field | Item::View, Instance::Particle(_)) => self.instance = Instance::Node(1),
             _ => {}
         }
         // A capability's subject is an entity that runs it.
@@ -719,6 +741,7 @@ impl Zoo3 {
     pub fn draw(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         shapes.rect(s.size * 0.5, s.size, rgba(BACKDROP, 1.0));
         self.draw_fields(shapes, a, s);
+        self.draw_view(shapes, a, s);
         self.draw_bounds(shapes, a, s);
         self.draw_lines(shapes, a, s);
         self.draw_nodes(shapes, a, s);
@@ -843,11 +866,49 @@ impl Zoo3 {
 
     /// The outer bounds: the barrier around everything.
     fn draw_bounds(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        let Some(b) = self.world().physics.bounds else {
+        for Barrier::Bounds(b) in &self.world().physics.barriers {
+            let (lo, hi) = (to_screen(a, b.min), to_screen(a, b.max));
+            shapes.rect((lo + hi) * 0.5, hi - lo, rgba(BACKDROP, 0.0)).outline(s.em(0.12), rgba(MUTED, 0.7));
+        }
+    }
+
+    /// Each node's colour as render gives it: the last fold of that node up to the scrubbed
+    /// operation, or a fold of the live state.
+    fn view_colors(&self) -> Vec<(u32, Option<usize>)> {
+        let w = self.world();
+        (0..w.nodes.len())
+            .map(|i| {
+                let folded = self.scrub.and_then(|k| {
+                    self.trace[..=k]
+                        .iter()
+                        .rev()
+                        .find(|(op, _)| op.entity == Entity::Node(i) && op.capability == Capability::ResolveParticles)
+                });
+                let at = folded.map_or(w, |t| &t.1);
+                let winner = v3::render::winner(at, i).and_then(|j| w.particle(at.particles[j].id).map(|_| j));
+                (v3::render::fold(at, i), winner)
+            })
+            .collect()
+    }
+
+    /// The view: each node as a disc in its render colour.
+    fn draw_view(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
+        if self.entity() != Item::View {
             return;
-        };
-        let (lo, hi) = (to_screen(a, b.min), to_screen(a, b.max));
-        shapes.rect((lo + hi) * 0.5, hi - lo, rgba(BACKDROP, 0.0)).outline(s.em(0.12), rgba(MUTED, 0.7));
+        }
+        let w = self.world();
+        for (i, (color, winner)) in self.view_colors().into_iter().enumerate() {
+            let c = to_screen(a, w.nodes[i].position);
+            shapes.circle(c, a.scale * 0.5, rgba(color, 0.9)).outline(s.em(0.04), rgba(BACKDROP, 1.0));
+            if self.selected == Item::ViewAccumulate
+                && let Some(j) = winner
+            {
+                let p = to_screen(a, w.particles[j].position);
+                let l = overlay::pulse(self.time);
+                overlay::line(shapes, c, p, s.em(0.06), rgba(l, 0.9));
+                shapes.circle(p, s.em(0.45), rgba(l, 0.0)).outline(s.em(0.08), rgba(l, 0.9));
+            }
+        }
     }
 
     fn draw_nodes(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
@@ -1234,6 +1295,14 @@ impl Zoo3 {
             let names = |items: &[Item]| items.iter().map(|i| full_name(*i)).collect();
             rows.push((Item::Movement, "reads", names(reads)));
             rows.push((Item::Movement, "writes", names(writes)));
+        }
+        if self.entity() == Item::View {
+            for (i, (color, winner)) in self.view_colors().into_iter().enumerate() {
+                let from = winner.map_or("no local particles".to_string(), |j| sim.particles[j].id.name());
+                let row = vec![sim.nodes[i].id.name(), from, format!("#{color:06x}")];
+                rows.push((Item::ViewAccumulate, "node", row));
+            }
+            return rows;
         }
         match self.instance {
             Instance::Node(i) => {

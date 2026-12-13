@@ -237,7 +237,11 @@ fn check_local_phases_a_particle_waits_for_feedback_from_every_local_node() {
 
 fn walled() -> Sim {
     let physics = Physics {
-        bounds: Some(Bounds { min: Pos::new(-0.4, -0.4), max: Pos::new(1.9, 1.3), restitution: 1.0 }),
+        barriers: vec![Barrier::Bounds(Bounds {
+            min: Pos::new(-0.4, -0.4),
+            max: Pos::new(1.9, 1.3),
+            restitution: 1.0,
+        })],
         ..Physics::default()
     };
     Sim::new(physics, 7, |_| 0)
@@ -260,25 +264,29 @@ fn resolve_a_node_reports_the_wall_a_path_crosses_where_it_crosses() {
 }
 
 #[test]
-fn deflect_a_particle_reflects_off_a_wall_and_keeps_its_travel() {
+fn deflect_a_particle_stops_at_the_wall_and_reflects_its_heading() {
     let sim = walled();
-    let walls = sim.physics.bounds.unwrap().walls();
+    let walls = sim.physics.barriers[0].surfaces();
     let (path, heading) = sim.physics.walk(Pos::new(-0.3, 0.0), Pos::new(-0.2, 0.1), Pos::new(-0.2, 0.1), &walls);
     let end = *path.last().unwrap();
-    // Angle in equals angle out, and an elastic wall keeps the whole distance.
-    assert!((end.x - -0.4 - 0.1).abs() < 1e-5, "{end:?}");
-    assert!((end.y - 0.1).abs() < 1e-5, "{end:?}");
+    // The move ends at the contact; angle in equals angle out for the next phase.
+    assert!((end.x + 0.4).abs() < 1e-5 && (end.y - 0.05).abs() < 1e-5, "{end:?}");
     assert!((heading.x - 0.2).abs() < 1e-5 && (heading.y - 0.1).abs() < 1e-5);
 }
 
 #[test]
-fn deflect_a_corner_reflects_off_both_walls() {
+fn deflect_a_corner_takes_two_phases() {
     let sim = walled();
-    let walls = sim.physics.bounds.unwrap().walls();
-    let (path, heading) = sim.physics.walk(Pos::new(-0.3, -0.3), Pos::new(-0.2, -0.2), Pos::new(-0.2, -0.2), &walls);
+    let walls = sim.physics.barriers[0].surfaces();
+    // Aimed just off the corner: it meets the left wall first.
+    let (path, heading) = sim.physics.walk(Pos::new(-0.3, -0.25), Pos::new(-0.2, -0.2), Pos::new(-0.2, -0.2), &walls);
     let end = *path.last().unwrap();
+    assert!((end.x + 0.4).abs() < 1e-5, "{end:?}");
+    assert!(heading.x > 0.0 && heading.y < 0.0);
+    // Next phase it meets the bottom wall and turns again.
+    let (path, heading) = sim.physics.walk(end, heading, heading, &walls);
+    assert!((path.last().unwrap().y + 0.4).abs() < 1e-5);
     assert!(heading.x > 0.0 && heading.y > 0.0);
-    assert!(end.x >= -0.4 && end.y >= -0.4);
 }
 
 #[test]
@@ -307,5 +315,25 @@ fn order_independence_trace_ends_the_same_for_reversed_entities() {
     for p in &ea.particles {
         let q = eb.particle(p.id).expect("same particle");
         assert_eq!(format!("{p:?}"), format!("{q:?}"));
+    }
+}
+
+#[test]
+fn render_folds_each_node_to_a_local_particle_or_empty() {
+    let sim = moving();
+    let ops = crate::trace(&sim, 3);
+    let frames = crate::render::frames(&ops);
+    // A frame for each phase every node completed, in order.
+    assert!(frames.len() >= 3);
+    for f in &frames {
+        assert_eq!(f.colors.len(), 4);
+    }
+    // A node's colour is one of its local particles' colours, or empty.
+    let (_, after) = ops.iter().find(|(op, _)| op.capability == crate::Capability::ResolveParticles).unwrap();
+    for i in 0..after.nodes.len() {
+        let c = crate::render::fold(after, i);
+        let local: Vec<u32> =
+            after.nodes[i].particles.iter().filter_map(|id| after.particle(*id)).map(|p| p.color).collect();
+        assert!(local.contains(&c) || (local.is_empty() && c == crate::render::EMPTY));
     }
 }
