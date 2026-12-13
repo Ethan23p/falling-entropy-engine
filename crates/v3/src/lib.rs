@@ -24,7 +24,7 @@ pub use capability::{Capability, Entity, Op, trace};
 pub use id::{Id, Kind};
 pub use node::{Effect, Feedback, Field, Intention, Node};
 pub use particle::Particle;
-pub use physics::{Arrangement, Physics};
+pub use physics::{Arrangement, Bounds, Contact, Physics};
 pub use pos::Pos;
 pub use sim::Sim;
 pub use update::Step;

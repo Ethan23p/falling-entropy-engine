@@ -4,9 +4,10 @@
 //! - particle: check local phases, then sleep, or update: mutate state & move, find & publish new
 //!   nodes within vicinity, publish new intention, advance local phase.
 //!
-//! [`trace`] runs them over a few phases and records every operation with the state after it.
+//! [`trace`] runs them over a few phases, each entity as its own process, and records every
+//! operation with the state after it.
 
-use crate::{Feedback, Pos, Sim};
+use crate::{Contact, Feedback, Pos, Sim};
 
 /// One capability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,19 +63,28 @@ impl Sim {
             .fold(Pos::new(0.0, 0.0), |t, f| Pos::new(t.x + f.effect.push.x, t.y + f.effect.push.y))
     }
 
-    /// Node: find each local particle and read its state, aggregate their intentions, resolve them
-    /// (interactions, violations), and publish feedback for local particles.
+    /// Node: find each local particle and read its state, then resolve: for each, what lies ahead
+    /// of its intention (the barriers this node reads that its path could reach) and this node's
+    /// fields' effects where it is. Publishes that as feedback for local particles.
     pub fn resolve_particles(&mut self, published: &Sim, node: usize) {
         self.observe(published, node);
         let n = &self.nodes[node];
         let feedback = n
             .intentions
             .iter()
-            .map(|i| Feedback {
-                node: n.id,
-                particle: i.particle,
-                phase: i.phase,
-                position: self.physics.resolve(i.target),
+            .map(|i| {
+                let push = n
+                    .fields
+                    .iter()
+                    .filter(|f| n.position.distance(i.from) <= f.reach)
+                    .fold(Pos::new(0.0, 0.0), |t, f| t + f.effect.push);
+                Feedback {
+                    node: n.id,
+                    particle: i.particle,
+                    phase: i.phase,
+                    contacts: self.physics.ahead(n.position, i.from, i.target + push),
+                    push,
+                }
             })
             .collect();
         self.nodes[node].feedback = feedback;
@@ -85,23 +95,41 @@ impl Sim {
         self.nodes[node].phase += 1;
     }
 
-    /// Particle: aggregate feedback from local nodes at its phase, resolve it, mutate and evolve
-    /// state (age), change position.
+    /// Particle: aggregate feedback from local nodes at its phase and resolve it: add up the
+    /// fields' pushes, put every reported barrier together, and travel, deflecting off them. Then
+    /// evolve state (age).
     pub fn mutate_state_and_move(&mut self, published: &Sim, particle: usize) {
-        let p = &self.particles[particle];
-        let feedback: Vec<Feedback> = p
-            .nodes
-            .iter()
-            .filter_map(|id| published.node_index(*id))
-            .flat_map(|n| published.nodes[n].feedback.iter().filter(|f| f.particle == p.id && f.phase == p.phase))
-            .copied()
-            .collect();
+        let feedback = published.feedback_for(particle);
+        let (path, heading) = published.resolve_move(particle, &feedback);
         let p = &mut self.particles[particle];
         p.feedback = feedback;
-        if let Some(to) = combine(&p.feedback) {
-            p.position = to;
-        }
+        p.position = *path.last().expect("a path");
+        p.heading = heading;
         p.age += 1;
+    }
+
+    /// The feedback a particle's local nodes have published for it at its phase.
+    pub fn feedback_for(&self, particle: usize) -> Vec<Feedback> {
+        let p = &self.particles[particle];
+        p.nodes
+            .iter()
+            .filter_map(|id| self.node_index(*id))
+            .flat_map(|n| self.nodes[n].feedback.iter().filter(|f| f.particle == p.id && f.phase == p.phase))
+            .cloned()
+            .collect()
+    }
+
+    /// Where a particle travels on this feedback: its path and its heading after.
+    pub fn resolve_move(&self, particle: usize, feedback: &[Feedback]) -> (Vec<Pos>, Pos) {
+        let p = &self.particles[particle];
+        let push = feedback.iter().fold(Pos::new(0.0, 0.0), |t, f| t + f.push);
+        let contacts: Vec<Contact> = feedback.iter().flat_map(|f| f.contacts.iter().copied()).collect();
+        self.physics.walk(p.position, p.intention - p.position + push, p.heading, &contacts)
+    }
+
+    /// The path a particle will take, once its local nodes are ready.
+    pub fn plan(&self, particle: usize) -> Option<Vec<Pos>> {
+        self.particle_may_update(particle).then(|| self.resolve_move(particle, &self.feedback_for(particle)).0)
     }
 
     /// Particle: find & publish new nodes within vicinity: the nodes nearest its intended next
@@ -125,73 +153,70 @@ impl Sim {
     }
 }
 
-/// Proposals combine: the mean of the proposed positions.
-pub(crate) fn combine(feedback: &[Feedback]) -> Option<Pos> {
-    if feedback.is_empty() {
-        return None;
-    }
-    let n = feedback.len() as f32;
-    let (x, y) = feedback.iter().fold((0.0, 0.0), |(x, y), f| (x + f.position.x, y + f.position.y));
-    Some(Pos::new(x / n, y / n))
-}
-
-/// Runs every node, then every particle, round after round, until each has done `phases` phases
-/// past the lowest phase at the start. Each entity reads the state published before its round's
-/// half and writes only itself. Records every operation with the whole state after it.
+/// Every node and particle is its own process: each pass, every entity with work left tries to
+/// run, in an order shuffled per pass. It checks its local phases, then sleeps or updates,
+/// reading what has been published so far and writing only itself. Runs until every entity has
+/// done `phases` phases past the lowest phase at the start (nodes keep running while particles
+/// still need them). Records every operation with the whole state after it.
 pub fn trace(start: &Sim, phases: u32) -> Vec<(Op, Sim)> {
     let base = start.nodes.iter().map(|n| n.phase).chain(start.particles.iter().map(|p| p.phase)).min().unwrap_or(0);
     let end = base + phases;
     let mut sim = start.clone();
     let mut ops = Vec::new();
-    for _round in 0..64 {
-        let done = sim.nodes.iter().all(|n| n.phase >= end) && sim.particles.iter().all(|p| p.phase >= end);
-        if done {
+    for pass in 0..64u64 {
+        let particles_left = sim.particles.iter().any(|p| p.phase < end);
+        if !particles_left && sim.nodes.iter().all(|n| n.phase >= end) {
             break;
         }
-        let published = sim.clone();
-        for i in 0..sim.nodes.len() {
-            let phase = sim.nodes[i].phase;
-            if phase >= end {
-                continue;
-            }
-            let mut record = |sim: &Sim, capability| {
-                ops.push((Op { capability, entity: Entity::Node(i), phase }, sim.clone()));
+        let mut order: Vec<Entity> = (0..sim.nodes.len())
+            .filter(|&i| particles_left || sim.nodes[i].phase < end)
+            .map(Entity::Node)
+            .chain((0..sim.particles.len()).filter(|&j| sim.particles[j].phase < end).map(Entity::Particle))
+            .collect();
+        order.sort_by_key(|e| {
+            let k = match e {
+                Entity::Node(i) => *i as u64,
+                Entity::Particle(j) => 1000 + *j as u64,
             };
-            record(&sim, Capability::CheckLocalPhases);
-            if !published.node_may_update(i) {
-                record(&sim, Capability::Sleep);
-                continue;
-            }
-            sim.mutate_fields(&published, i);
-            record(&sim, Capability::MutateFields);
-            sim.resolve_particles(&published, i);
-            record(&sim, Capability::ResolveParticles);
-            sim.advance_phase(i);
-            record(&sim, Capability::AdvancePhase);
-        }
-        let published = sim.clone();
-        for j in 0..sim.particles.len() {
-            let phase = sim.particles[j].phase;
-            if phase >= end {
-                continue;
-            }
-            let mut record = |sim: &Sim, capability| {
-                ops.push((Op { capability, entity: Entity::Particle(j), phase }, sim.clone()));
+            mix(start.seed ^ mix(pass << 16 | k))
+        });
+        for entity in order {
+            let published = sim.clone();
+            let phase = match entity {
+                Entity::Node(i) => sim.nodes[i].phase,
+                Entity::Particle(j) => sim.particles[j].phase,
             };
+            let mut record = |sim: &Sim, capability| ops.push((Op { capability, entity, phase }, sim.clone()));
             record(&sim, Capability::CheckLocalPhases);
-            if !published.particle_may_update(j) {
-                record(&sim, Capability::Sleep);
-                continue;
+            match entity {
+                Entity::Node(i) if published.node_may_update(i) => {
+                    sim.mutate_fields(&published, i);
+                    record(&sim, Capability::MutateFields);
+                    sim.resolve_particles(&published, i);
+                    record(&sim, Capability::ResolveParticles);
+                    sim.advance_phase(i);
+                    record(&sim, Capability::AdvancePhase);
+                }
+                Entity::Particle(j) if published.particle_may_update(j) => {
+                    sim.mutate_state_and_move(&published, j);
+                    record(&sim, Capability::MutateStateAndMove);
+                    sim.find_vicinity(j);
+                    record(&sim, Capability::FindVicinity);
+                    sim.publish_intention(j);
+                    record(&sim, Capability::PublishIntention);
+                    sim.advance_local_phase(j);
+                    record(&sim, Capability::AdvanceLocalPhase);
+                }
+                _ => record(&sim, Capability::Sleep),
             }
-            sim.mutate_state_and_move(&published, j);
-            record(&sim, Capability::MutateStateAndMove);
-            sim.find_vicinity(j);
-            record(&sim, Capability::FindVicinity);
-            sim.publish_intention(j);
-            record(&sim, Capability::PublishIntention);
-            sim.advance_local_phase(j);
-            record(&sim, Capability::AdvanceLocalPhase);
         }
     }
     ops
+}
+
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }

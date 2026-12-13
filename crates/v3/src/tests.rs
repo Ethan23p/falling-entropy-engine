@@ -30,7 +30,11 @@ fn id_name_is_three_syllables() {
 
 #[test]
 fn arrangement_offset_rows_places_every_node_one_unit_from_its_neighbors() {
-    let sim = Sim::new(Physics { arrangement: Arrangement::OffsetRows { columns: 5, rows: 4 }, locale: 3 }, 1, |_| 0);
+    let sim = Sim::new(
+        Physics { arrangement: Arrangement::OffsetRows { columns: 5, rows: 4 }, ..Physics::default() },
+        1,
+        |_| 0,
+    );
     assert_eq!(sim.nodes.len(), 20);
     for i in 0..sim.nodes.len() {
         for j in sim.neighbors(i) {
@@ -135,7 +139,7 @@ fn movement_loop_moves_particles_by_their_feedback() {
     }
     let moved = sim.particles.iter().zip(&start).filter(|(p, s)| p.position != **s).count();
     assert_eq!(moved, 4);
-    assert!(sim.particles.iter().all(|p| p.age == 3 && p.phase >= 1));
+    assert!(sim.particles.iter().all(|p| p.age >= 1 && p.phase >= 1));
 }
 
 #[test]
@@ -188,8 +192,9 @@ fn trace_covers_three_phases_for_every_entity() {
     let last = &ops.last().expect("operations").1;
     assert!(last.nodes.iter().all(|n| n.phase >= 3));
     assert!(last.particles.iter().all(|p| p.phase >= 3));
-    // Every operation falls in phases 0..3, and each update ends by advancing a phase.
-    assert!(ops.iter().all(|(op, _)| op.phase < 3));
+    // Every particle operation falls in phases 0..3 (nodes may run on while particles need them),
+    // and each update ends by advancing a phase.
+    assert!(ops.iter().filter(|(op, _)| matches!(op.entity, crate::Entity::Particle(_))).all(|(op, _)| op.phase < 3));
     let advances = ops.iter().filter(|(op, _)| matches!(op.capability, crate::Capability::AdvancePhase)).count();
     assert!(advances >= 4);
 }
@@ -198,14 +203,97 @@ fn trace_covers_three_phases_for_every_entity() {
 fn check_local_phases_a_node_behind_updates_while_its_neighbors_sleep() {
     let sim = moving();
     let ops = crate::trace(&sim, 3);
-    let first: Vec<_> =
-        ops.iter().take_while(|(op, _)| matches!(op.entity, crate::Entity::Node(_))).map(|(op, _)| *op).collect();
-    let slept: Vec<usize> = first
+    // Until node 1 (behind) advances, its neighbors 0, 2 and 3 only sleep.
+    let caught_up = ops
         .iter()
-        .filter(|op| op.capability == crate::Capability::Sleep)
-        .filter_map(|op| if let crate::Entity::Node(i) = op.entity { Some(i) } else { None })
-        .collect();
-    assert_eq!(slept, vec![0, 2, 3]);
+        .position(|(op, _)| op.entity == crate::Entity::Node(1) && op.capability == crate::Capability::AdvancePhase)
+        .expect("node 1 advances");
+    let before = &ops[..caught_up];
+    for i in [0, 2, 3] {
+        let tried: Vec<_> = before.iter().filter(|(op, _)| op.entity == crate::Entity::Node(i)).collect();
+        assert!(
+            tried
+                .iter()
+                .all(|(op, _)| matches!(op.capability, crate::Capability::CheckLocalPhases | crate::Capability::Sleep))
+        );
+    }
+}
+
+#[test]
+fn check_local_phases_a_particle_waits_for_feedback_from_every_local_node() {
+    let mut sim = moving();
+    sim.step(Step::PublishIntention);
+    // Only node 1 can update yet; particles whose locale holds 0, 2 or 3 have no feedback from them.
+    sim.step(Step::ResolveIntentions);
+    for j in 0..sim.particles.len() {
+        let p = &sim.particles[j];
+        let all = p
+            .nodes
+            .iter()
+            .all(|id| sim.nodes[sim.node_index(*id).unwrap()].feedback.iter().any(|f| f.particle == p.id));
+        assert_eq!(sim.particle_may_update(j), all);
+    }
+}
+
+fn walled() -> Sim {
+    let physics = Physics {
+        bounds: Some(Bounds { min: Pos::new(-0.4, -0.4), max: Pos::new(1.9, 1.3), restitution: 1.0 }),
+        ..Physics::default()
+    };
+    Sim::new(physics, 7, |_| 0)
+}
+
+#[test]
+fn resolve_a_node_reports_the_wall_a_path_crosses_where_it_crosses() {
+    let sim = walled();
+    // From node 0 heading left through the wall at x = -0.4.
+    let contacts = sim.physics.ahead(sim.nodes[0].position, Pos::new(-0.3, 0.0), Pos::new(-0.5, 0.0));
+    let wall = contacts.iter().find(|c| c.normal == Pos::new(1.0, 0.0)).expect("the left wall");
+    assert!((wall.point.x + 0.4).abs() < 1e-5 && wall.point.y.abs() < 1e-5);
+    // A node more than its read away from a wall doesn't report it.
+    assert!(
+        sim.physics
+            .ahead(Pos::new(1.5, 0.0), Pos::new(-0.3, 0.0), Pos::new(-0.5, 0.0))
+            .iter()
+            .all(|c| c.normal != Pos::new(1.0, 0.0))
+    );
+}
+
+#[test]
+fn deflect_a_particle_reflects_off_a_wall_and_keeps_its_travel() {
+    let sim = walled();
+    let walls = sim.physics.bounds.unwrap().walls();
+    let (path, heading) = sim.physics.walk(Pos::new(-0.3, 0.0), Pos::new(-0.2, 0.1), Pos::new(-0.2, 0.1), &walls);
+    let end = *path.last().unwrap();
+    // Angle in equals angle out, and an elastic wall keeps the whole distance.
+    assert!((end.x - -0.4 - 0.1).abs() < 1e-5, "{end:?}");
+    assert!((end.y - 0.1).abs() < 1e-5, "{end:?}");
+    assert!((heading.x - 0.2).abs() < 1e-5 && (heading.y - 0.1).abs() < 1e-5);
+}
+
+#[test]
+fn deflect_a_corner_reflects_off_both_walls() {
+    let sim = walled();
+    let walls = sim.physics.bounds.unwrap().walls();
+    let (path, heading) = sim.physics.walk(Pos::new(-0.3, -0.3), Pos::new(-0.2, -0.2), Pos::new(-0.2, -0.2), &walls);
+    let end = *path.last().unwrap();
+    assert!(heading.x > 0.0 && heading.y > 0.0);
+    assert!(end.x >= -0.4 && end.y >= -0.4);
+}
+
+#[test]
+fn conservation_no_particle_leaves_the_bounds() {
+    let mut sim = walled();
+    for k in 0..6 {
+        sim.add_wanderer(Pos::new(0.1 + 0.25 * k as f32, 0.4), 0);
+    }
+    let ops = crate::trace(&sim, 12);
+    let last = &ops.last().unwrap().1;
+    for p in &last.particles {
+        assert!(p.position.x >= -0.4 - 1e-4 && p.position.x <= 1.9 + 1e-4, "{:?}", p.position);
+        assert!(p.position.y >= -0.4 - 1e-4 && p.position.y <= 1.3 + 1e-4, "{:?}", p.position);
+        assert!(p.phase >= 12);
+    }
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use crate::{Id, Pos};
+use crate::{Contact, Id, Pos};
 
 /// The environment of the simulation: a position on a lattice, which serves fields and directs
 /// its nearest particles.
@@ -45,17 +45,23 @@ pub struct Effect {
 pub struct Intention {
     pub particle: Id,
     pub phase: u32,
+    /// Where the particle was when it published the intention.
+    pub from: Pos,
     /// The intended next position.
     pub target: Pos,
 }
 
-/// A node's feedback for one particle: a proposed next position.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A node's feedback for one particle: what lies ahead of its intention, as the node sees it.
+/// The particle resolves its own move from its local nodes' feedback.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Feedback {
     pub node: Id,
     pub particle: Id,
     pub phase: u32,
-    pub position: Pos,
+    /// The barriers its path could reach.
+    pub contacts: Vec<Contact>,
+    /// This node's fields' effects where the particle is, added up.
+    pub push: Pos,
 }
 
 impl Node {
