@@ -10,8 +10,8 @@ pub struct Physics {
     pub locale: usize,
     /// How far a particle travels each phase, in node spacings.
     pub speed: f32,
-    /// The outer bounds: a barrier all around.
-    pub bounds: Option<Bounds>,
+    /// Every barrier, as simple shapes: the one home for barriers, boundaries and outer bounds.
+    pub barriers: Vec<Barrier>,
     /// How far a node reads for barriers, in node spacings: about one, so a particle's three
     /// local nodes always cover what lies ahead of it.
     pub read: f32,
@@ -38,6 +38,22 @@ impl Arrangement {
                     (0..columns).map(move |c| Pos::new(c as f32 + shift, r as f32 * ROW))
                 })
                 .collect(),
+        }
+    }
+}
+
+/// A barrier: a simple shape nodes evaluate when they read what lies ahead of a path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Barrier {
+    /// Outer bounds: open inside the rectangle, solid outside.
+    Bounds(Bounds),
+}
+
+impl Barrier {
+    /// Its surfaces near a point, each as a line facing open space.
+    pub fn surfaces(&self) -> Vec<Contact> {
+        match self {
+            Barrier::Bounds(b) => b.walls().to_vec(),
         }
     }
 }
@@ -87,13 +103,10 @@ impl Physics {
     /// it. Each barrier the node reads that the path could reach is reported with the point the
     /// path crosses it, or else the point on it nearest the path's end.
     pub fn ahead(&self, node: Pos, from: Pos, to: Pos) -> Vec<Contact> {
-        let Some(bounds) = self.bounds else {
-            return Vec::new();
-        };
         let reach = (to - from).length().max(1e-6);
-        bounds
-            .walls()
-            .into_iter()
+        self.barriers
+            .iter()
+            .flat_map(|b| b.surfaces())
             .filter(|w| w.side(node) <= self.read && w.side(to) <= reach)
             .map(|w| {
                 let (s0, s1) = (w.side(from), w.side(to));
@@ -104,35 +117,23 @@ impl Physics {
             .collect()
     }
 
-    /// Particle: travel `by` from `from` against every reported barrier, like a Roomba: stop at
-    /// the earliest contact, reflect off it (scaled by its restitution), and carry on with what's
-    /// left. Returns the path (start, each contact, end) and the heading after deflecting.
+    /// Particle: travel `by` from `from` against every reported barrier, like a Roomba. At the
+    /// earliest contact the move ends: the particle stops there and its heading reflects off the
+    /// barrier (scaled by its restitution), until its next phase. So it meets at most one barrier
+    /// per phase, and a corner takes two. Returns the path (start, then the contact or the end)
+    /// and the heading after.
     pub fn walk(&self, from: Pos, by: Pos, heading: Pos, contacts: &[Contact]) -> (Vec<Pos>, Pos) {
-        let mut path = vec![from];
-        let (mut p, mut d, mut h) = (from, by, heading);
-        for _ in 0..4 {
-            let hit = contacts
-                .iter()
-                .filter_map(|c| {
-                    let (s0, s1) = (c.side(p), c.side(p + d));
-                    (s0 >= -1e-5 && s1 < 0.0).then(|| ((s0 / (s0 - s1)).max(0.0), c))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            match hit {
-                None => {
-                    p = p + d;
-                    path.push(p);
-                    return (path, h);
-                }
-                Some((t, c)) => {
-                    p = p + d * t;
-                    path.push(p);
-                    d = (d * (1.0 - t)).reflect(c.normal) * c.restitution;
-                    h = h.reflect(c.normal) * c.restitution;
-                }
-            }
+        let hit = contacts
+            .iter()
+            .filter_map(|c| {
+                let (s0, s1) = (c.side(from), c.side(from + by));
+                (s0 >= -1e-5 && s1 < 0.0).then(|| ((s0 / (s0 - s1)).max(0.0), c))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        match hit {
+            None => (vec![from, from + by], heading),
+            Some((t, c)) => (vec![from, from + by * t], heading.reflect(c.normal) * c.restitution),
         }
-        (path, h)
     }
 
     /// A particle's new intention, from where it is: keep its heading.
@@ -147,7 +148,7 @@ impl Default for Physics {
             arrangement: Arrangement::OffsetRows { columns: 2, rows: 2 },
             locale: 3,
             speed: 0.25,
-            bounds: None,
+            barriers: Vec::new(),
             read: 1.0,
         }
     }
