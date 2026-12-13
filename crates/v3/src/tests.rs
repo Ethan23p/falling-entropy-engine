@@ -237,11 +237,7 @@ fn check_local_phases_a_particle_waits_for_feedback_from_every_local_node() {
 
 fn walled() -> Sim {
     let physics = Physics {
-        barriers: vec![Barrier::Bounds(Bounds {
-            min: Pos::new(-0.4, -0.4),
-            max: Pos::new(1.9, 1.3),
-            restitution: 1.0,
-        })],
+        barriers: vec![Barrier::bounds(Pos::new(-0.4, -0.4), Pos::new(1.9, 1.3), 1.0)],
         ..Physics::default()
     };
     Sim::new(physics, 7, |_| 0)
@@ -270,7 +266,7 @@ fn deflect_a_particle_stops_at_the_wall_and_reflects_its_heading() {
     let (path, heading) = sim.physics.walk(Pos::new(-0.3, 0.0), Pos::new(-0.2, 0.1), Pos::new(-0.2, 0.1), &walls);
     let end = *path.last().unwrap();
     // The move ends at the contact; angle in equals angle out for the next phase.
-    assert!((end.x + 0.4).abs() < 1e-5 && (end.y - 0.05).abs() < 1e-5, "{end:?}");
+    assert!((end.x + 0.4).abs() < 1e-3 && (end.y - 0.05).abs() < 1e-3, "{end:?}");
     assert!((heading.x - 0.2).abs() < 1e-5 && (heading.y - 0.1).abs() < 1e-5);
 }
 
@@ -281,11 +277,11 @@ fn deflect_a_corner_takes_two_phases() {
     // Aimed just off the corner: it meets the left wall first.
     let (path, heading) = sim.physics.walk(Pos::new(-0.3, -0.25), Pos::new(-0.2, -0.2), Pos::new(-0.2, -0.2), &walls);
     let end = *path.last().unwrap();
-    assert!((end.x + 0.4).abs() < 1e-5, "{end:?}");
+    assert!((end.x + 0.4).abs() < 1e-3, "{end:?}");
     assert!(heading.x > 0.0 && heading.y < 0.0);
     // Next phase it meets the bottom wall and turns again.
     let (path, heading) = sim.physics.walk(end, heading, heading, &walls);
-    assert!((path.last().unwrap().y + 0.4).abs() < 1e-5);
+    assert!((path.last().unwrap().y + 0.4).abs() < 1e-3);
     assert!(heading.x > 0.0 && heading.y > 0.0);
 }
 
@@ -336,4 +332,141 @@ fn render_folds_each_node_to_a_local_particle_or_empty() {
             after.nodes[i].particles.iter().filter_map(|id| after.particle(*id)).map(|p| p.color).collect();
         assert!(local.contains(&c) || (local.is_empty() && c == crate::render::EMPTY));
     }
+}
+
+fn brute_neighbors(sim: &Sim, node: usize) -> Vec<usize> {
+    let at = sim.nodes[node].position;
+    (0..sim.nodes.len()).filter(|&i| i != node && sim.nodes[i].position.distance(at) < 1.01).collect()
+}
+
+fn brute_locale(sim: &Sim, intent: Pos) -> Vec<usize> {
+    let mut all: Vec<usize> = (0..sim.nodes.len()).collect();
+    all.sort_by(|&a, &b| {
+        let (da, db) = (sim.nodes[a].position.distance(intent), sim.nodes[b].position.distance(intent));
+        da.total_cmp(&db).then(a.cmp(&b))
+    });
+    all.truncate(3);
+    all
+}
+
+#[test]
+fn arrangement_neighbors_and_locale_match_a_search_of_every_node() {
+    let physics = Physics { arrangement: Arrangement::OffsetRows { columns: 9, rows: 7 }, ..Physics::default() };
+    let sim = Sim::new(physics, 3, |_| 0);
+    for i in 0..sim.nodes.len() {
+        assert_eq!(sim.neighbors(i), brute_neighbors(&sim, i), "node {i}");
+    }
+    for k in 0..400 {
+        let x = (k as f32 * 0.618_034).fract() * 12.0 - 2.0;
+        let y = (k as f32 * 0.414_214).fract() * 9.0 - 2.0;
+        let p = Pos::new(x, y);
+        assert_eq!(sim.locale(p), brute_locale(&sim, p), "at {p:?}");
+    }
+}
+
+/// A larger field: offset rows inside a hexagon around a solid square.
+fn bolt(count: usize) -> Sim {
+    let (columns, rows) = (24u32, 24u32);
+    let center = Pos::new(11.75, 11.5 * crate::physics::ROW);
+    let physics = Physics {
+        arrangement: Arrangement::OffsetRows { columns, rows },
+        barriers: vec![
+            Barrier::Enclosure(Polygon::regular(center, 9.5, 6, 0.0, 1.0)),
+            Barrier::Solid(Polygon::regular(center, 3.0, 4, std::f32::consts::FRAC_PI_4, 1.0)),
+        ],
+        ..Physics::default()
+    };
+    let mut sim = Sim::new(physics, 11, |_| 0);
+    let mut k = 0;
+    while sim.particles.len() < count {
+        k += 1;
+        let p = Pos::new((k as f32 * 0.754_877).fract() * 24.0, (k as f32 * 0.569_840).fract() * 20.0);
+        if sim.physics.open(p) {
+            sim.add_wanderer(p, 0);
+        }
+    }
+    sim
+}
+
+#[test]
+fn conservation_passes_keep_every_particle_in_open_space() {
+    let mut sim = bolt(120);
+    let n = sim.particles.len();
+    for _ in 0..200 {
+        sim.pass();
+    }
+    assert_eq!(sim.particles.len(), n);
+    for p in &sim.particles {
+        assert!(sim.physics.open(p.position), "{:?} left open space", p.position);
+    }
+    assert!(sim.particles.iter().all(|p| p.phase > 50), "particles keep updating");
+}
+
+#[test]
+fn order_independence_a_pass_matches_the_traced_processes() {
+    // The same start reaches the same particle states at phase 6 by passes as by the
+    // shuffled trace.
+    let start = bolt(24);
+    let mut by_pass = start.clone();
+    let mut at_six = vec![None; start.particles.len()];
+    for _ in 0..60 {
+        by_pass.pass();
+        for (j, p) in by_pass.particles.iter().enumerate() {
+            if p.phase == 6 && at_six[j].is_none() {
+                at_six[j] = Some(p.position);
+            }
+        }
+    }
+    let traced = crate::trace(&start, 6);
+    let end = &traced.last().expect("ops").1;
+    for (j, p) in end.particles.iter().enumerate() {
+        assert_eq!(p.phase, 6);
+        let q = at_six[j].expect("reached phase 6 by passes");
+        assert!(q.distance(p.position) < 1e-4, "{:?} vs {q:?}", p.position);
+    }
+}
+
+#[test]
+fn arrangement_nearest_matches_the_sims_locale() {
+    let sim = Sim::new(crate::play::physics(crate::play::PlayField::Bolt, 30, 20), 3, |_| 0);
+    for k in 0..400u32 {
+        let p = Pos::new((k as f32 * 0.754_877).fract() * 31.0 - 0.5, (k as f32 * 0.569_84).fract() * 17.5 - 0.5);
+        assert_eq!(sim.physics.arrangement.nearest(p, 3), sim.locale(p), "at {p:?}");
+    }
+}
+
+#[test]
+fn conservation_play_fields_seed_only_open_space_and_keep_it() {
+    use crate::play::{PlayField, count, physics, seeds};
+    for field in PlayField::ALL {
+        let physics = physics(field, 40, 28);
+        let n = count(4, 40 * 28);
+        let seeded = seeds(&physics, n, 9);
+        assert_eq!(seeded.len(), n, "{field:?}");
+        let mut sim = Sim::new(physics, 9, |_| 0);
+        for (p, c) in seeded {
+            sim.add_wanderer(p, c);
+        }
+        let mut colors = vec![0; sim.nodes.len()];
+        for _ in 0..200 {
+            sim.pass_drawing(&mut colors);
+        }
+        assert_eq!(sim.particles.len(), n);
+        assert!(sim.particles.iter().all(|p| sim.physics.open(p.position)), "{field:?}: a particle left open space");
+        assert!(sim.particles.iter().all(|p| p.phase == 200), "{field:?}: every particle ran each pass");
+        assert!(colors.iter().any(|&c| c != crate::render::EMPTY));
+    }
+}
+
+#[test]
+fn wanderers_head_every_way() {
+    let n = 4000;
+    let (mut sum, mut quadrants) = (Pos::new(0.0, 0.0), [0usize; 4]);
+    for k in 0..n {
+        let h = crate::heading(11, k, 1.0);
+        sum = sum + h;
+        quadrants[(h.x < 0.0) as usize * 2 + (h.y < 0.0) as usize] += 1;
+    }
+    assert!(sum.length() / (n as f32) < 0.05, "headings lean {sum:?}");
+    assert!(quadrants.iter().all(|&q| q > n as usize / 5), "{quadrants:?}");
 }

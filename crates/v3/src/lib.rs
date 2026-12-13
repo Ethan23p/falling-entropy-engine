@@ -16,8 +16,10 @@ mod id;
 mod node;
 mod particle;
 mod physics;
+pub mod play;
 mod pos;
 pub mod render;
+mod run;
 mod sim;
 mod update;
 
@@ -25,9 +27,10 @@ pub use capability::{Capability, Entity, Op, trace};
 pub use id::{Id, Kind};
 pub use node::{Effect, Feedback, Field, Intention, Node};
 pub use particle::Particle;
-pub use physics::{Arrangement, Barrier, Bounds, Contact, Physics};
+pub use physics::{Arrangement, Barrier, Contact, Edge, Physics, Polygon, ROW};
 pub use pos::Pos;
-pub use sim::Sim;
+pub use run::Pass;
+pub use sim::{Sim, heading};
 pub use update::Step;
 
 #[cfg(test)]

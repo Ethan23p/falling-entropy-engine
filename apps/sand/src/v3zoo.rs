@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Pointer, Screen, Shapes, rgba};
-use v3::{Arrangement, Barrier, Bounds, Capability, Entity, Id, Op, Physics, Pos, Sim, Step};
+use v3::{Arrangement, Barrier, Capability, Entity, Id, Op, Physics, Pos, Sim, Step};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -293,11 +293,7 @@ impl Default for Zoo3 {
 fn scene() -> Sim {
     let physics = Physics {
         arrangement: Arrangement::OffsetRows { columns: 2, rows: 2 },
-        barriers: vec![Barrier::Bounds(Bounds {
-            min: Pos::new(-0.45, -0.45),
-            max: Pos::new(1.95, 1.32),
-            restitution: 1.0,
-        })],
+        barriers: vec![Barrier::bounds(Pos::new(-0.45, -0.45), Pos::new(1.95, 1.32), 1.0)],
         ..Physics::default()
     };
     let mut sim = Sim::new(physics, 20_261_210, |i| NODE_COLORS[i % NODE_COLORS.len()]);
@@ -567,9 +563,9 @@ impl Zoo3 {
         let view = Rect::new(Vec2::splat(g), Vec2::new(width, scrub.min.y - 2.0 * g));
         // Fit the bounds, or else the nodes padded by their fields' reach.
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        for Barrier::Bounds(b) in &self.sim.physics.barriers {
-            lo = lo.min(Vec2::new(b.min.x, b.min.y) - Vec2::splat(0.08));
-            hi = hi.max(Vec2::new(b.max.x, b.max.y) + Vec2::splat(0.08));
+        for c in self.sim.physics.barriers.iter().flat_map(|b| &b.polygon().corners) {
+            lo = lo.min(Vec2::new(c.x, c.y) - Vec2::splat(0.08));
+            hi = hi.max(Vec2::new(c.x, c.y) + Vec2::splat(0.08));
         }
         for n in self.sim.nodes.iter().filter(|_| self.sim.physics.barriers.is_empty()) {
             let reach = n.fields.iter().map(|f| f.reach).fold(0.3, f32::max) * 0.8;
@@ -866,9 +862,12 @@ impl Zoo3 {
 
     /// The outer bounds: the barrier around everything.
     fn draw_bounds(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        for Barrier::Bounds(b) in &self.world().physics.barriers {
-            let (lo, hi) = (to_screen(a, b.min), to_screen(a, b.max));
-            shapes.rect((lo + hi) * 0.5, hi - lo, rgba(BACKDROP, 0.0)).outline(s.em(0.12), rgba(MUTED, 0.7));
+        for b in &self.world().physics.barriers {
+            let corners = &b.polygon().corners;
+            for (k, &c) in corners.iter().enumerate() {
+                let next = corners[(k + 1) % corners.len()];
+                overlay::line(shapes, to_screen(a, c), to_screen(a, next), s.em(0.12), rgba(MUTED, 0.7));
+            }
         }
     }
 
