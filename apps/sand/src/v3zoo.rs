@@ -166,7 +166,7 @@ const TREE: [Entry; 35] = [
         Item::Cap(Capability::AdvanceLocalPhase),
         1,
         "advance local phase",
-        "advance local phase",
+        "advance local",
         "Run by particles. Lit: its badge.",
     ),
     e(
@@ -405,9 +405,27 @@ impl Zoo3 {
         }
     }
 
-    /// The scrubbed operation.
+    /// The scrubbed operation (expanded only: collapsed, the scrubber steps whole phases).
     fn op(&self) -> Option<Op> {
+        if !self.expanded {
+            return None;
+        }
         self.scrub.map(|k| self.trace[k].0)
+    }
+
+    /// The trace's lowest phase.
+    fn base(&self) -> u32 {
+        self.trace.iter().map(|t| t.0.phase).min().unwrap_or(0)
+    }
+
+    /// The band (0..3) an operation falls in.
+    fn band(&self, k: usize) -> u32 {
+        (self.trace[k].0.phase - self.base()).min(BANDS - 1)
+    }
+
+    /// The end of band `b`: the operation after which every entity has run that phase.
+    fn band_end(&self, b: u32) -> Option<usize> {
+        (0..self.trace.len()).rev().find(|&k| self.band(k) == b)
     }
 
     fn entity(&self) -> Item {
@@ -531,6 +549,10 @@ impl Zoo3 {
         if a.scrub.contains(p) {
             if self.scrub_toggle(a).contains(p) {
                 self.expanded = !self.expanded;
+                // Collapsing keeps the phase, at its end.
+                if !self.expanded {
+                    self.scrub = self.scrub.and_then(|k| self.band_end(self.band(k)));
+                }
             } else {
                 self.scrub_to(p.x, a);
             }
@@ -538,7 +560,10 @@ impl Zoo3 {
         }
         let hit = self.hits.borrow().iter().find(|(r, _)| r.contains(p)).map(|h| h.1);
         if let Some(item) = hit {
-            self.scrub = None;
+            // Movement runs the live sim; everything else keeps the scrubbed state.
+            if entity_of(item) == Item::Movement {
+                self.scrub = None;
+            }
             match item {
                 Item::RunStep => self.run_step(),
                 Item::Reset => {
@@ -615,6 +640,14 @@ impl Zoo3 {
     fn scrub_to(&mut self, x: f32, a: &Areas) {
         let track = self.scrub_track(a);
         let t = ((x - track.min.x) / track.size.x).clamp(0.0, 1.0);
+        if !self.expanded {
+            // Collapsed: the nearest phase, at its end; the selection stays.
+            let b = ((t * BANDS as f32) as u32).min(BANDS - 1);
+            if let Some(k) = self.band_end(b) {
+                self.scrub = Some(k);
+            }
+            return;
+        }
         let Some(k) =
             (0..self.marks.len()).min_by(|&i, &j| (self.marks[i] - t).abs().total_cmp(&(self.marks[j] - t).abs()))
         else {
@@ -860,13 +893,13 @@ impl Zoo3 {
         let y = r.min.y + s.em(0.9);
         let (left, right) = (Vec2::new(track.min.x, y), Vec2::new(track.max().x, y));
         overlay::line(shapes, left, right, s.em(0.08), rgba(MUTED, 0.7));
-        let base = self.trace.iter().map(|t| t.0.phase).min().unwrap_or(0);
+        let base = self.base();
         for b in 0..=BANDS {
             let x = x_at(b as f32 / BANDS as f32);
             let h = s.em(0.25);
             overlay::line(shapes, Vec2::new(x, y - h), Vec2::new(x, y + h), s.em(0.04), rgba(MUTED, 0.6));
         }
-        let current = self.op().map(|op| op.phase);
+        let current = self.scrub.map(|k| base + self.band(k));
         for b in 0..BANDS {
             let x = x_at((b as f32 + 0.5) / BANDS as f32);
             let h = s.em(0.4);
@@ -882,7 +915,10 @@ impl Zoo3 {
             .outline(s.em(0.06), rgba(NOTE_INK, 0.85));
         shapes.text(t.center(), s.em(0.9), if self.expanded { "-" } else { "+" }, rgba(NOTE_INK, 1.0));
         let pulse = overlay::pulse(self.time);
-        let handle = self.scrub.map(|k| x_at(self.marks[k]));
+        let handle = match self.expanded {
+            true => self.scrub.map(|k| x_at(self.marks[k])),
+            false => self.scrub.map(|k| x_at((self.band(k) as f32 + 0.5) / BANDS as f32)),
+        };
         if self.expanded {
             let nodes = self.sim.nodes.len();
             let lane = |e: Entity| match e {
@@ -936,7 +972,7 @@ impl Zoo3 {
 
     /// The menu as a tree at text size `size`: each entity on the left, its properties flowing
     /// beside it. None if it overflows the bucket.
-    fn menu_layout(&self, shapes: &Shapes, m: Rect, size: f32) -> Option<Vec<(Rect, Item)>> {
+    fn menu_layout(&self, shapes: &Shapes, m: Rect, size: f32, strict: bool) -> Option<Vec<(Rect, Item)>> {
         let pad = size * 0.7;
         let gap = size * 0.4;
         let h = size * 1.6;
@@ -955,13 +991,13 @@ impl Zoo3 {
                     x = indent;
                     y += h + gap * 0.6;
                 }
-                if indent + w > right {
+                if strict && indent + w > right {
                     return None;
                 }
                 chips.push((Rect::new(Vec2::new(x, y - h * 0.5), Vec2::new(w, h)), item));
                 x += w + gap;
             }
-            if y + h * 0.5 > m.max().y - pad * 0.4 {
+            if strict && y + h * 0.5 > m.max().y - pad * 0.4 {
                 return None;
             }
             y += h + gap * 1.4;
@@ -972,7 +1008,7 @@ impl Zoo3 {
     /// The strip's one text size: the largest that fits the menu's tree in its bucket.
     fn strip_size(&self, shapes: &Shapes, a: &Areas) -> f32 {
         let mut size = a.size;
-        while size > a.size * 0.4 && self.menu_layout(shapes, a.menu, size).is_none() {
+        while size > a.size * 0.25 && self.menu_layout(shapes, a.menu, size, true).is_none() {
             size *= 0.94;
         }
         size
@@ -982,7 +1018,11 @@ impl Zoo3 {
         let m = a.menu;
         shapes.rounded_rect(m.center(), m.size, s.em(0.5), rgba(PANEL, 0.94)).outline(s.em(0.05), rgba(MUTED, 0.4));
         let entity = self.entity();
-        let chips = self.menu_layout(shapes, m, size).unwrap_or_default();
+        // Strictly fitted if it can be; else at the smallest size, overflowing rather than empty.
+        let chips = self
+            .menu_layout(shapes, m, size, true)
+            .or_else(|| self.menu_layout(shapes, m, size, false))
+            .unwrap_or_default();
         // The tree's branches: a rule from each entity to its properties.
         for (r, item) in &chips {
             if ENTITIES.contains(item) {
@@ -1049,6 +1089,9 @@ impl Zoo3 {
         f.text(shapes, &title, size, INK);
         if let (Some(k), Some(op)) = (self.scrub, self.op()) {
             let line = format!("operation {} of {}, at phase {}", k + 1, self.trace.len(), op.phase);
+            f.text(shapes, &line, size * 0.85, overlay::pulse(self.time));
+        } else if let Some(k) = self.scrub {
+            let line = format!("end of phase {}", self.base() + self.band(k));
             f.text(shapes, &line, size * 0.85, overlay::pulse(self.time));
         }
         f.y += size * 0.2;
