@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Pointer, Screen, Shapes, rgba};
-use v3::{Arrangement, Capability, Entity, Id, Op, Physics, Pos, Sim, Step};
+use v3::{Arrangement, Bounds, Capability, Entity, Id, Op, Physics, Pos, Sim, Step};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -92,11 +92,17 @@ const TREE: [Entry; 35] = [
         1,
         "feedback for local particles",
         "feedback",
-        "Arrows from each particle to the position the node proposes for it (a ring), and a thin line on to the node.",
+        "At each barrier the node reports for a particle: a stroke along the barrier, a tick toward open space, and a thin line on to the node.",
     ),
     e(Item::Field, 0, "field", "field", "Soft regions around each node, one per field, fading to their reach."),
     e(Item::FieldEffect, 1, "effect", "effect", "Dots drifting through each region along its effect."),
-    e(Item::Particle, 0, "Particle", "Particle", "Five particles. Tap one to see its tags."),
+    e(
+        Item::Particle,
+        0,
+        "Particle",
+        "Particle",
+        "Five particles inside the outer bounds. A thin line shows where each will travel once its local nodes are ready. Tap one to see its tags.",
+    ),
     e(Item::ParticleId, 1, "ID", "ID", "The name below each particle."),
     e(Item::ParticlePosition, 1, "position", "position", "Each particle's x, y, written below it."),
     e(Item::ParticleColor, 1, "color", "color", "The particle's dot."),
@@ -113,7 +119,7 @@ const TREE: [Entry; 35] = [
         1,
         "feedback from local nodes",
         "feedback",
-        "Rings at each proposal the particle gathered, each joined to its node.",
+        "The barriers its nodes reported for its last move, marked the same way, each joined to its node.",
     ),
     e(Item::ParticleIntention, 1, "intention", "intention", "The arrow from each particle."),
     e(Item::ParticleAge, 1, "age", "age", "Written below each particle."),
@@ -267,27 +273,32 @@ impl Default for Zoo3 {
 
 /// Four nodes, several fields each, and a few particles at phase 0, one node a phase behind.
 fn scene() -> Sim {
-    let physics = Physics { arrangement: Arrangement::OffsetRows { columns: 2, rows: 2 }, ..Physics::default() };
+    let physics = Physics {
+        arrangement: Arrangement::OffsetRows { columns: 2, rows: 2 },
+        bounds: Some(Bounds { min: Pos::new(-0.45, -0.45), max: Pos::new(1.95, 1.32), restitution: 1.0 }),
+        ..Physics::default()
+    };
     let mut sim = Sim::new(physics, 20_261_210, |i| NODE_COLORS[i % NODE_COLORS.len()]);
     let fields: [&[(f32, f32, f32)]; 4] = [
-        &[(0.1, 0.04, 0.9), (0.0, -0.08, 0.55)],
-        &[(-0.06, 0.08, 0.95), (0.09, 0.0, 0.7), (0.0, -0.05, 0.45)],
-        &[(0.07, -0.07, 0.8)],
-        &[(-0.1, 0.0, 0.9), (0.03, 0.09, 0.55)],
+        &[(0.025, 0.01, 0.9), (0.0, -0.02, 0.55)],
+        &[(-0.015, 0.02, 0.95), (0.022, 0.0, 0.7), (0.0, -0.012, 0.45)],
+        &[(0.018, -0.018, 0.8)],
+        &[(-0.025, 0.0, 0.9), (0.008, 0.022, 0.55)],
     ];
     for (node, list) in fields.iter().enumerate() {
         for &(x, y, reach) in *list {
             sim.add_field(node, Pos::new(x, y), reach);
         }
     }
-    for &(x, y, dx, dy, color) in &[
-        (0.2, 0.15, 0.12, 0.08, 0xdeb76e),
-        (0.85, 0.3, -0.12, 0.1, 0x2a69c5),
-        (1.2, 0.7, 0.04, -0.12, 0xdeb76e),
-        (0.55, 0.55, 0.14, 0.0, 0x9aa6c8),
-        (1.4, 0.15, -0.04, 0.12, 0x2a69c5),
+    // Random headings at a quarter of a node spacing per phase.
+    for &(x, y, color) in &[
+        (0.2, 0.15, 0xdeb76e),
+        (0.85, 0.3, 0x2a69c5),
+        (1.2, 0.7, 0xdeb76e),
+        (0.55, 0.55, 0x9aa6c8),
+        (1.4, 0.15, 0x2a69c5),
     ] {
-        sim.add_particle(Pos::new(x, y), color, Pos::new(dx, dy));
+        sim.add_wanderer(Pos::new(x, y), color);
     }
     for (i, phase) in [1, 0, 1, 1].into_iter().enumerate() {
         sim.nodes[i].phase = phase;
@@ -532,9 +543,13 @@ impl Zoo3 {
         let scrub_h = s.em(2.4) + if self.expanded { lanes * s.em(0.62) + s.em(0.3) } else { 0.0 };
         let scrub = Rect::new(Vec2::new(g, top - g - scrub_h), Vec2::new(menu_w, scrub_h));
         let view = Rect::new(Vec2::splat(g), Vec2::new(width, scrub.min.y - 2.0 * g));
-        // Fit the nodes, padded by their fields' reach.
+        // Fit the bounds, or else the nodes padded by their fields' reach.
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        for n in &self.sim.nodes {
+        if let Some(b) = self.sim.physics.bounds {
+            lo = Vec2::new(b.min.x, b.min.y) - Vec2::splat(0.08);
+            hi = Vec2::new(b.max.x, b.max.y) + Vec2::splat(0.08);
+        }
+        for n in self.sim.nodes.iter().filter(|_| self.sim.physics.bounds.is_none()) {
             let reach = n.fields.iter().map(|f| f.reach).fold(0.3, f32::max) * 0.8;
             let p = Vec2::new(n.position.x, n.position.y);
             lo = lo.min(p - Vec2::splat(reach));
@@ -704,6 +719,7 @@ impl Zoo3 {
     pub fn draw(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         shapes.rect(s.size * 0.5, s.size, rgba(BACKDROP, 1.0));
         self.draw_fields(shapes, a, s);
+        self.draw_bounds(shapes, a, s);
         self.draw_lines(shapes, a, s);
         self.draw_nodes(shapes, a, s);
         self.draw_particles(shapes, a, s);
@@ -769,9 +785,7 @@ impl Zoo3 {
                     continue;
                 }
                 for f in n.feedback.iter().filter(|f| followed(f.particle)) {
-                    if let Some(p) = sim.particle(f.particle) {
-                        self.proposal(shapes, a, s, p.position, f.position, Some(n.position), color);
-                    }
+                    self.contacts(shapes, a, s, &f.contacts, n.position, color);
                 }
             }
         }
@@ -789,8 +803,22 @@ impl Zoo3 {
             if self.on(Item::ParticleFeedback) {
                 let color = self.lit(Item::ParticleFeedback).unwrap_or(INK);
                 for f in &p.feedback {
-                    let from = sim.node_index(f.node).map(|n| sim.nodes[n].position);
-                    self.proposal(shapes, a, s, p.position, f.position, from, color);
+                    if let Some(n) = sim.node_index(f.node) {
+                        self.contacts(shapes, a, s, &f.contacts, sim.nodes[n].position, color);
+                    }
+                }
+            }
+            // Where it will travel once its local nodes are ready, deflecting off what they report.
+            if self.full(Item::Particle)
+                && let Some(path) = sim.plan(j)
+            {
+                let color = self.lit(Item::ParticlePosition).unwrap_or(p.color);
+                for w in path.windows(2) {
+                    overlay::line(shapes, to_screen(a, w[0]), to_screen(a, w[1]), s.em(0.05), rgba(color, 0.5));
+                }
+                if let Some(end) = path.last() {
+                    let at = to_screen(a, *end);
+                    shapes.circle(at, s.em(0.14), rgba(color, 0.0)).outline(s.em(0.04), rgba(color, 0.6));
                 }
             }
             if self.full(Item::Particle) {
@@ -800,16 +828,26 @@ impl Zoo3 {
         }
     }
 
-    /// A proposal: a subtle arrow from the particle to the proposed position, ringed, and a thin
-    /// line on to the node it came from.
-    #[allow(clippy::too_many_arguments)]
-    fn proposal(&self, shapes: &mut Shapes, a: &Areas, s: Screen, at: Pos, to: Pos, node: Option<Pos>, color: u32) {
-        let (p, q) = (to_screen(a, at), to_screen(a, to));
-        overlay::arrow(shapes, p, q, s.em(0.06), rgba(color, 0.55));
-        shapes.circle(q, s.em(0.28), rgba(color, 0.0)).outline(s.em(0.05), rgba(color, 0.7));
-        if let Some(n) = node {
-            overlay::line(shapes, q, to_screen(a, n), s.em(0.03), rgba(color, 0.35));
+    /// Barriers a node reports: at each contact, a short stroke along the barrier with a tick
+    /// toward its open side, and a thin line on to the node.
+    fn contacts(&self, shapes: &mut Shapes, a: &Areas, s: Screen, contacts: &[v3::Contact], node: Pos, color: u32) {
+        for c in contacts {
+            let at = to_screen(a, c.point);
+            let n = Vec2::new(c.normal.x, c.normal.y);
+            let along = n.perp() * s.em(0.7);
+            overlay::line(shapes, at - along, at + along, s.em(0.1), rgba(color, 0.9));
+            overlay::line(shapes, at, at + n * s.em(0.4), s.em(0.05), rgba(color, 0.9));
+            overlay::line(shapes, at, to_screen(a, node), s.em(0.03), rgba(color, 0.35));
         }
+    }
+
+    /// The outer bounds: the barrier around everything.
+    fn draw_bounds(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
+        let Some(b) = self.world().physics.bounds else {
+            return;
+        };
+        let (lo, hi) = (to_screen(a, b.min), to_screen(a, b.max));
+        shapes.rect((lo + hi) * 0.5, hi - lo, rgba(BACKDROP, 0.0)).outline(s.em(0.12), rgba(MUTED, 0.7));
     }
 
     fn draw_nodes(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
@@ -1219,7 +1257,7 @@ impl Zoo3 {
                 rows.push((Item::NodeParticles, "particles", n.particles.iter().map(|p| p.name()).collect()));
                 let list = n.intentions.iter().map(|i| format!("{}@{}: {}", i.particle.name(), i.phase, pt(i.target)));
                 rows.push((Item::NodeIntentions, "intentions", list.collect()));
-                let list = n.feedback.iter().map(|f| format!("{}@{}: {}", f.particle.name(), f.phase, pt(f.position)));
+                let list = n.feedback.iter().map(|f| format!("{}@{}: {}", f.particle.name(), f.phase, ahead(f)));
                 rows.push((Item::NodeFeedback, "feedback", list.collect()));
                 let neighbors = sim.neighbors(i).into_iter().map(|k| {
                     let m = &sim.nodes[k];
@@ -1235,7 +1273,7 @@ impl Zoo3 {
                 rows.push((Item::ParticleColor, "color", vec![format!("#{:06x}", p.color)]));
                 rows.push((Item::ParticlePhase, "phase", vec![p.phase.to_string()]));
                 rows.push((Item::ParticleNodes, "vicinity", p.nodes.iter().map(|n| n.name()).collect()));
-                let list = p.feedback.iter().map(|f| format!("{}@{}: {}", f.node.name(), f.phase, pt(f.position)));
+                let list = p.feedback.iter().map(|f| format!("{}@{}: {}", f.node.name(), f.phase, ahead(f)));
                 rows.push((Item::ParticleFeedback, "feedback", list.collect()));
                 rows.push((Item::ParticleIntention, "intention", vec![pt(p.intention)]));
                 rows.push((Item::ParticleAge, "age", vec![p.age.to_string()]));
@@ -1253,7 +1291,7 @@ impl Zoo3 {
                         node.feedback
                             .iter()
                             .filter(|f| f.particle == p.id)
-                            .map(|f| format!("feedback @{}: {}", f.phase, pt(f.position))),
+                            .map(|f| format!("feedback @{}: {}", f.phase, ahead(f))),
                     );
                     let label = if self.slept(node.id) { "local node (zz)" } else { "local node" };
                     rows.push((Item::NodeFeedback, label, std::iter::once(node.id.name()).chain(items).collect()));
@@ -1337,6 +1375,19 @@ impl Flow {
         }
         self.y += h;
     }
+}
+
+/// A feedback's content in words: clear, or where each barrier is.
+fn ahead(f: &v3::Feedback) -> String {
+    let mut parts: Vec<String> =
+        f.contacts.iter().map(|c| format!("barrier at {:.2}, {:.2}", c.point.x, c.point.y)).collect();
+    if parts.is_empty() {
+        parts.push("clear".into());
+    }
+    if f.push.length() > 1e-6 {
+        parts.push(format!("push {:.2}, {:.2}", f.push.x, f.push.y));
+    }
+    parts.join("; ")
 }
 
 /// An item's name with its entity, e.g. "particle phase".

@@ -41,6 +41,15 @@ impl Sim {
         id
     }
 
+    /// Adds a particle at `position` with a random heading at the physics' speed: the angle comes
+    /// from its ID.
+    pub fn add_wanderer(&mut self, position: Pos, color: u32) -> Id {
+        let id = Id::new(Kind::Particle, self.particles.len() as u32, self.seed);
+        let angle = (id.0 as u64 >> 11) as f32 / (1u64 << 53) as f32 * std::f32::consts::TAU;
+        let s = self.physics.speed;
+        self.add_particle(position, color, Pos::new(angle.cos() * s, angle.sin() * s))
+    }
+
     /// A node's neighbors: the nodes adjacent to it.
     pub fn neighbors(&self, node: usize) -> Vec<usize> {
         let at = self.nodes[node].position;
@@ -73,8 +82,10 @@ impl Sim {
         let id = self.nodes[node].id;
         let local: Vec<&Particle> = published.particles.iter().filter(|p| p.nodes.contains(&id)).collect();
         let particles = local.iter().map(|p| p.id).collect();
-        let intentions =
-            local.iter().map(|p| Intention { particle: p.id, phase: p.phase, target: p.intention }).collect();
+        let intentions = local
+            .iter()
+            .map(|p| Intention { particle: p.id, phase: p.phase, from: p.position, target: p.intention })
+            .collect();
         let n = &mut self.nodes[node];
         n.particles = particles;
         n.intentions = intentions;
