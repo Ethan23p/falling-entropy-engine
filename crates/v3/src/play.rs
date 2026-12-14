@@ -89,3 +89,20 @@ pub fn seeds(physics: &Physics, count: usize, seed: u64) -> Vec<(Pos, u32)> {
     }
     out
 }
+
+/// v03.02: a play field as which nodes exist (`hosted`), seeded with `count` particles.
+pub fn world(field: PlayField, columns: u32, rows: u32, count: usize, seed: u64) -> crate::hosted::World {
+    let physics = physics(field, columns, rows);
+    let speed = physics.speed;
+    let seeded: Vec<crate::hosted::Particle> = seeds(&physics, count, seed)
+        .into_iter()
+        .enumerate()
+        .map(|(k, (position, color))| crate::hosted::Particle {
+            position,
+            heading: crate::heading(seed, k as u32, speed),
+            color,
+            phase: 0,
+        })
+        .collect();
+    crate::hosted::World::new(columns, rows, |p| physics.open(p), &seeded)
+}

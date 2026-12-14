@@ -470,3 +470,63 @@ fn wanderers_head_every_way() {
     assert!(sum.length() / (n as f32) < 0.05, "headings lean {sum:?}");
     assert!(quadrants.iter().all(|&q| q > n as usize / 5), "{quadrants:?}");
 }
+
+mod hosted {
+    use crate::Pos;
+    use crate::hosted::{Particle, World};
+    use crate::play::{PlayField, count, world};
+
+    fn brute(w: &World, p: Pos) -> Vec<usize> {
+        let mut all: Vec<usize> = (0..w.nodes()).collect();
+        let d = |i: usize| {
+            let o = w.position(i) - p;
+            o.dot(o)
+        };
+        all.sort_by(|&a, &b| d(a).total_cmp(&d(b)).then(a.cmp(&b)));
+        all.truncate(3);
+        all
+    }
+
+    #[test]
+    fn locale_by_arithmetic_matches_a_search_of_every_node() {
+        let w = World::new(20, 16, |_| true, &[]);
+        for k in 0..20_000 {
+            let p = Pos::new((k as f32 * 0.618_034).fract() * 19.5, (k as f32 * 0.414_214).fract() * 15.0 * 0.866);
+            assert_eq!(w.locale(p).to_vec(), brute(&w, p), "at {p:?}");
+        }
+    }
+
+    #[test]
+    fn conservation_every_particle_stays_held_by_its_nearest_existing_node() {
+        for field in PlayField::ALL {
+            let mut w = world(field, 40, 28, count(4, 40 * 28), 9);
+            let n = w.total();
+            assert!(n > 2000, "{field:?}: {n}");
+            for pass in 0..300 {
+                if pass == 50 {
+                    for k in 0..30 {
+                        let heading = crate::heading(1, k, 0.25);
+                        w.arrive(Particle {
+                            position: Pos::new(12.0, 12.0),
+                            heading,
+                            color: 0xffffff,
+                            phase: w.phase[0],
+                        });
+                    }
+                }
+                w.pass();
+                let expected = n + if pass >= 50 { 30 } else { 0 };
+                assert_eq!(w.total(), expected, "{field:?}: after pass {pass}");
+            }
+            for i in 0..w.nodes() {
+                for p in &w.particles[w.start[i] as usize..(w.start[i] + w.count[i]) as usize] {
+                    assert_eq!(w.home(p.position), i, "{field:?}");
+                    assert!(w.present[i], "{field:?}: a particle held where no node exists");
+                }
+            }
+            let phases: std::collections::BTreeSet<u32> = w.particles.iter().map(|p| p.phase).collect();
+            assert_eq!(phases.into_iter().collect::<Vec<_>>(), vec![300], "{field:?}: every particle ran each pass");
+            assert!(w.colors.iter().any(|&c| c != crate::hosted::EMPTY));
+        }
+    }
+}

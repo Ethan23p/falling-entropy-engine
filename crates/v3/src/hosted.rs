@@ -1,0 +1,285 @@
+//! v03.02: particles held by the nodes. A particle's data lives with the node it's nearest, its
+//! host; there is no separate particle store and no IDs. Nodes and particles juggle continuous
+//! positions:
+//! - a **particle** runs its own step once its local nodes have caught up to its phase: it reads
+//!   their fields, settles its heading, moves, and advances its phase;
+//! - a **node** sees a particle coming because the particle sits in a neighbour and its position
+//!   now lies nearest this node: each node pulls in exactly those, from itself and its six
+//!   neighbours. It folds its colour from the particles whose locale holds it, and advances its
+//!   phase when no neighbour is behind.
+//!
+//! The play field is which nodes exist. A node missing a neighbour in some direction is an outer
+//! bound: its field (static, from the lattice alone) turns back particles heading out.
+//!
+//! Each node's particles sit together in one array, in node order (`start`, `count`); a pass
+//! rebuilds it from what every node pulled. That's only how memory holds the nodes' sets.
+
+use crate::Pos;
+use crate::physics::ROW;
+
+/// A particle: a position, the step it keeps taking, a colour and its phase.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Particle {
+    pub position: Pos,
+    pub heading: Pos,
+    pub color: u32,
+    pub phase: u32,
+}
+
+/// The colour of a node with no local particles.
+pub const EMPTY: u32 = 0x161a22;
+
+/// The nodes of a play field, with the particles they hold.
+#[derive(Clone, Debug)]
+pub struct World {
+    pub columns: u32,
+    pub rows: u32,
+    /// Constant: which nodes exist, and each node's outer-bound field (the inward normal where
+    /// it's missing neighbours; zero inside).
+    pub present: Vec<bool>,
+    pub bound: Vec<Pos>,
+    /// Live: each node's phase and colour, and its particles: `particles[start..start + count]`.
+    pub phase: Vec<u32>,
+    pub colors: Vec<u32>,
+    pub start: Vec<u32>,
+    pub count: Vec<u32>,
+    pub particles: Vec<Particle>,
+    /// Particles placed from outside (a touch), joining their host on the next pass.
+    arrivals: Vec<Particle>,
+}
+
+/// The six neighbour offsets of node (r, c), in a fixed order: left, right, then the two above
+/// and the two below.
+pub fn around(r: i64, c: i64) -> [(i64, i64); 6] {
+    let lean = if r % 2 == 0 { -1 } else { 0 };
+    [(r, c - 1), (r, c + 1), (r - 1, c + lean), (r - 1, c + lean + 1), (r + 1, c + lean), (r + 1, c + lean + 1)]
+}
+
+/// Where node (r, c) sits, on the lattice or off it.
+pub fn spot(r: i64, c: i64) -> Pos {
+    let shift = if r.rem_euclid(2) == 1 { 0.5 } else { 0.0 };
+    Pos::new(c as f32 + shift, r as f32 * ROW)
+}
+
+/// A colour pick: a node's random draw for the particle at `offset` within neighbour `source`'s
+/// set (0 is the node itself), at its phase. The highest wins.
+pub fn key(node: u32, phase: u32, source: u32, offset: u32) -> u32 {
+    let h = crate::render::hash;
+    h(h(node ^ h(phase)) ^ (source << 24 | offset)) | 1
+}
+
+impl World {
+    /// A field `columns` by `rows` whose nodes exist where `present` says, holding `seeds`
+    /// (each with a heading); seeds whose host doesn't exist are left out.
+    pub fn new(columns: u32, rows: u32, present: impl Fn(Pos) -> bool, seeds: &[Particle]) -> World {
+        let n = (columns * rows) as usize;
+        let present: Vec<bool> =
+            (0..n).map(|i| present(spot((i / columns as usize) as i64, (i % columns as usize) as i64))).collect();
+        let mut w = World {
+            columns,
+            rows,
+            bound: vec![Pos::new(0.0, 0.0); n],
+            present,
+            phase: vec![0; n],
+            colors: vec![EMPTY; n],
+            start: vec![0; n],
+            count: vec![0; n],
+            particles: Vec::new(),
+            arrivals: Vec::new(),
+        };
+        for i in 0..n {
+            w.bound[i] = w.bound_of(i);
+        }
+        // Each seed to its host, in node order.
+        let mut by_host: Vec<Vec<Particle>> = vec![Vec::new(); n];
+        for p in seeds {
+            let h = w.home(p.position);
+            if w.present[h] {
+                by_host[h].push(*p);
+            }
+        }
+        for (i, list) in by_host.into_iter().enumerate() {
+            w.start[i] = w.particles.len() as u32;
+            w.count[i] = list.len() as u32;
+            w.particles.extend(list);
+        }
+        w
+    }
+
+    pub fn nodes(&self) -> usize {
+        (self.columns * self.rows) as usize
+    }
+
+    pub fn position(&self, i: usize) -> Pos {
+        let c = self.columns as usize;
+        spot((i / c) as i64, (i % c) as i64)
+    }
+
+    /// The node at (r, c), if it's on the lattice.
+    fn at(&self, r: i64, c: i64) -> Option<usize> {
+        ((0..self.rows as i64).contains(&r) && (0..self.columns as i64).contains(&c))
+            .then(|| r as usize * self.columns as usize + c as usize)
+    }
+
+    /// A node's existing neighbours, in [`around`]'s order.
+    pub fn neighbors(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        let c = self.columns as usize;
+        around((i / c) as i64, (i % c) as i64).into_iter().filter_map(|(r, c)| self.at(r, c))
+    }
+
+    /// The outer-bound field: from the lattice alone. Each missing neighbour (off the lattice or
+    /// not existing) adds the direction from it to this node; zero for a node with all six.
+    fn bound_of(&self, i: usize) -> Pos {
+        if !self.present[i] {
+            return Pos::new(0.0, 0.0);
+        }
+        let c = self.columns as usize;
+        let (r, col) = ((i / c) as i64, (i % c) as i64);
+        let me = spot(r, col);
+        let mut sum = Pos::new(0.0, 0.0);
+        for (nr, nc) in around(r, col) {
+            if !self.at(nr, nc).is_some_and(|k| self.present[k]) {
+                sum = sum + (me - spot(nr, nc));
+            }
+        }
+        let len = sum.length();
+        if len > 1e-6 { sum * (1.0 / len) } else { sum }
+    }
+
+    /// A point's locale: the three nearest nodes, nearest first (ties by index), on or off the
+    /// field. By arithmetic: the two nodes bracketing it in each of the nearby rows (the triangle
+    /// holding it is among them, and its corners are its three nearest).
+    pub fn locale(&self, p: Pos) -> [usize; 3] {
+        let (columns, rows) = (self.columns as i64, self.rows as i64);
+        let r = (p.y / ROW).floor() as i64;
+        let mut best = [(f32::MAX, usize::MAX); 3];
+        // The rows around it, for points toward the field's edges, where no triangle holds them.
+        for rr in (r - 1).max(0)..=(r + 2).min(rows - 1) {
+            let shift = if rr % 2 == 1 { 0.5 } else { 0.0 };
+            let c = ((p.x - shift).floor() as i64).clamp(0, (columns - 2).max(0));
+            for cc in [c, (c + 1).min(columns - 1)] {
+                let i = (rr * columns + cc) as usize;
+                let off = spot(rr, cc) - p;
+                let d = off.dot(off);
+                let mut at = 3;
+                for s in (0..3).rev() {
+                    if d < best[s].0 || (d == best[s].0 && i < best[s].1) {
+                        at = s;
+                    }
+                }
+                if at < 3 && !best.iter().any(|b| b.1 == i) {
+                    for s in (at + 1..3).rev() {
+                        best[s] = best[s - 1];
+                    }
+                    best[at] = (d, i);
+                }
+            }
+        }
+        [best[0].1, best[1].1, best[2].1]
+    }
+
+    /// The node nearest `p`: its host.
+    pub fn home(&self, p: Pos) -> usize {
+        self.locale(p)[0]
+    }
+
+    /// Check local phases, for a node: it exists and no existing neighbour is behind.
+    fn node_ready(&self, i: usize) -> bool {
+        self.present[i] && self.neighbors(i).all(|k| !self.present[k] || self.phase[k] >= self.phase[i])
+    }
+
+    /// Check local phases, for a particle: every existing local node has caught up to it.
+    fn particle_ready(&self, p: &Particle) -> bool {
+        self.locale(p.position).iter().all(|&k| !self.present[k] || self.phase[k] >= p.phase)
+    }
+
+    /// The particle step: read the local nodes' fields, settle the heading, move. A particle
+    /// heading out past an outer bound turns back off it; it never moves to where no node is.
+    fn step(&self, mut p: Particle) -> Particle {
+        for k in self.locale(p.position) {
+            let n = self.bound[k];
+            if self.present[k] && p.heading.dot(n) < 0.0 {
+                p.heading = p.heading.reflect(n);
+            }
+        }
+        let next = p.position + p.heading;
+        if self.present[self.home(next)] {
+            p.position = next;
+        }
+        p.phase += 1;
+        p
+    }
+
+    /// Places a particle from outside; it joins its host on the next pass, if that node exists,
+    /// at the phase its host reaches then.
+    pub fn arrive(&mut self, mut p: Particle) {
+        let h = self.home(p.position);
+        if self.present[h] {
+            p.phase = self.phase[h] + 1;
+            self.arrivals.push(p);
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.particles.len() + self.arrivals.len()
+    }
+
+    /// One pass: every ready particle steps, then every node pulls in the particles now nearest
+    /// it (from itself, its neighbours, then any arrivals), and every ready node folds its colour
+    /// and advances its phase.
+    pub fn pass(&mut self) {
+        let n = self.nodes();
+        let ready: Vec<bool> = (0..n).map(|i| self.node_ready(i)).collect();
+        // Particles.
+        let stepped: Vec<Particle> =
+            self.particles.iter().map(|p| if self.particle_ready(p) { self.step(*p) } else { *p }).collect();
+        self.particles = stepped;
+        // Nodes: pull, fold.
+        let mut arrivals = std::mem::take(&mut self.arrivals);
+        arrivals.sort_by_key(|p| self.home(p.position));
+        self.arrivals = arrivals;
+        let mut next = Vec::with_capacity(self.total());
+        let (mut start, mut count) = (vec![0u32; n], vec![0u32; n]);
+        for i in 0..n {
+            start[i] = next.len() as u32;
+            if !self.present[i] {
+                continue;
+            }
+            let mut best = 0u32;
+            let mut winner = EMPTY;
+            // Each source keeps its fixed slot number (0 = itself, then `around`'s order), so a
+            // node at the lattice's edge numbers its draws as an inner node does.
+            let c = self.columns as usize;
+            let slots = around((i / c) as i64, (i % c) as i64).map(|(r, c)| self.at(r, c));
+            let sources = std::iter::once(Some(i)).chain(slots).enumerate();
+            for (s, k) in sources.filter_map(|(s, k)| k.map(|k| (s, k))) {
+                let range = self.start[k] as usize..(self.start[k] + self.count[k]) as usize;
+                for (o, p) in self.particles[range].iter().enumerate() {
+                    let local = self.locale(p.position);
+                    if local[0] == i {
+                        next.push(*p);
+                    }
+                    if ready[i] && local.contains(&i) {
+                        let draw = key(i as u32, self.phase[i], s as u32, o as u32);
+                        if draw > best {
+                            best = draw;
+                            winner = p.color;
+                        }
+                    }
+                }
+            }
+            let a = self.arrivals.partition_point(|p| self.home(p.position) < i);
+            let b = self.arrivals.partition_point(|p| self.home(p.position) <= i);
+            next.extend_from_slice(&self.arrivals[a..b]);
+            count[i] = next.len() as u32 - start[i];
+            if ready[i] {
+                self.colors[i] = winner;
+                self.phase[i] += 1;
+            }
+        }
+        self.arrivals.clear();
+        self.particles = next;
+        self.start = start;
+        self.count = count;
+    }
+}
