@@ -11,11 +11,15 @@
 //!   particle to pick it), pointing at it with one line.
 //! - Movement walks the loop with one particle at a time, lighting what each step reads (green)
 //!   and writes (orange).
+//! - Packet (v3.03) shows the same particles as headless packets (`v3::packet`): each held as a
+//!   copy by the three nodes of its locale, with no ID. The zoo follows one by where it moves,
+//!   as an observer would; the sim itself never tracks it.
 
 use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Pointer, Screen, Shapes, rgba};
+use v3::packet::{self, Packet};
 use v3::{Arrangement, Barrier, Capability, Entity, Id, Op, Physics, Pos, Sim, Step};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
@@ -52,6 +56,14 @@ pub enum Item {
     Step(Step),
     RunStep,
     Reset,
+    Packet,
+    PacketPosition,
+    PacketIntention,
+    PacketPhase,
+    PacketAge,
+    PacketHeld,
+    PacketFeedback,
+    PacketPass,
 }
 
 struct Entry {
@@ -70,7 +82,7 @@ const fn e(item: Item, depth: u8, name: &'static str, short: &'static str, note:
     Entry { item, depth, name, short, note }
 }
 
-const TREE: [Entry; 38] = [
+const TREE: [Entry; 46] = [
     e(Item::Node, 0, "Node", "Node", "Four nodes in offset rows. Tap one to see its tags."),
     e(Item::NodePosition, 1, "position", "position", "Each node's x, y, written below it."),
     e(Item::NodeColor, 1, "color", "color", "The disc around each node."),
@@ -205,11 +217,56 @@ const TREE: [Entry; 38] = [
     e(Item::Step(Step::ResolveFeedback), 1, "3 resolve feedback", "3 resolve feedback", "Particles."),
     e(Item::Step(Step::FindIntention), 1, "4 find intention", "4 find intention", "Particles."),
     e(Item::RunStep, 1, "run next step", "run >", "Runs the step marked >."),
+    e(
+        Item::Packet,
+        0,
+        "Packet",
+        "Packet",
+        "The same particles as headless packets: no ID, just values, each held as a copy by the 3 nodes of its locale (the lines). Only a packet's own step hands it to new nodes. Tap one to follow it.",
+    ),
+    e(
+        Item::PacketPosition,
+        1,
+        "position",
+        "position",
+        "Each packet's x, y, written below it. Feedback is keyed by it.",
+    ),
+    e(
+        Item::PacketIntention,
+        1,
+        "intention",
+        "intention",
+        "The arrow from each packet: its claim, whose 3 nearest nodes hold it.",
+    ),
+    e(Item::PacketPhase, 1, "phase", "phase", "The badge on each packet."),
+    e(Item::PacketAge, 1, "age", "age", "Written below each packet."),
+    e(
+        Item::PacketHeld,
+        1,
+        "held by its locale",
+        "held by",
+        "Lines from each packet to the nodes holding a copy of it; each node's count of copies on its badge's left.",
+    ),
+    e(
+        Item::PacketFeedback,
+        1,
+        "feedback for its position",
+        "feedback",
+        "The barriers each holder reports for the followed packet, found by its position.",
+    ),
+    e(
+        Item::PacketPass,
+        1,
+        "run a pass",
+        "pass >",
+        "Every ready node gives feedback, every ready packet steps (each copy alike), every node remembers the packets claiming it.",
+    ),
 ];
 
 const RESET: Entry = e(Item::Reset, 1, "reset", "reset", "Back to the starting scene.");
 
-const ENTITIES: [Item; 6] = [Item::Node, Item::Field, Item::Particle, Item::Capabilities, Item::View, Item::Movement];
+const ENTITIES: [Item; 7] =
+    [Item::Node, Item::Field, Item::Particle, Item::Capabilities, Item::View, Item::Movement, Item::Packet];
 const NODE_COLORS: [u32; 4] = [0xe06c75, 0x98c379, 0x61afef, 0xe5c07b];
 const FIELD_COLORS: [u32; 4] = [0x4fc3b5, 0xa77bf3, 0xf2a65a, 0x6aa9ff];
 const READS: u32 = 0x7ee0a0;
@@ -224,6 +281,10 @@ enum Instance {
 
 pub struct Zoo3 {
     pub sim: Sim,
+    /// The same scene as headless packets.
+    packets: packet::World,
+    /// The packet the zoo follows, by its values.
+    followed: Option<Packet>,
     selected: Item,
     instance: Instance,
     time: f32,
@@ -270,6 +331,8 @@ impl Default for Zoo3 {
     fn default() -> Self {
         Zoo3 {
             sim: scene(),
+            packets: packets(&scene()),
+            followed: None,
             selected: Item::Node,
             instance: Instance::Node(1),
             time: 0.0,
@@ -322,6 +385,19 @@ fn scene() -> Sim {
         sim.nodes[i].phase = phase;
     }
     sim
+}
+
+/// The scene's particles as packets in the same nodes, phases and fields.
+fn packets(sim: &Sim) -> packet::World {
+    let mut w = packet::World::new(sim.physics.clone());
+    for (i, n) in sim.nodes.iter().enumerate() {
+        w.nodes[i].phase = n.phase;
+        w.nodes[i].fields = n.fields.iter().map(|f| packet::Field { push: f.effect.push, reach: f.reach }).collect();
+    }
+    for p in &sim.particles {
+        w.add(Packet::new(p.position, p.heading, p.color));
+    }
+    w
 }
 
 fn entry(item: Item) -> &'static Entry {
@@ -534,6 +610,20 @@ impl Zoo3 {
         self.time += dt;
     }
 
+    /// A pass of the packets. The zoo keeps following its packet by working out, as any copy
+    /// would, where its step takes it.
+    fn run_pass(&mut self) {
+        let next = self.followed().map(|p| if self.packets.packet_ready(&p) { self.packets.step(&p) } else { p });
+        self.packets.pass();
+        self.followed = next;
+    }
+
+    /// The followed packet (the first, until one is tapped).
+    fn followed(&self) -> Option<Packet> {
+        let list = self.packets.packets();
+        self.followed.filter(|p| list.contains(p)).or_else(|| list.first().copied())
+    }
+
     fn run_step(&mut self) {
         let updated = self.sim.step(self.next);
         let ids: Vec<Id> = if self.next == Step::ResolveIntentions {
@@ -599,12 +689,28 @@ impl Zoo3 {
             }
             match item {
                 Item::RunStep => self.run_step(),
+                Item::PacketPass => self.run_pass(),
                 Item::Reset => {
                     self.sim = scene();
+                    self.packets = packets(&self.sim);
+                    self.followed = None;
                     self.next = Step::PublishIntention;
                     self.slept.clear();
                 }
                 _ => self.select(item),
+            }
+            return;
+        }
+        if a.view.contains(p) && self.entity() == Item::Packet {
+            let near = |at: Pos| to_screen(a, at).distance(p);
+            let reach = (a.scale * 0.1).max(a.size * 1.6);
+            let list = self.packets.packets();
+            if let Some(k) = (0..list.len())
+                .filter(|&k| near(list[k].position) < reach)
+                .min_by(|&x, &y| near(list[x].position).total_cmp(&near(list[y].position)))
+            {
+                self.followed = Some(list[k]);
+                self.scroll = 0.0;
             }
             return;
         }
@@ -739,9 +845,13 @@ impl Zoo3 {
         self.draw_fields(shapes, a, s);
         self.draw_view(shapes, a, s);
         self.draw_bounds(shapes, a, s);
-        self.draw_lines(shapes, a, s);
-        self.draw_nodes(shapes, a, s);
-        self.draw_particles(shapes, a, s);
+        if self.entity() == Item::Packet {
+            self.draw_packets(shapes, a, s);
+        } else {
+            self.draw_lines(shapes, a, s);
+            self.draw_nodes(shapes, a, s);
+            self.draw_particles(shapes, a, s);
+        }
         let size = self.strip_size(shapes, a);
         self.hits.borrow_mut().clear();
         self.draw_scrubber(shapes, a, s);
@@ -981,6 +1091,134 @@ impl Zoo3 {
         }
     }
 
+    /// Packets: nodes as points with their phase and how many copies they hold; each packet as a
+    /// dot with lines to its holders, its intention, phase and age; the followed one ringed, with
+    /// its holders' feedback for its position.
+    fn draw_packets(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
+        let w = &self.packets;
+        let followed = self.followed();
+        let thin = s.em(0.06);
+        for p in w.packets() {
+            let at = to_screen(a, p.position);
+            let color = self.lit(Item::PacketHeld).unwrap_or(p.color);
+            let alpha = if followed == Some(p) { 0.8 } else { 0.35 };
+            for k in w.locale(&p) {
+                overlay::line(shapes, at, to_screen(a, w.nodes[k].position), thin, rgba(color, alpha));
+            }
+        }
+        if let Some(p) = followed
+            && self.on(Item::PacketFeedback)
+        {
+            let color = self.lit(Item::PacketFeedback).unwrap_or(INK);
+            for k in w.locale(&p) {
+                let n = &w.nodes[k];
+                if let Some(f) = n.feedback.iter().find(|f| f.at == p.position && f.phase == p.phase) {
+                    self.contacts(shapes, a, s, &f.contacts, n.position, color);
+                }
+            }
+        }
+        for (i, n) in w.nodes.iter().enumerate() {
+            let c = to_screen(a, n.position);
+            shapes.circle(c, s.em(0.7), rgba(self.sim.nodes[i].color, 0.3));
+            shapes.circle(c, s.em(0.22), rgba(INK, 1.0));
+            overlay::badge(shapes, c + Vec2::new(s.em(0.75), -s.em(0.75)), &n.phase.to_string(), s.em(0.8), None);
+            let held = format!("{} held", n.held.len());
+            let ink = self.lit(Item::PacketHeld).unwrap_or(MUTED);
+            shapes.text(c + Vec2::new(0.0, s.em(1.2)), s.em(0.6), &held, rgba(ink, 1.0));
+        }
+        for p in w.packets() {
+            let c = to_screen(a, p.position);
+            let color = self.lit(Item::PacketIntention).unwrap_or(p.color);
+            overlay::arrow(shapes, c, to_screen(a, p.intention), s.em(0.1), rgba(color, 0.95));
+            shapes.circle(c, s.em(0.32), rgba(p.color, 0.95));
+            if followed == Some(p) {
+                let ring = overlay::pulse(self.time);
+                shapes.circle(c, s.em(0.62), rgba(ring, 0.0)).outline(s.em(0.1), rgba(ring, 0.9));
+            }
+            overlay::badge(
+                shapes,
+                c + Vec2::new(s.em(0.55), -s.em(0.55)),
+                &p.phase.to_string(),
+                s.em(0.65),
+                self.lit(Item::PacketPhase),
+            );
+            let mut below = s.em(1.0);
+            if self.on(Item::PacketPosition) {
+                let ink = self.lit(Item::PacketPosition).unwrap_or(INK);
+                let text = format!("{:.2}, {:.2}", p.position.x, p.position.y);
+                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &text, rgba(ink, 1.0));
+                below += s.em(0.75);
+            }
+            if self.on(Item::PacketAge) {
+                let ink = self.lit(Item::PacketAge).unwrap_or(INK);
+                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &format!("age {}", p.age), rgba(ink, 1.0));
+            }
+        }
+    }
+
+    /// The pass and reset chips for packets, in the panel.
+    fn packet_controls(&self, shapes: &mut Shapes, f: &mut Flow) {
+        let size = f.size;
+        let h = size * 1.6;
+        let mut x = f.left;
+        let mut hits = self.hits.borrow_mut();
+        for item in [Item::PacketPass, Item::Reset] {
+            let label = entry(item).short;
+            let w = shapes.text_width(size, label) + size * 1.1;
+            let r = Rect::new(Vec2::new(x, f.y - h * 0.5), Vec2::new(w, h));
+            if f.shows(f.y, h) {
+                shapes
+                    .rounded_rect(r.center(), r.size, size * 0.4, rgba(SURFACE, 1.0))
+                    .outline(size * 0.08, rgba(NOTE_INK, 0.85));
+                shapes.text(r.center(), size, label, rgba(NOTE_INK, 1.0));
+                hits.push((r, item));
+            }
+            x += w + size * 0.4;
+        }
+        f.y += h + size * 0.4;
+    }
+
+    /// The followed packet's tags, and what each of its holders has for it.
+    fn packet_rows(&self) -> Vec<(Item, &'static str, Vec<String>)> {
+        let w = &self.packets;
+        let pt = |p: Pos| format!("{:.2}, {:.2}", p.x, p.y);
+        let mut rows = Vec::new();
+        let Some(p) = self.followed() else { return rows };
+        rows.push((Item::PacketPosition, "position", vec![pt(p.position)]));
+        rows.push((Item::PacketIntention, "intention", vec![pt(p.intention)]));
+        rows.push((Item::PacketPhase, "phase", vec![p.phase.to_string()]));
+        rows.push((Item::PacketAge, "age", vec![p.age.to_string()]));
+        rows.push((Item::Packet, "color", vec![format!("#{:06x}", p.color)]));
+        let names = w.locale(&p).into_iter().map(|k| self.sim.nodes[k].id.name()).collect();
+        rows.push((Item::PacketHeld, "held by", names));
+        rows.push((
+            Item::PacketHeld,
+            "ready",
+            vec![if w.packet_ready(&p) { "yes" } else { "waiting on feedback" }.into()],
+        ));
+        for k in w.locale(&p) {
+            let n = &w.nodes[k];
+            let mut items =
+                vec![self.sim.nodes[k].id.name(), format!("phase {}", n.phase), format!("{} held", n.held.len())];
+            match n.feedback.iter().find(|f| f.at == p.position && f.phase == p.phase) {
+                Some(f) => {
+                    let mut parts: Vec<String> =
+                        f.contacts.iter().map(|c| format!("barrier at {}", pt(c.point))).collect();
+                    if parts.is_empty() {
+                        parts.push("clear".into());
+                    }
+                    if f.push.length() > 1e-6 {
+                        parts.push(format!("push {}", pt(f.push)));
+                    }
+                    items.push(format!("feedback @{}: {}", f.phase, parts.join("; ")));
+                }
+                None => items.push("no feedback yet".into()),
+            }
+            rows.push((Item::PacketFeedback, "holder", items));
+        }
+        rows
+    }
+
     /// The phase scrubber: a track over three phases with a notch each; expanded, a lane per
     /// entity with a point per operation it runs. The handle sits on the scrubbed operation.
     fn draw_scrubber(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
@@ -1179,8 +1417,14 @@ impl Zoo3 {
             Instance::Particle(j) => (format!("particle {}", sim.particles[j].id.name()), sim.particles[j].position),
         };
         let movement = self.entity() == Item::Movement;
+        let packet_view = self.entity() == Item::Packet;
+        let (subject, at) = match (packet_view, self.followed()) {
+            (true, Some(p)) => (format!("the packet at {:.2}, {:.2}", p.position.x, p.position.y), p.position),
+            _ => (subject, at),
+        };
         let title = match () {
             _ if movement => format!("Movement, following {subject}"),
+            _ if packet_view => format!("Packet, following {subject}"),
             _ if sel.depth == 0 => format!("{}: {subject}", sel.name),
             _ => format!("{subject}  >  {}", sel.name),
         };
@@ -1200,7 +1444,10 @@ impl Zoo3 {
         if movement {
             self.movement_controls(shapes, &mut f);
         }
-        let mut rows = self.rows();
+        if packet_view {
+            self.packet_controls(shapes, &mut f);
+        }
+        let mut rows = if packet_view { self.packet_rows() } else { self.rows() };
         if let Some(k) = rows.iter().position(|r| r.0 == self.selected && !r.2.is_empty()) {
             let row = rows.remove(k);
             rows.insert(0, row);
@@ -1390,7 +1637,7 @@ impl Zoo3 {
 
 /// Movement's steps and actions, which live in the panel rather than the menu.
 fn is_movement_control(item: Item) -> bool {
-    matches!(item, Item::Step(_) | Item::RunStep | Item::Reset)
+    matches!(item, Item::Step(_) | Item::RunStep | Item::Reset | Item::PacketPass)
 }
 
 /// The panel's content, laid out top to bottom; anything outside `top..bottom` isn't drawn.
