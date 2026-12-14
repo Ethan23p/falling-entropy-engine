@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use engine::glam::Vec2;
 use engine::{Gpu, Phase, Pointer, Screen, Shapes, rgba, wgpu};
-use v3::play::{COLORS, LEVELS, PlayField, SIZE};
+use v3::play::{COLORS, DENSITIES, LEVELS, PlayField};
 use v3::{Pos, ROW, Sim};
 
 use crate::v3gpu::{Field, Place};
@@ -33,6 +33,8 @@ const ROOM: u32 = 1 << 18;
 pub struct Setup {
     pub field: usize,
     pub level: usize,
+    /// Nodes across the field each way.
+    pub density: u32,
     pub cpu: bool,
     /// v03.02: particles hosted by the nodes.
     pub hosted: bool,
@@ -48,15 +50,18 @@ const MOST_PASSES: f32 = 512.0;
 
 /// The labels of the six levels, for the config.
 pub fn level_names() -> Vec<String> {
-    let nodes = (SIZE.0 * SIZE.1) as usize;
     LEVELS
         .iter()
-        .enumerate()
-        .map(|(k, &(num, den))| {
+        .map(|&(num, den)| {
             let ratio = if den == 1 { format!("{num}×") } else { format!("1/{den}") };
-            format!("{ratio} the nodes ({})", thousands(v3::play::count(k, nodes)))
+            format!("{ratio} the nodes")
         })
         .collect()
+}
+
+/// The labels of the densities, for the config.
+pub fn density_names() -> Vec<String> {
+    DENSITIES.iter().map(|&n| format!("{n} × {n} nodes ({})", thousands((n * n) as usize))).collect()
 }
 
 fn thousands(n: usize) -> String {
@@ -253,7 +258,7 @@ impl Game3 {
     }
 
     fn build(&mut self, gpu: &Gpu, setup: Setup) {
-        let (columns, rows) = if setup.portrait { (SIZE.1, SIZE.0) } else { SIZE };
+        let (columns, rows) = (setup.density, setup.density);
         let kind = PlayField::ALL[setup.field.min(PlayField::ALL.len() - 1)];
         let physics = v3::play::physics(kind, columns, rows);
         let count = v3::play::count(setup.level, (columns * rows) as usize);
