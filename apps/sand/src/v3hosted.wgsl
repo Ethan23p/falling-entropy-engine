@@ -2,21 +2,30 @@
 // them, each node's together in one array (src); a pass:
 // - `ready`, per node: check local phases (it exists, and no existing neighbour is behind).
 // - `step`, per particle: once its existing local nodes have caught up to its phase, it reads
-//   their outer-bound fields, settles its heading and moves (never to where no node exists).
+//   their mix and outer-bound fields, settles its heading and colour, and moves (never to where
+//   no node exists).
 // - `pull`, per node: counts the particles, in itself, its neighbours and the arrivals, now
-//   nearest it, and folds its colour from those whose locale holds it.
+//   nearest it, and folds its colour and mix from those whose locale holds it.
 // - `scan_*`: where each node's particles will sit (memory only).
 // - `fill`, per node: copies them in, in the same order as the CPU (itself, neighbours left,
 //   right, above, below, then arrivals), and advances its phase.
 
 const ROW: f32 = 0.8660254;
 const EMPTY: u32 = 0x161a22u;
+// `hosted::PALETTE`: the colours in their cycle.
+const PALETTE = array<u32, 5>(0xe8a23au, 0xa5c45au, 0x4fb3a9u, 0x8f7ad8u, 0xd9546au);
+const HUES: u32 = 5u;
 
 struct Params {
     columns: u32,
     rows: u32,
     total: u32,
     arrivals: u32,
+    // `hosted::Rules`.
+    convert: u32,
+    collide: u32,
+    pad0: u32,
+    pad1: u32,
 }
 
 struct Particle {
@@ -35,6 +44,7 @@ struct Arrival {
 @group(0) @binding(0) var<uniform> params: Params;
 // Each node: phase, flags (1: exists, 2: ready), outer-bound field x and y (f32 bits).
 @group(0) @binding(1) var<storage, read_write> nodes: array<vec4<u32>>;
+// Each node's colour, then each node's mix.
 @group(0) @binding(2) var<storage, read_write> colors: array<u32>;
 @group(0) @binding(3) var<storage, read_write> src: array<Particle>;
 @group(0) @binding(4) var<storage, read_write> dst: array<Particle>;
@@ -44,6 +54,32 @@ struct Arrival {
 // Each node's new count, then its new start; past the nodes, each block's total.
 @group(0) @binding(7) var<storage, read_write> scan: array<u32>;
 @group(0) @binding(8) var<storage, read_write> arrivals: array<Arrival>;
+// Past the nodes' colours (binding 2), each node's mix: 6 bits per colour, how many particles
+// of each hold it in their locale.
+fn mix_of(i: u32) -> u32 { return colors[node_count() + i]; }
+
+fn mixed(mix: u32, c: u32) -> u32 { return (mix >> (c * 6u)) & 63u; }
+
+fn mix_add(mix: u32, c: u32) -> u32 {
+    if mixed(mix, c) < 63u {
+        return mix + (1u << (c * 6u));
+    }
+    return mix;
+}
+
+// `hosted::hue`: where a colour sits in the cycle; HUES if outside it.
+fn hue(color: u32) -> u32 {
+    for (var c = 0u; c < HUES; c++) {
+        if PALETTE[c] == color {
+            return c;
+        }
+    }
+    return HUES;
+}
+
+fn node_spot(i: u32) -> vec2<f32> {
+    return spot(i32(i / params.columns), i32(i % params.columns));
+}
 
 fn node_count() -> u32 { return params.columns * params.rows; }
 
@@ -172,6 +208,34 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
             return;
         }
     }
+    let c = hue(p.color);
+    if c < HUES {
+        let next = (c + 1u) % HUES;
+        var toward = vec2(0.0, 0.0);
+        var own = 0u;
+        var takers = 0u;
+        for (var k = 0; k < 3; k++) {
+            let n = local[k];
+            if exists(n) {
+                let m = mix_of(n);
+                var all = 0u;
+                for (var h = 0u; h < HUES; h++) {
+                    all += mixed(m, h);
+                }
+                toward = toward + (node_spot(n) - p.position) * f32(all - mixed(m, c));
+                own += mixed(m, c);
+                takers += mixed(m, next);
+            }
+        }
+        let g = dot(toward, toward);
+        if params.collide == 1u && g > 0.0 && dot(p.heading, toward) > 0.0 {
+            p.heading = p.heading - toward * (2.0 * dot(p.heading, toward) / g);
+        }
+        let d = hash(bitcast<u32>(p.position.x) ^ hash(bitcast<u32>(p.position.y) ^ hash(p.phase ^ 0x9e3779b9u)));
+        if takers > 0u && (d & 0xffffu) < params.convert * takers / (takers + own) {
+            p.color = PALETTE[next];
+        }
+    }
     for (var k = 0; k < 3; k++) {
         let n = local[k];
         let b = bound(n);
@@ -216,6 +280,7 @@ fn pull(@builtin(global_invocation_id) id: vec3<u32>) {
     var n = 0u;
     var best = 0u;
     var winner = EMPTY;
+    var mix = 0u;
     for (var s = 0u; s < 7u; s++) {
         let k = source(i, s);
         if k == 0xffffffffu {
@@ -228,6 +293,10 @@ fn pull(@builtin(global_invocation_id) id: vec3<u32>) {
                 n += 1u;
             }
             if is_ready && (local.x == i || local.y == i || local.z == i) {
+                let h = hue(src[range.x + o].color);
+                if h < HUES {
+                    mix = mix_add(mix, h);
+                }
                 let draw = key(i, nodes[i].x, s, o);
                 if draw > best {
                     best = draw;
@@ -244,6 +313,7 @@ fn pull(@builtin(global_invocation_id) id: vec3<u32>) {
     scan[i] = n;
     if is_ready {
         colors[i] = winner;
+        colors[node_count() + i] = mix;
     }
 }
 

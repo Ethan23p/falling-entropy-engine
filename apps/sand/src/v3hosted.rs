@@ -43,6 +43,8 @@ pub struct Field {
     /// Which of the two particle arrays is current, and the passes run.
     flip: bool,
     pub passes: u32,
+    /// The physics of meetings between colours; read every pass.
+    pub rules: v3::hosted::Rules,
     params: wgpu::Buffer,
     view: wgpu::Buffer,
     /// Held for the bind groups' sake.
@@ -100,7 +102,8 @@ impl Field {
             })
             .collect();
         let nodes = init("v3 nodes", &words(&node_words));
-        let colors = init("v3 colours", &words(&world.colors));
+        // Each node's colour, then its mix.
+        let colors = init("v3 colours", &words(&[&world.colors[..], &world.mix[..]].concat()));
         let particles = [
             zeroed("v3 particles a", capacity as u64 * PARTICLE_BYTES),
             zeroed("v3 particles b", capacity as u64 * PARTICLE_BYTES),
@@ -119,7 +122,7 @@ impl Field {
                 mapped_at_creation: false,
             })
         };
-        let params = uniform("v3 params", 16);
+        let params = uniform("v3 params", 32);
         let view = uniform("v3 view", 32);
 
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -231,6 +234,7 @@ impl Field {
             arrivals: Vec::new(),
             flip: false,
             passes: 0,
+            rules: world.rules,
             params,
             view,
             _nodes: nodes,
@@ -294,7 +298,9 @@ impl Field {
         for pass in 0..passes {
             let arrivals = if pass == 0 { self.arrivals.len() as u32 } else { 0 };
             // Each pass reads its own params, so it gets its own submission.
-            queue.write_buffer(&self.params, 0, &words(&[columns, rows, self.total, arrivals]));
+            let (convert, collide) = (self.rules.convert, self.rules.collide as u32);
+            let params = [columns, rows, self.total, arrivals, convert, collide, 0, 0];
+            queue.write_buffer(&self.params, 0, &words(&params));
             let mut encoder = device.create_command_encoder(&Default::default());
             let group = &self.groups[self.flip as usize];
             let particle_groups = self.total.div_ceil(GROUP).max(1);
@@ -405,7 +411,7 @@ mod tests {
                         let p = Particle {
                             position: Pos::new(12.0 + k as f32 * 0.07, 12.0),
                             heading: v3::heading(2, k, 0.25),
-                            color: 0xffffff,
+                            color: v3::hosted::PALETTE[k as usize % 5],
                             phase: 0,
                         };
                         assert_eq!(cpu.phase[cpu.home(p.position)], gpu.passes);
@@ -436,8 +442,9 @@ mod tests {
                     assert!(off < 1e-4, "{kind:?}, after {passes}, particle {j}: {p:?} vs {w:?}");
                     assert_eq!((p.color, p.phase), (w[4], w[5]), "{kind:?}, after {passes}, particle {j}");
                 }
-                let colors = read(&device, &queue, &gpu.colors, n * 4);
-                assert_eq!(colors, cpu.colors, "{kind:?}, after {passes}: colours");
+                let colors = read(&device, &queue, &gpu.colors, n * 8);
+                assert_eq!(colors[..n as usize], cpu.colors, "{kind:?}, after {passes}: colours");
+                assert_eq!(colors[n as usize..], cpu.mix, "{kind:?}, after {passes}: mix");
             }
         }
     }

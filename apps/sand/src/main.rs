@@ -74,6 +74,8 @@ pub struct Config {
     pub v3_field: usize,
     pub v3_level: usize,
     pub v3_passes: i32,
+    pub v3_convert: i32,
+    pub v3_collide: bool,
     pub v02_gravity: i32,
     pub v02_drag: i32,
     pub v02_max_phases: i32,
@@ -118,6 +120,8 @@ impl Default for Config {
             v3_field: 1,
             v3_level: 3,
             v3_passes: 0,
+            v3_convert: 25,
+            v3_collide: true,
             v02_gravity: k.gravity as i32,
             v02_drag: k.drag as i32,
             v02_max_phases: 4,
@@ -204,7 +208,11 @@ impl Tunable for Config {
         s.group("Play field (v03)")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
             .choice("v3_level", "Particles (rebuilds)", &LEVEL_NAMES, |c| &mut c.v3_level)
-            .int("v3_passes", "Passes per frame (0 = as many as keep frames smooth)", "", 0..=64, |c| &mut c.v3_passes);
+            .int("v3_passes", "Passes per frame (0 = as many as keep frames smooth)", "", 0..=64, |c| &mut c.v3_passes)
+            .int("v3_convert", "v03.02: odds a particle takes the next colour, among it", "%", 0..=100, |c| {
+                &mut c.v3_convert
+            })
+            .toggle("v3_collide", "v03.02: particles turn away from other colours", |c| &mut c.v3_collide);
         s.group("Process demo")
             .choice(
                 "demo",
@@ -605,8 +613,10 @@ impl App for Game {
                 hosted: c.version <= 1,
                 portrait: frame.size.y > frame.size.x,
             };
+            let rules =
+                v3::hosted::Rules { convert: (c.v3_convert.clamp(0, 100) as u32 * 65536) / 100, collide: c.v3_collide };
             let passes = c.v3_passes.max(0) as u32;
-            self.game3.gpu_frame(gpu, encoder, target, frame.size, self.screen, setup, passes, frame.dt);
+            self.game3.gpu_frame(gpu, encoder, target, frame.size, self.screen, setup, rules, passes, frame.dt);
             return true;
         }
         let Some(pipelines) = self.pipelines.as_ref() else { return false };

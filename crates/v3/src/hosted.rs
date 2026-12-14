@@ -8,6 +8,11 @@
 //!   neighbours. It folds its colour from the particles whose locale holds it, and advances its
 //!   phase when no neighbour is behind.
 //!
+//! Particles of different colours meet through the nodes' **mix** field: each node publishes how
+//! many particles of each colour hold it in their locale. A particle reads its local nodes' mix:
+//! where other colours gather it turns away from them (a collision), and where the colour after
+//! its own (in [`PALETTE`]'s cycle) is present it may take that colour (propagation).
+//!
 //! The play field is which nodes exist. A node missing a neighbour in some direction is an outer
 //! bound: its field (static, from the lattice alone) turns back particles heading out.
 //!
@@ -29,6 +34,49 @@ pub struct Particle {
 /// The colour of a node with no local particles.
 pub const EMPTY: u32 = 0x161a22;
 
+/// The particle colours, in their cycle: each is taken over by the next (the last by the first).
+pub const PALETTE: [u32; 5] = [0xe8a23a, 0xa5c45a, 0x4fb3a9, 0x8f7ad8, 0xd9546a];
+
+/// Bits per colour in a node's mix: each count stops at 63.
+const MIX_BITS: u32 = 6;
+
+/// The physics of meetings between colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// Odds (out of 65536) that a particle surrounded by the next colour takes it, each step;
+    /// scaled by that colour's share of the next colour and its own around it.
+    pub convert: u32,
+    /// Whether particles turn away from other colours.
+    pub collide: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules { convert: 1 << 14, collide: true }
+    }
+}
+
+/// How many of colour `c` a mix counts.
+pub fn mixed(mix: u32, c: usize) -> u32 {
+    (mix >> (c as u32 * MIX_BITS)) & ((1 << MIX_BITS) - 1)
+}
+
+/// A mix with one more of colour `c` (stopping at 63).
+fn mix_add(mix: u32, c: usize) -> u32 {
+    if mixed(mix, c) < (1 << MIX_BITS) - 1 { mix + (1 << (c as u32 * MIX_BITS)) } else { mix }
+}
+
+/// Where a colour sits in the cycle; none for a colour outside it.
+pub fn hue(color: u32) -> Option<usize> {
+    PALETTE.iter().position(|&c| c == color)
+}
+
+/// A particle's draw for this step, from its position and phase.
+fn draw(p: &Particle) -> u32 {
+    let h = crate::render::hash;
+    h(p.position.x.to_bits() ^ h(p.position.y.to_bits() ^ h(p.phase ^ 0x9e37_79b9)))
+}
+
 /// The nodes of a play field, with the particles they hold.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -41,6 +89,9 @@ pub struct World {
     /// Live: each node's phase and colour, and its particles: `particles[start..start + count]`.
     pub phase: Vec<u32>,
     pub colors: Vec<u32>,
+    /// Live: each node's mix (how many of each colour's particles hold it in their locale).
+    pub mix: Vec<u32>,
+    pub rules: Rules,
     pub start: Vec<u32>,
     pub count: Vec<u32>,
     pub particles: Vec<Particle>,
@@ -82,6 +133,8 @@ impl World {
             present,
             phase: vec![0; n],
             colors: vec![EMPTY; n],
+            mix: vec![0; n],
+            rules: Rules::default(),
             start: vec![0; n],
             count: vec![0; n],
             particles: Vec::new(),
@@ -193,10 +246,30 @@ impl World {
         self.locale(p.position).iter().all(|&k| !self.present[k] || self.phase[k] >= p.phase)
     }
 
-    /// The particle step: read the local nodes' fields, settle the heading, move. A particle
-    /// heading out past an outer bound turns back off it; it never moves to where no node is.
+    /// The particle step: read the local nodes' fields, settle the heading and colour, move. A
+    /// particle heading toward other colours turns back off them; one heading out past an outer
+    /// bound turns back off it; it never moves to where no node is.
     fn step(&self, mut p: Particle) -> Particle {
-        for k in self.locale(p.position) {
+        let local = self.locale(p.position);
+        if let Some(c) = hue(p.color) {
+            let next = (c + 1) % PALETTE.len();
+            let (mut toward, mut own, mut takers) = (Pos::new(0.0, 0.0), 0, 0);
+            for &k in local.iter().filter(|&&k| self.present[k]) {
+                let m = self.mix[k];
+                let all: u32 = (0..PALETTE.len()).map(|h| mixed(m, h)).sum();
+                toward = toward + (self.position(k) - p.position) * (all - mixed(m, c)) as f32;
+                own += mixed(m, c);
+                takers += mixed(m, next);
+            }
+            let g = toward.dot(toward);
+            if self.rules.collide && g > 0.0 && p.heading.dot(toward) > 0.0 {
+                p.heading = p.heading - toward * (2.0 * p.heading.dot(toward) / g);
+            }
+            if takers > 0 && (draw(&p) & 0xffff) < self.rules.convert * takers / (takers + own) {
+                p.color = PALETTE[next];
+            }
+        }
+        for k in local {
             let n = self.bound[k];
             if self.present[k] && p.heading.dot(n) < 0.0 {
                 p.heading = p.heading.reflect(n);
@@ -247,6 +320,7 @@ impl World {
             }
             let mut best = 0u32;
             let mut winner = EMPTY;
+            let mut mix = 0u32;
             // Each source keeps its fixed slot number (0 = itself, then `around`'s order), so a
             // node at the lattice's edge numbers its draws as an inner node does.
             let c = self.columns as usize;
@@ -260,6 +334,9 @@ impl World {
                         next.push(*p);
                     }
                     if ready[i] && local.contains(&i) {
+                        if let Some(h) = hue(p.color) {
+                            mix = mix_add(mix, h);
+                        }
                         let draw = key(i as u32, self.phase[i], s as u32, o as u32);
                         if draw > best {
                             best = draw;
@@ -274,6 +351,7 @@ impl World {
             count[i] = next.len() as u32 - start[i];
             if ready[i] {
                 self.colors[i] = winner;
+                self.mix[i] = mix;
                 self.phase[i] += 1;
             }
         }

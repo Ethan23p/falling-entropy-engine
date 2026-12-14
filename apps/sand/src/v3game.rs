@@ -134,6 +134,7 @@ impl Game3 {
         size: Vec2,
         screen: Screen,
         setup: Setup,
+        rules: hosted::Rules,
         passes: u32,
         dt: f32,
     ) {
@@ -180,7 +181,9 @@ impl Game3 {
                 let heading = v3::heading(SEED, self.added as u32, speed);
                 hosted::Particle { position, heading, color, phase: 0 }
             });
+            field.rules = rules;
             if let Some(world) = self.world.as_mut() {
+                world.rules = rules;
                 for p in arrivals.by_ref() {
                     world.arrive(p);
                 }
