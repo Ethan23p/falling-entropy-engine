@@ -356,7 +356,8 @@ impl Default for Zoo3 {
 fn scene() -> Sim {
     let physics = Physics {
         arrangement: Arrangement::OffsetRows { columns: 2, rows: 2 },
-        barriers: vec![Barrier::bounds(Pos::new(-0.45, -0.45), Pos::new(1.95, 1.32), 1.0)],
+        // Every stretch of the bounds lies within a node's read (one spacing), corners included.
+        barriers: vec![Barrier::bounds(Pos::new(-0.4, -0.4), Pos::new(1.9, 1.26), 1.0)],
         ..Physics::default()
     };
     let mut sim = Sim::new(physics, 20_261_210, |i| NODE_COLORS[i % NODE_COLORS.len()]);
@@ -610,12 +611,10 @@ impl Zoo3 {
         self.time += dt;
     }
 
-    /// A pass of the packets. The zoo keeps following its packet by working out, as any copy
-    /// would, where its step takes it.
+    /// A pass of the packets. The zoo keeps following its packet by watching where its step
+    /// takes it.
     fn run_pass(&mut self) {
-        let next = self.followed().map(|p| if self.packets.packet_ready(&p) { self.packets.step(&p) } else { p });
-        self.packets.pass();
-        self.followed = next;
+        self.followed = self.packets.pass_watching(self.followed()).1;
     }
 
     /// The followed packet (the first, until one is tapped).

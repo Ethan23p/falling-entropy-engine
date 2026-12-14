@@ -208,6 +208,12 @@ impl World {
     /// then each ready packet steps (every copy alike); then each node remembers the packets now
     /// claiming it.
     pub fn pass(&mut self) -> Pass {
+        self.pass_watching(None).0
+    }
+
+    /// [`World::pass`], with an observer watching one packet: returns where that packet is after
+    /// the pass (its step, worked out the moment its copies take it). Watching changes nothing.
+    pub fn pass_watching(&mut self, watched: Option<Packet>) -> (Pass, Option<Packet>) {
         let mut done = Pass::default();
         let edges = self.physics.edges();
         let ready: Vec<bool> = (0..self.nodes.len()).map(|i| self.node_ready(i)).collect();
@@ -220,6 +226,7 @@ impl World {
                 done.nodes += 1;
             }
         }
+        let watched = watched.map(|p| if self.packet_ready(&p) { self.step(&p) } else { p });
         // Packets: each copy steps where it is held.
         let stepped: Vec<Vec<Packet>> = (0..self.nodes.len())
             .map(|i| self.nodes[i].held.iter().map(|p| if self.packet_ready(p) { self.step(p) } else { *p }).collect())
@@ -237,6 +244,6 @@ impl World {
         for (i, r) in remembered.into_iter().enumerate() {
             self.nodes[i].held = r;
         }
-        done
+        (done, watched)
     }
 }
