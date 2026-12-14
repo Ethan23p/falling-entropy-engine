@@ -530,3 +530,103 @@ mod hosted {
         }
     }
 }
+
+mod packet {
+    use crate::packet::{Field, Packet, World};
+    use crate::{Arrangement, Barrier, Physics, Polygon, Pos, Sim};
+
+    fn physics() -> Physics {
+        let (columns, rows) = (14u32, 12u32);
+        let max = Pos::new(columns as f32 - 0.5, (rows - 1) as f32 * crate::ROW);
+        Physics {
+            arrangement: Arrangement::OffsetRows { columns, rows },
+            barriers: vec![
+                Barrier::bounds(Pos::new(0.0, 0.0), max, 1.0),
+                Barrier::Solid(Polygon::regular(Pos::new(7.0, 5.0), 1.6, 5, 0.3, 0.9)),
+            ],
+            ..Physics::default()
+        }
+    }
+
+    /// Packets in open space, each with its own heading at the physics' speed.
+    fn seeds(physics: &Physics, n: usize) -> Vec<Packet> {
+        let mut out = Vec::new();
+        let mut k = 0u32;
+        while out.len() < n {
+            k += 1;
+            let h = |s: u32| crate::render::hash(k.wrapping_mul(0x9e37_79b9) ^ s) as f32 / u32::MAX as f32;
+            let p = Pos::new(0.5 + h(1) * 12.5, 0.5 + h(2) * 8.5);
+            if physics.open(p) {
+                let a = h(3) * std::f32::consts::TAU;
+                let heading = Pos::new(a.cos(), a.sin()) * physics.speed;
+                out.push(Packet::new(p, heading, 0x4fb3a9 + out.len() as u32));
+            }
+        }
+        out
+    }
+
+    fn sorted(mut v: Vec<(Pos, Pos, u32, u32)>) -> Vec<(Pos, Pos, u32, u32)> {
+        v.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
+        v
+    }
+
+    /// A measure, never a failure: how closely packets held by their locale move like the v3.07
+    /// zoo's particles with IDs (positions, headings, phases and ages), pass by pass.
+    /// `cargo test -p v3 measure_packets -- --nocapture`.
+    #[test]
+    fn measure_packets_against_particles_with_ids() {
+        let physics = physics();
+        let mut world = World::new(physics.clone());
+        let mut sim = Sim::new(physics, 1, |_| 0);
+        let push = Pos::new(0.05, 0.02);
+        for node in [20, 21, 34] {
+            world.nodes[node].fields.push(Field { push, reach: 1.5 });
+            sim.add_field(node, push, 1.5);
+        }
+        for p in seeds(&world.physics, 60) {
+            world.add(p);
+            sim.add_particle(p.position, p.color, p.heading);
+        }
+        let mut first_apart = None;
+        let mut gap = 0.0f32;
+        for pass in 0..300 {
+            let packets = sorted(world.packets().iter().map(|p| (p.position, p.heading, p.phase, p.age)).collect());
+            let particles = sorted(sim.particles.iter().map(|p| (p.position, p.heading, p.phase, p.age)).collect());
+            if packets != particles && first_apart.is_none() {
+                first_apart = Some(pass);
+            }
+            for (a, b) in packets.iter().zip(&particles) {
+                gap = gap.max(a.0.distance(b.0));
+            }
+            world.pass();
+            sim.pass();
+        }
+        let verdict = first_apart.map_or("same every pass".to_string(), |p| format!("apart from pass {p}"));
+        println!("measure packets vs particles with IDs, 60 over 300 passes: {verdict}; largest gap {gap:.6}");
+    }
+
+    /// Every packet lives as one identical copy in each node of its locale and nowhere else, and
+    /// none is lost or made in a handoff.
+    #[test]
+    fn conservation_every_packet_is_held_by_exactly_its_locale() {
+        let mut world = World::new(physics());
+        let seeded = seeds(&world.physics, 80);
+        for p in &seeded {
+            world.add(*p);
+        }
+        for pass in 0..300 {
+            let packets = world.packets();
+            assert_eq!(packets.len(), seeded.len(), "after {pass} passes");
+            for p in &packets {
+                let locale = world.locale(p);
+                for (i, n) in world.nodes.iter().enumerate() {
+                    let copies = n.held.iter().filter(|q| *q == p).count();
+                    assert_eq!(copies, usize::from(locale.contains(&i)), "after {pass} passes, node {i}: {p:?}");
+                }
+            }
+            assert_eq!(world.nodes.iter().map(|n| n.held.len()).sum::<usize>(), 3 * seeded.len());
+            world.pass();
+        }
+        assert!(world.packets().iter().all(|p| p.phase == 300));
+    }
+}
