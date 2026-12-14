@@ -112,3 +112,27 @@ pub fn world(field: PlayField, columns: u32, rows: u32, count: usize, seed: u64)
         .collect();
     crate::hosted::World::new(columns, rows, |p| physics.open(p), &seeded)
 }
+
+/// v3.04: a play field of headless packets (`packet`): its nodes exist where the field is open,
+/// and its bounds are the nodes' own (no barrier list). Seeded like [`world`], each seed a packet
+/// held by its locale.
+pub fn packets(field: PlayField, columns: u32, rows: u32, count: usize, seed: u64) -> crate::packet::World {
+    let shape = physics(field, columns, rows);
+    let middle = Pos::new(columns as f32 * 0.5, rows as f32 * crate::ROW * 0.5);
+    let wedge = |p: Pos| {
+        let turn = (p.y - middle.y).atan2(p.x - middle.x) / std::f32::consts::TAU + 0.5;
+        COLORS[((turn * COLORS.len() as f32) as usize).min(COLORS.len() - 1)]
+    };
+    let physics = Physics { barriers: Vec::new(), ..shape.clone() };
+    let mut w = crate::packet::World::field(physics, |p| shape.open(p));
+    for (k, (position, _)) in seeds(&shape, count, seed).into_iter().enumerate() {
+        let heading = crate::heading(seed, k as u32, shape.speed);
+        // Where nodes are: its nearest node, and that of its first intention, exist.
+        let p = crate::packet::Packet::new(position, heading, wedge(position));
+        let lives = |q: Pos| w.nodes[w.nearest(q)[0]].present;
+        if lives(p.position) && lives(p.intention) {
+            w.add(p);
+        }
+    }
+    w
+}

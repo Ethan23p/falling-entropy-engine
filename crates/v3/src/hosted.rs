@@ -62,7 +62,7 @@ pub fn mixed(mix: u32, c: usize) -> u32 {
 }
 
 /// A mix with one more of colour `c` (stopping at 63).
-fn mix_add(mix: u32, c: usize) -> u32 {
+pub fn mix_add(mix: u32, c: usize) -> u32 {
     if mixed(mix, c) < (1 << MIX_BITS) - 1 { mix + (1 << (c as u32 * MIX_BITS)) } else { mix }
 }
 
@@ -117,6 +117,39 @@ pub fn spot(r: i64, c: i64) -> Pos {
 pub fn key(node: u32, phase: u32, source: u32, offset: u32) -> u32 {
     let h = crate::render::hash;
     h(h(node ^ h(phase)) ^ (source << 24 | offset)) | 1
+}
+
+/// The three nodes of a `columns` by `rows` lattice nearest `p`, nearest first (ties by index),
+/// on or off the field. By arithmetic: a few nodes around it in each of the nearby rows (the
+/// triangle holding it is among them, and its corners are its three nearest; toward the field's
+/// edges, where no triangle holds it, the wider window still has them).
+pub fn nearest3(columns: u32, rows: u32, p: Pos) -> [usize; 3] {
+    let (columns, rows) = (columns as i64, rows as i64);
+    let r = ((p.y / ROW).floor() as i64).clamp(0, rows - 1);
+    let mut best = [(f32::MAX, usize::MAX); 3];
+    // The rows around it, for points toward the field's edges, where no triangle holds them.
+    for rr in (r - 1).max(0)..=(r + 2).min(rows - 1) {
+        let shift = if rr % 2 == 1 { 0.5 } else { 0.0 };
+        let c = ((p.x - shift).floor() as i64).clamp(0, columns - 1);
+        for cc in (c - 1).max(0)..=(c + 2).min(columns - 1) {
+            let i = (rr * columns + cc) as usize;
+            let off = spot(rr, cc) - p;
+            let d = off.dot(off);
+            let mut at = 3;
+            for s in (0..3).rev() {
+                if d < best[s].0 || (d == best[s].0 && i < best[s].1) {
+                    at = s;
+                }
+            }
+            if at < 3 && !best.iter().any(|b| b.1 == i) {
+                for s in (at + 1..3).rev() {
+                    best[s] = best[s - 1];
+                }
+                best[at] = (d, i);
+            }
+        }
+    }
+    [best[0].1, best[1].1, best[2].1]
 }
 
 impl World {
@@ -203,32 +236,7 @@ impl World {
     /// field. By arithmetic: the two nodes bracketing it in each of the nearby rows (the triangle
     /// holding it is among them, and its corners are its three nearest).
     pub fn locale(&self, p: Pos) -> [usize; 3] {
-        let (columns, rows) = (self.columns as i64, self.rows as i64);
-        let r = (p.y / ROW).floor() as i64;
-        let mut best = [(f32::MAX, usize::MAX); 3];
-        // The rows around it, for points toward the field's edges, where no triangle holds them.
-        for rr in (r - 1).max(0)..=(r + 2).min(rows - 1) {
-            let shift = if rr % 2 == 1 { 0.5 } else { 0.0 };
-            let c = ((p.x - shift).floor() as i64).clamp(0, (columns - 2).max(0));
-            for cc in [c, (c + 1).min(columns - 1)] {
-                let i = (rr * columns + cc) as usize;
-                let off = spot(rr, cc) - p;
-                let d = off.dot(off);
-                let mut at = 3;
-                for s in (0..3).rev() {
-                    if d < best[s].0 || (d == best[s].0 && i < best[s].1) {
-                        at = s;
-                    }
-                }
-                if at < 3 && !best.iter().any(|b| b.1 == i) {
-                    for s in (at + 1..3).rev() {
-                        best[s] = best[s - 1];
-                    }
-                    best[at] = (d, i);
-                }
-            }
-        }
-        [best[0].1, best[1].1, best[2].1]
+        nearest3(self.columns, self.rows, p)
     }
 
     /// The node nearest `p`: its host.

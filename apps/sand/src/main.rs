@@ -25,6 +25,7 @@ mod toys;
 mod v3game;
 mod v3gpu;
 mod v3hosted;
+mod v3packets;
 mod v3zoo;
 mod view;
 mod vocab;
@@ -167,12 +168,12 @@ impl Config {
 
     /// Whether the main view is v3's play field: run on the GPU, or by the CPU reference.
     pub fn v3(&self) -> bool {
-        self.version <= 2
+        self.version <= 4
     }
 
     /// Whether the main lattice runs v02, the kinetic sim, on the CPU.
     pub fn v02(&self) -> bool {
-        self.version == 3
+        self.version == 5
     }
 
     /// Whether the view shows the process demo instead of the main lattice.
@@ -202,17 +203,23 @@ impl Tunable for Config {
         s.group("Version").choice(
             "version",
             "Main view's sim (rebuilds)",
-            &["v03.02 (GPU)", "v03.02 (CPU reference)", "v03.01 (GPU)", "v02 kinetic (CPU)", "v01 (GPU)"],
+            &[
+                "v3.04 packets (GPU)",
+                "v3.04 packets (CPU reference)",
+                "v03.02 (GPU)",
+                "v03.02 (CPU reference)",
+                "v03.01 (GPU)",
+                "v02 kinetic (CPU)",
+                "v01 (GPU)",
+            ],
             |c| &mut c.version,
         );
         s.group("Play field (v03)")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
             .choice("v3_level", "Particles (rebuilds)", &LEVEL_NAMES, |c| &mut c.v3_level)
             .int("v3_passes", "Passes per frame (0 = as many as keep frames smooth)", "", 0..=64, |c| &mut c.v3_passes)
-            .int("v3_convert", "v03.02: odds a particle takes the next colour, among it", "%", 0..=100, |c| {
-                &mut c.v3_convert
-            })
-            .toggle("v3_collide", "v03.02: particles turn away from other colours", |c| &mut c.v3_collide);
+            .int("v3_convert", "odds a particle takes the next colour, among it", "%", 0..=100, |c| &mut c.v3_convert)
+            .toggle("v3_collide", "particles turn away from other colours", |c| &mut c.v3_collide);
         s.group("Process demo")
             .choice(
                 "demo",
@@ -609,8 +616,9 @@ impl App for Game {
             let setup = v3game::Setup {
                 field: c.v3_field,
                 level: c.v3_level,
-                cpu: c.version == 1,
-                hosted: c.version <= 1,
+                cpu: c.version == 1 || c.version == 3,
+                hosted: c.version == 2 || c.version == 3,
+                packets: c.version <= 1,
                 portrait: frame.size.y > frame.size.x,
             };
             let rules =

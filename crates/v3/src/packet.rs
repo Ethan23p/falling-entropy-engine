@@ -1,21 +1,28 @@
 //! v3.03: particles as headless packets, held in the perception of their locale ("kinetic
 //! Margolus"). A packet has no ID and no home of its own: it is a few values (where it is, where
 //! it intends to go, how it's heading, its colour, phase and age), and it exists as identical
-//! copies in each of the three nodes of its locale, the nodes nearest its intention.
+//! copies in each of the (existing) nodes of its locale, the three nearest its intention.
 //!
 //! Each node, in its own turn:
 //! - **reads** the packets in its own and its neighbours' published state, intentions included;
 //! - gives **feedback** to every packet intending to move into it (its locale holds the node),
-//!   keyed by where that packet is: the packet's position is the only handle on it;
+//!   kept beside its copy and found by where the packet is: its position is the only handle;
+//! - publishes its **mix**: how many of the packets it holds are of each colour;
 //! - **remembers** into its next phase only the packets that claim it as their locale.
 //!
 //! Each packet runs its own step once its local nodes have caught up: it reads their feedback for
-//! its position, moves, ages, and publishes a new intention, so a new locale. Every copy runs the
-//! same step on the same published state and comes out the same. Only the packet decides when
-//! its position is handed off; the nodes it leaves and the nodes it joins agree because they read
-//! the same claim (an implicit handshake: nothing is offered, nothing accepted).
+//! its position, moves, settles its heading against its local nodes' mix (turning away from other
+//! colours, perhaps taking the next colour in the cycle), ages, and publishes a new intention, so
+//! a new locale. Every copy runs the same step on the same published state and comes out the
+//! same. Only the packet decides when its position is handed off; the nodes it leaves and the
+//! nodes it joins agree because they read the same claim (an implicit handshake).
+//!
+//! v3.04: at play-field scale. The play field is which nodes exist; a node missing a neighbour in
+//! some direction is an outer bound, and reports the line halfway to that neighbour as a barrier
+//! (its bound field, static, from the lattice alone). No global barrier list is needed.
 
-use crate::{Arrangement, Contact, Physics, Pos};
+use crate::hosted::{EMPTY, PALETTE, Rules, around, hue, key, mix_add, mixed, nearest3, spot};
+use crate::{Contact, Physics, Pos};
 
 /// A packet: a particle's values, nothing more.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,7 +37,7 @@ pub struct Packet {
     pub age: u32,
 }
 
-/// What a node tells packets intending into it: for the packet at `at`, at `phase`, what lies
+/// What a node tells a packet intending into it: for the packet at `at`, at `phase`, what lies
 /// ahead of its intention and this node's fields' push there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Feedback {
@@ -51,20 +58,37 @@ pub struct Field {
 #[derive(Clone, Debug)]
 pub struct Node {
     pub position: Pos,
+    /// Constant: whether it exists (the play field), and its outer-bound field: the unit normal
+    /// away from its missing neighbours, zero where it has them all (or bounds come from physics).
+    pub present: bool,
+    pub bound: Pos,
     pub phase: u32,
     pub fields: Vec<Field>,
     /// The packets that claim this node as their locale: copies, the same in every node of the
     /// locale.
     pub held: Vec<Packet>,
-    /// Its feedback for the packets intending into it, at their phase.
+    /// Its feedback for each packet it holds (same order), at that packet's phase.
     pub feedback: Vec<Feedback>,
+    /// How many of its packets are of each colour.
+    pub mix: u32,
+    /// Its colour, as render picks it from its packets.
+    pub color: u32,
 }
+
+/// What a ready node publishes in a pass: its feedback, then its mix and colour.
+type NodeUpdate = (Vec<Feedback>, (u32, u32));
 
 /// The nodes of the universe, and its physics.
 #[derive(Clone, Debug)]
 pub struct World {
     pub physics: Physics,
+    pub columns: u32,
+    pub rows: u32,
+    pub rules: Rules,
     pub nodes: Vec<Node>,
+    /// Packets placed from outside (a touch): each node of their locale takes them in when it next
+    /// remembers.
+    arrivals: Vec<Packet>,
 }
 
 /// What a pass did.
@@ -79,63 +103,164 @@ impl Packet {
     pub fn new(position: Pos, heading: Pos, color: u32) -> Packet {
         Packet { position, intention: position + heading, heading, color, phase: 0, age: 0 }
     }
+
+    /// Its draw for this step, from its position and phase.
+    fn draw(&self) -> u32 {
+        let h = crate::render::hash;
+        h(self.position.x.to_bits() ^ h(self.position.y.to_bits() ^ h(self.phase ^ 0x9e37_79b9)))
+    }
+}
+
+/// Did a path from `from` to `to` cross the line of `c` (from its open side)? Where, if so.
+fn crosses(c: &Contact, from: Pos, to: Pos) -> Option<Contact> {
+    let (s0, s1) = (c.side(from), c.side(to));
+    (s0 >= -1e-5 && s1 < 0.0).then(|| {
+        let s0 = s0.max(0.0);
+        Contact { point: from + (to - from) * (s0 / (s0 - s1)), ..*c }
+    })
 }
 
 impl World {
-    /// Nodes placed by the physics' arrangement, none holding anything yet.
+    /// Every node of the physics' arrangement existing, with bounds from the physics' barriers
+    /// (the zoo); no meetings between colours.
     pub fn new(physics: Physics) -> World {
+        let mut w = World::field(physics, |_| true);
+        for n in &mut w.nodes {
+            n.bound = Pos::new(0.0, 0.0);
+        }
+        w.rules = Rules { convert: 0, collide: false };
+        w
+    }
+
+    /// A play field: the physics' arrangement, its nodes existing where `present` says, each
+    /// with its outer-bound field from the lattice.
+    pub fn field(physics: Physics, present: impl Fn(Pos) -> bool) -> World {
+        let (columns, rows) = physics.arrangement.size();
+        let (columns, rows) = (columns as u32, rows as u32);
         let nodes = physics
             .arrangement
             .positions()
             .into_iter()
-            .map(|position| Node { position, phase: 0, fields: Vec::new(), held: Vec::new(), feedback: Vec::new() })
+            .map(|position| Node {
+                position,
+                present: present(position),
+                bound: Pos::new(0.0, 0.0),
+                phase: 0,
+                fields: Vec::new(),
+                held: Vec::new(),
+                feedback: Vec::new(),
+                mix: 0,
+                color: EMPTY,
+            })
             .collect();
-        World { physics, nodes }
+        let mut w = World { physics, columns, rows, rules: Rules::default(), nodes, arrivals: Vec::new() };
+        for i in 0..w.nodes.len() {
+            w.nodes[i].bound = w.bound_of(i);
+        }
+        w
     }
 
-    fn arrangement(&self) -> Arrangement {
-        self.physics.arrangement
+    /// The node at (r, c), if it's on the lattice.
+    fn at(&self, r: i64, c: i64) -> Option<usize> {
+        ((0..self.rows as i64).contains(&r) && (0..self.columns as i64).contains(&c))
+            .then(|| r as usize * self.columns as usize + c as usize)
     }
 
-    /// A packet's locale, its claim: the nodes nearest its intention, nearest first.
-    pub fn locale(&self, p: &Packet) -> Vec<usize> {
-        self.arrangement().nearest(p.intention, self.physics.locale)
-    }
-
+    /// A node's neighbours on the lattice, in [`around`]'s order (existing or not).
     pub fn neighbors(&self, node: usize) -> Vec<usize> {
-        self.arrangement().adjacent(node)
+        let c = self.columns as usize;
+        around((node / c) as i64, (node % c) as i64).into_iter().filter_map(|(r, c)| self.at(r, c)).collect()
     }
 
-    /// Places a packet: a copy goes to each node of its locale.
+    /// The outer-bound field: each missing neighbour (off the lattice or not existing) adds the
+    /// direction from it to this node; normalized; zero for a node with all six.
+    fn bound_of(&self, i: usize) -> Pos {
+        if !self.nodes[i].present {
+            return Pos::new(0.0, 0.0);
+        }
+        let c = self.columns as usize;
+        let (r, col) = ((i / c) as i64, (i % c) as i64);
+        let me = spot(r, col);
+        let mut sum = Pos::new(0.0, 0.0);
+        for (nr, nc) in around(r, col) {
+            if !self.at(nr, nc).is_some_and(|k| self.nodes[k].present) {
+                sum = sum + (me - spot(nr, nc));
+            }
+        }
+        let len = sum.length();
+        if len > 1e-6 { sum * (1.0 / len) } else { sum }
+    }
+
+    /// A point's three nearest nodes on the lattice, nearest first.
+    pub fn nearest(&self, p: Pos) -> [usize; 3] {
+        nearest3(self.columns, self.rows, p)
+    }
+
+    /// A packet's claim: the existing nodes of the locale of its intention, nearest first.
+    pub fn locale(&self, p: &Packet) -> Vec<usize> {
+        self.nearest(p.intention).into_iter().filter(|&k| self.nodes[k].present).collect()
+    }
+
+    /// Places a packet straight away: a copy goes to each node of its locale (for setting up).
     pub fn add(&mut self, p: Packet) {
         for i in self.locale(&p) {
             self.nodes[i].held.push(p);
         }
     }
 
+    /// Places a packet from outside, where nodes are: its locale takes it in when the nodes next
+    /// remember. Its phase starts at its nearest node's.
+    pub fn arrive(&mut self, mut p: Packet) -> bool {
+        let lives = |q: Pos| self.nodes[self.nearest(q)[0]].present;
+        let locale = self.locale(&p);
+        let Some(&first) = locale.first() else { return false };
+        if !lives(p.position) || !lives(p.intention) {
+            return false;
+        }
+        p.phase = self.nodes[first].phase;
+        self.arrivals.push(p);
+        true
+    }
+
     /// The packets, once each: every copy is held by its locale, so the first node of each
     /// locale lists it.
     pub fn packets(&self) -> Vec<Packet> {
         (0..self.nodes.len())
-            .flat_map(|i| self.nodes[i].held.iter().filter(move |p| self.locale(p)[0] == i).copied())
+            .flat_map(|i| self.nodes[i].held.iter().filter(move |p| self.locale(p).first() == Some(&i)).copied())
             .collect()
     }
 
-    /// Check local phases, for a node: is any neighbour's phase below its own?
+    /// How many packets there are (arrivals included).
+    pub fn total(&self) -> usize {
+        self.packets().len() + self.arrivals.len()
+    }
+
+    /// Check local phases, for a node: it exists, and no existing neighbour's phase is below its own.
     pub fn node_ready(&self, node: usize) -> bool {
         let phase = self.nodes[node].phase;
-        self.neighbors(node).iter().all(|&k| self.nodes[k].phase >= phase)
+        self.nodes[node].present
+            && self.neighbors(node).iter().all(|&k| !self.nodes[k].present || self.nodes[k].phase >= phase)
+    }
+
+    /// A local node's feedback for the packet at `p`'s position and phase.
+    fn feedback_of(&self, node: usize, p: &Packet) -> Option<&Feedback> {
+        self.nodes[node].feedback.iter().find(|f| f.at == p.position && f.phase == p.phase)
     }
 
     /// Check local phases, for a packet: has each node of its locale given feedback at its phase?
     pub fn packet_ready(&self, p: &Packet) -> bool {
-        self.locale(p).iter().all(|&k| self.nodes[k].feedback.iter().any(|f| f.at == p.position && f.phase == p.phase))
+        self.locale(p).iter().all(|&k| self.feedback_of(k, p).is_some())
     }
 
-    /// Node: resolve the intentions of the packets intending into it (those it holds: their
-    /// locale is it) into feedback, keyed by where each packet is.
+    /// Node: resolve the intentions of the packets intending into it into feedback: the barriers
+    /// ahead (physics' barriers it reads, and its own outer bound), and its fields' push.
     fn resolve(&self, edges: &[crate::Edge], node: usize) -> Vec<Feedback> {
         let n = &self.nodes[node];
+        let bound = (n.bound.length() > 0.0).then(|| Contact {
+            point: n.position - n.bound * 0.5,
+            normal: n.bound,
+            restitution: 1.0,
+        });
         n.held
             .iter()
             .map(|p| {
@@ -144,69 +269,109 @@ impl World {
                     .iter()
                     .filter(|f| n.position.distance(p.position) <= f.reach)
                     .fold(Pos::new(0.0, 0.0), |t, f| t + f.push);
-                Feedback {
-                    at: p.position,
-                    phase: p.phase,
-                    contacts: self.physics.ahead_of(edges, n.position, p.position, p.intention + push),
-                    push,
-                }
+                let to = p.intention + push;
+                let mut contacts = self.physics.ahead_of(edges, n.position, p.position, to);
+                contacts.extend(bound.and_then(|b| crosses(&b, p.position, to)));
+                Feedback { at: p.position, phase: p.phase, contacts, push }
             })
             .collect()
     }
 
-    /// The packet step, as any copy runs it: gather its local nodes' feedback for its position
-    /// (each node's entry for where it is),
-    /// travel (deflecting like a Roomba), age, and intend anew.
+    /// Node: its mix and its colour (a random pick among its packets), from what it holds.
+    fn fold(&self, node: usize) -> (u32, u32) {
+        let n = &self.nodes[node];
+        let mix = n.held.iter().filter_map(|p| hue(p.color)).fold(0, mix_add);
+        let (mut best, mut color) = (0, EMPTY);
+        for (k, p) in n.held.iter().enumerate() {
+            let draw = key(node as u32, n.phase, 0, k as u32);
+            if draw > best {
+                (best, color) = (draw, p.color);
+            }
+        }
+        (mix, color)
+    }
+
+    /// The packet step, as any copy runs it: gather its local nodes' feedback for its position,
+    /// travel (deflecting like a Roomba), settle its heading and colour against its local nodes'
+    /// mix, age, and intend anew.
     pub fn step(&self, p: &Packet) -> Packet {
-        let feedback: Vec<&Feedback> = self
-            .locale(p)
-            .into_iter()
-            .filter_map(|k| self.nodes[k].feedback.iter().find(|f| f.at == p.position && f.phase == p.phase))
-            .collect();
+        let locale = self.locale(p);
+        let feedback: Vec<&Feedback> = locale.iter().filter_map(|&k| self.feedback_of(k, p)).collect();
         let push = feedback.iter().fold(Pos::new(0.0, 0.0), |t, f| t + f.push);
         let contacts: Vec<Contact> = feedback.iter().flat_map(|f| f.contacts.iter().copied()).collect();
-        let (path, heading) = self.physics.walk(p.position, p.intention - p.position + push, p.heading, &contacts);
-        let position = *path.last().expect("a path");
+        let (path, mut heading) = self.physics.walk(p.position, p.intention - p.position + push, p.heading, &contacts);
+        let mut position = *path.last().expect("a path");
+        // Never to where no node is: stay, turned back off the local bounds.
+        if !self.nodes[self.nearest(position)[0]].present {
+            position = p.position;
+            let n = locale.iter().fold(Pos::new(0.0, 0.0), |t, &k| t + self.nodes[k].bound);
+            if n.length() > 1e-6 && heading.dot(n) < 0.0 {
+                heading = heading.reflect(n * (1.0 / n.length()));
+            }
+        }
+        let mut color = p.color;
+        if let Some(c) = hue(p.color) {
+            let next = (c + 1) % PALETTE.len();
+            let (mut toward, mut own, mut takers) = (Pos::new(0.0, 0.0), 0, 0);
+            for &k in &locale {
+                let m = self.nodes[k].mix;
+                let all: u32 = (0..PALETTE.len()).map(|h| mixed(m, h)).sum();
+                toward = toward + (self.nodes[k].position - p.position) * (all - mixed(m, c)) as f32;
+                own += mixed(m, c);
+                takers += mixed(m, next);
+            }
+            let g = toward.dot(toward);
+            if self.rules.collide && g > 0.0 && heading.dot(toward) > 0.0 {
+                heading = heading - toward * (2.0 * heading.dot(toward) / g);
+            }
+            if takers > 0 && (p.draw() & 0xffff) < self.rules.convert * takers / (takers + own) {
+                color = PALETTE[next];
+            }
+        }
+        // Never to intend where no node is: turn back off the local bounds (a packet always lives
+        // where nodes are, so turning back finds them).
+        if !self.nodes[self.nearest(self.physics.intend(position, heading))[0]].present {
+            let n = locale.iter().fold(Pos::new(0.0, 0.0), |t, &k| t + self.nodes[k].bound);
+            heading = if n.length() > 1e-6 && heading.dot(n) < 0.0 {
+                heading.reflect(n * (1.0 / n.length()))
+            } else {
+                heading * -1.0
+            };
+            if !self.nodes[self.nearest(self.physics.intend(position, heading))[0]].present {
+                heading = heading * -1.0;
+            }
+        }
         Packet {
             position,
             intention: self.physics.intend(position, heading),
             heading,
-            color: p.color,
+            color,
             phase: p.phase + 1,
             age: p.age + 1,
         }
     }
 
-    /// Node: remember the packets claiming it, from what it and its neighbours hold. Copies of
-    /// one packet are the same values, so each is taken once (as many times as any one node
-    /// holds it, should two packets ever coincide).
+    /// Node: remember the packets claiming it, from itself, then its neighbours, then arrivals.
+    /// Copies of one packet are the same values: a packet is taken from the first source holding
+    /// it.
     fn remember(&self, node: usize) -> Vec<Packet> {
         let mut out: Vec<Packet> = Vec::new();
-        let mut counted: Vec<(Packet, usize)> = Vec::new();
-        for k in std::iter::once(node).chain(self.neighbors(node)) {
-            let claiming: Vec<Packet> =
-                self.nodes[k].held.iter().filter(|p| self.locale(p).contains(&node)).copied().collect();
-            for p in &claiming {
-                let here = claiming.iter().filter(|q| *q == p).count();
-                match counted.iter_mut().find(|(q, _)| q == p) {
-                    Some((_, n)) if *n >= here => {}
-                    Some((_, n)) => {
-                        *n += 1;
-                        out.push(*p);
-                    }
-                    None => {
-                        counted.push((*p, 1));
-                        out.push(*p);
-                    }
+        let sources: Vec<usize> = std::iter::once(node).chain(self.neighbors(node)).collect();
+        for (s, &k) in sources.iter().enumerate() {
+            for p in &self.nodes[k].held {
+                let earlier = sources[..s].iter().any(|&e| self.nodes[e].held.contains(p));
+                if !earlier && self.locale(p).contains(&node) {
+                    out.push(*p);
                 }
             }
         }
+        out.extend(self.arrivals.iter().filter(|p| self.locale(p).contains(&node)));
         out
     }
 
-    /// One pass, one valid schedule of every entity: each ready node gives feedback and advances;
-    /// then each ready packet steps (every copy alike); then each node remembers the packets now
-    /// claiming it.
+    /// One pass, one valid schedule of every entity: each ready node gives feedback, folds its mix
+    /// and colour, and advances; then each ready packet steps (every copy alike); then each
+    /// existing node remembers the packets now claiming it.
     pub fn pass(&mut self) -> Pass {
         self.pass_watching(None).0
     }
@@ -217,12 +382,15 @@ impl World {
         let mut done = Pass::default();
         let edges = self.physics.edges();
         let ready: Vec<bool> = (0..self.nodes.len()).map(|i| self.node_ready(i)).collect();
-        let feedback: Vec<Option<Vec<Feedback>>> =
-            (0..self.nodes.len()).map(|i| ready[i].then(|| self.resolve(&edges, i))).collect();
-        for (i, f) in feedback.into_iter().enumerate() {
-            if let Some(f) = f {
-                self.nodes[i].feedback = f;
-                self.nodes[i].phase += 1;
+        let updates: Vec<Option<NodeUpdate>> =
+            (0..self.nodes.len()).map(|i| ready[i].then(|| (self.resolve(&edges, i), self.fold(i)))).collect();
+        for (i, u) in updates.into_iter().enumerate() {
+            if let Some((feedback, (mix, color))) = u {
+                let n = &mut self.nodes[i];
+                n.feedback = feedback;
+                n.mix = mix;
+                n.color = color;
+                n.phase += 1;
                 done.nodes += 1;
             }
         }
@@ -233,17 +401,20 @@ impl World {
             .collect();
         done.packets = (0..self.nodes.len())
             .map(|i| {
-                self.nodes[i].held.iter().zip(&stepped[i]).filter(|(a, b)| a != b && self.locale(a)[0] == i).count()
+                let n = &self.nodes[i];
+                n.held.iter().zip(&stepped[i]).filter(|(a, b)| a != b && self.locale(a).first() == Some(&i)).count()
             })
             .sum();
         for (i, s) in stepped.into_iter().enumerate() {
             self.nodes[i].held = s;
         }
         // Nodes: remember what claims them.
-        let remembered: Vec<Vec<Packet>> = (0..self.nodes.len()).map(|i| self.remember(i)).collect();
+        let remembered: Vec<Vec<Packet>> =
+            (0..self.nodes.len()).map(|i| if self.nodes[i].present { self.remember(i) } else { Vec::new() }).collect();
         for (i, r) in remembered.into_iter().enumerate() {
             self.nodes[i].held = r;
         }
+        self.arrivals.clear();
         (done, watched)
     }
 }
