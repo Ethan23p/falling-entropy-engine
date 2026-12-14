@@ -1,6 +1,7 @@
 //! The v3 model at play-field scale. A 720 by 480 node field (turned with the screen), Basic or
-//! Bolt, seeded with particles at one of six levels. v03.02 hosts every particle in its nearest
-//! node (`v3::hosted`), run on the GPU (`v3hosted`) or by the CPU reference; v03.01 keeps
+//! Bolt, seeded with particles at one of six levels. v3.04 keeps each packet in the perception of
+//! its locale's nodes (`v3::packet`), run on the GPU (`v3packets`) or by the CPU reference;
+//! v03.02 hosts every particle in its nearest node (`v3::hosted`, `v3hosted`); v03.01 keeps
 //! particles apart from the nodes (`v3::Sim`, `v3gpu`). Touching adds particles.
 //!
 //! The sim isn't tied to frames: with passes per frame at 0, each frame runs as many passes as
@@ -15,6 +16,7 @@ use v3::{Pos, ROW, Sim};
 
 use crate::v3gpu::{Field, Place};
 use crate::v3hosted;
+use crate::v3packets;
 use v3::hosted::{self, World};
 
 /// The environment around the play field: less dark than the field's empty nodes.
@@ -34,6 +36,8 @@ pub struct Setup {
     pub cpu: bool,
     /// v03.02: particles hosted by the nodes.
     pub hosted: bool,
+    /// v3.04: packets held by their locales (wins over `hosted`).
+    pub packets: bool,
     pub portrait: bool,
 }
 
@@ -77,6 +81,11 @@ pub struct Game3 {
     /// v03.02: the GPU field, which also draws; and the CPU reference, when it runs the sim.
     hosted: Option<v3hosted::Field>,
     world: Option<World>,
+    /// v3.04: the GPU field, which also draws; the CPU reference, when it runs the sim; and how
+    /// many packets there are (packets are conserved, so seeds plus arrivals).
+    packets: Option<v3packets::Field>,
+    packet_world: Option<v3::packet::World>,
+    packet_count: usize,
     physics: Option<v3::Physics>,
     place: Option<Place>,
     /// Held touches, and how many presses have started (each takes the next colour).
@@ -139,7 +148,7 @@ impl Game3 {
         dt: f32,
     ) {
         self.frame_time = if self.frame_time == 0.0 { dt } else { self.frame_time * 0.95 + dt * 0.05 };
-        if self.setup != Some(setup) || (self.field.is_none() && self.hosted.is_none()) {
+        if self.setup != Some(setup) || (self.field.is_none() && self.hosted.is_none() && self.packets.is_none()) {
             self.build(gpu, setup);
         }
         let physics = self.physics.clone().expect("built");
@@ -173,6 +182,33 @@ impl Game3 {
             self.auto as u32
         };
         self.ran = passes;
+        if setup.packets {
+            let field = self.packets.as_mut().expect("built");
+            let speed = physics.speed;
+            let mut arrivals = more.iter().map(|&(position, color)| {
+                self.added += 1;
+                v3::packet::Packet::new(position, v3::heading(SEED, self.added as u32, speed), color)
+            });
+            field.rules = rules;
+            if let Some(world) = self.packet_world.as_mut() {
+                world.rules = rules;
+                for p in arrivals.by_ref() {
+                    self.packet_count += world.arrive(p) as usize;
+                }
+                for _ in 0..passes {
+                    world.pass();
+                }
+                let colors: Vec<u32> = world.nodes.iter().map(|n| n.color).collect();
+                field.upload_colors(gpu.queue, &colors);
+            } else {
+                for p in arrivals {
+                    self.packet_count += field.arrive(p) as usize;
+                }
+                field.simulate(gpu.queue, gpu.device, passes);
+            }
+            field.render(gpu.queue, encoder, target, place, ENVIRONMENT);
+            return;
+        }
         if setup.hosted {
             let field = self.hosted.as_mut().expect("built");
             let speed = physics.speed;
@@ -226,8 +262,15 @@ impl Game3 {
         self.field = None;
         self.hosted = None;
         self.world = None;
+        self.packets = None;
+        self.packet_world = None;
         self.auto = 1.0;
-        if setup.hosted {
+        if setup.packets {
+            let world = v3::play::packets(kind, columns, rows, count, SEED);
+            self.packet_count = world.total();
+            self.packets = Some(v3packets::Field::new(gpu.device, gpu.queue, gpu.format, &world, ROOM));
+            self.packet_world = setup.cpu.then_some(world);
+        } else if setup.hosted {
             let world = v3::play::world(kind, columns, rows, count, SEED);
             let field = v3hosted::Field::new(gpu.device, gpu.queue, gpu.format, &world, ROOM);
             self.hosted = Some(field);
@@ -253,6 +296,7 @@ impl Game3 {
         let (Some(setup), Some(physics)) = (self.setup, self.physics.as_ref()) else { return };
         let (columns, rows) = physics.arrangement.size();
         let particles = match (&self.world, &self.hosted, &self.cpu, &self.field) {
+            _ if setup.packets => self.packet_count,
             (Some(w), ..) => w.total(),
             (None, Some(f), ..) => f.total as usize,
             (.., Some((sim, _)), _) => sim.particles.len(),
@@ -262,7 +306,13 @@ impl Game3 {
         let fps = 1.0 / self.frame_time.max(1e-3);
         let text = format!(
             "{} · {} · {} · {}×{} nodes · {} particles · {:.0} fps · {:.0} passes/s",
-            if setup.hosted { "v03.02" } else { "v03.01" },
+            if setup.packets {
+                "v3.04"
+            } else if setup.hosted {
+                "v03.02"
+            } else {
+                "v03.01"
+            },
             PlayField::ALL[setup.field.min(1)].name(),
             if setup.cpu { "CPU" } else { "GPU" },
             columns,

@@ -75,6 +75,9 @@ pub struct Node {
     pub color: u32,
 }
 
+/// What a ready node publishes in a pass: its feedback, then its mix and colour.
+type NodeUpdate = (Vec<Feedback>, (u32, u32));
+
 /// The nodes of the universe, and its physics.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -278,8 +281,14 @@ impl World {
     fn fold(&self, node: usize) -> (u32, u32) {
         let n = &self.nodes[node];
         let mix = n.held.iter().filter_map(|p| hue(p.color)).fold(0, mix_add);
-        let winner = (0..n.held.len()).max_by_key(|&k| key(node as u32, n.phase, 0, k as u32));
-        (mix, winner.map_or(EMPTY, |k| n.held[k].color))
+        let (mut best, mut color) = (0, EMPTY);
+        for (k, p) in n.held.iter().enumerate() {
+            let draw = key(node as u32, n.phase, 0, k as u32);
+            if draw > best {
+                (best, color) = (draw, p.color);
+            }
+        }
+        (mix, color)
     }
 
     /// The packet step, as any copy runs it: gather its local nodes' feedback for its position,
@@ -373,7 +382,7 @@ impl World {
         let mut done = Pass::default();
         let edges = self.physics.edges();
         let ready: Vec<bool> = (0..self.nodes.len()).map(|i| self.node_ready(i)).collect();
-        let updates: Vec<Option<(Vec<Feedback>, (u32, u32))>> =
+        let updates: Vec<Option<NodeUpdate>> =
             (0..self.nodes.len()).map(|i| ready[i].then(|| (self.resolve(&edges, i), self.fold(i)))).collect();
         for (i, u) in updates.into_iter().enumerate() {
             if let Some((feedback, (mix, color))) = u {
