@@ -34,7 +34,7 @@ pub const SIZE: (u32, u32) = (720, 480);
 pub const LEVELS: [(u32, u32); 6] = [(1, 16), (1, 4), (1, 2), (1, 1), (2, 1), (4, 1)];
 
 /// The particles' colours, a few, laid out in bands across the field at the start.
-pub const COLORS: [u32; 4] = [0xe8a23a, 0x4fb3a9, 0xd9546a, 0x8f7ad8];
+pub const COLORS: [u32; 5] = crate::hosted::PALETTE;
 
 /// How many particles a level holds on `nodes` nodes.
 pub fn count(level: usize, nodes: usize) -> usize {
@@ -88,4 +88,27 @@ pub fn seeds(physics: &Physics, count: usize, seed: u64) -> Vec<(Pos, u32)> {
         }
     }
     out
+}
+
+/// v03.02: a play field as which nodes exist (`hosted`), seeded with `count` particles.
+pub fn world(field: PlayField, columns: u32, rows: u32, count: usize, seed: u64) -> crate::hosted::World {
+    let physics = physics(field, columns, rows);
+    let speed = physics.speed;
+    // Colours in wedges around the middle, so each borders the colours before and after it.
+    let middle = Pos::new(columns as f32 * 0.5, rows as f32 * crate::ROW * 0.5);
+    let wedge = |p: Pos| {
+        let turn = (p.y - middle.y).atan2(p.x - middle.x) / std::f32::consts::TAU + 0.5;
+        COLORS[((turn * COLORS.len() as f32) as usize).min(COLORS.len() - 1)]
+    };
+    let seeded: Vec<crate::hosted::Particle> = seeds(&physics, count, seed)
+        .into_iter()
+        .enumerate()
+        .map(|(k, (position, _))| crate::hosted::Particle {
+            position,
+            heading: crate::heading(seed, k as u32, speed),
+            color: wedge(position),
+            phase: 0,
+        })
+        .collect();
+    crate::hosted::World::new(columns, rows, |p| physics.open(p), &seeded)
 }

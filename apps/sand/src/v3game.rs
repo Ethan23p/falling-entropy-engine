@@ -1,6 +1,10 @@
-//! v03.01: the v3 model at play-field scale. A 720 by 480 node field (turned with the screen),
-//! Basic or Bolt, seeded with particles at one of six levels, run on the GPU (`v3gpu`) or by the
-//! CPU reference (`v3::Sim`), both drawn by the same display. Touching adds particles.
+//! The v3 model at play-field scale. A 720 by 480 node field (turned with the screen), Basic or
+//! Bolt, seeded with particles at one of six levels. v03.02 hosts every particle in its nearest
+//! node (`v3::hosted`), run on the GPU (`v3hosted`) or by the CPU reference; v03.01 keeps
+//! particles apart from the nodes (`v3::Sim`, `v3gpu`). Touching adds particles.
+//!
+//! The sim isn't tied to frames: with passes per frame at 0, each frame runs as many passes as
+//! keep frames smooth, and the display shows wherever the sim has got to.
 
 use std::collections::HashMap;
 
@@ -10,6 +14,8 @@ use v3::play::{COLORS, LEVELS, PlayField, SIZE};
 use v3::{Pos, ROW, Sim};
 
 use crate::v3gpu::{Field, Place};
+use crate::v3hosted;
+use v3::hosted::{self, World};
 
 /// The environment around the play field: less dark than the field's empty nodes.
 pub const ENVIRONMENT: u32 = 0x2a303d;
@@ -26,8 +32,15 @@ pub struct Setup {
     pub field: usize,
     pub level: usize,
     pub cpu: bool,
+    /// v03.02: particles hosted by the nodes.
+    pub hosted: bool,
     pub portrait: bool,
 }
+
+/// Frame times the automatic pass count aims between: below the first it runs more passes, above
+/// the second fewer.
+const SMOOTH: (f32, f32) = (1.0 / 55.0, 1.0 / 40.0);
+const MOST_PASSES: f32 = 512.0;
 
 /// The labels of the six levels, for the config.
 pub fn level_names() -> Vec<String> {
@@ -61,6 +74,9 @@ pub struct Game3 {
     field: Option<Field>,
     /// The CPU reference and its nodes' colours, when it runs the sim.
     cpu: Option<(Sim, Vec<u32>)>,
+    /// v03.02: the GPU field, which also draws; and the CPU reference, when it runs the sim.
+    hosted: Option<v3hosted::Field>,
+    world: Option<World>,
     physics: Option<v3::Physics>,
     place: Option<Place>,
     /// Held touches, and how many presses have started (each takes the next colour).
@@ -69,6 +85,9 @@ pub struct Game3 {
     added: u64,
     /// Smoothed frame time, for the readout.
     frame_time: f32,
+    /// The automatic pass count, and the passes run last frame.
+    auto: f32,
+    ran: u32,
 }
 
 impl Game3 {
@@ -115,11 +134,12 @@ impl Game3 {
         size: Vec2,
         screen: Screen,
         setup: Setup,
+        rules: hosted::Rules,
         passes: u32,
         dt: f32,
     ) {
         self.frame_time = if self.frame_time == 0.0 { dt } else { self.frame_time * 0.95 + dt * 0.05 };
-        if self.setup != Some(setup) || self.field.is_none() {
+        if self.setup != Some(setup) || (self.field.is_none() && self.hosted.is_none()) {
             self.build(gpu, setup);
         }
         let physics = self.physics.clone().expect("built");
@@ -141,6 +161,44 @@ impl Game3 {
                     more.push((p, COLORS[press as usize % COLORS.len()]));
                 }
             }
+        }
+        let passes = if passes > 0 {
+            passes
+        } else {
+            if self.frame_time < SMOOTH.0 {
+                self.auto = (self.auto * 1.1 + 0.5).min(MOST_PASSES);
+            } else if self.frame_time > SMOOTH.1 {
+                self.auto = (self.auto * 0.8).max(1.0);
+            }
+            self.auto as u32
+        };
+        self.ran = passes;
+        if setup.hosted {
+            let field = self.hosted.as_mut().expect("built");
+            let speed = physics.speed;
+            let mut arrivals = more.iter().map(|&(position, color)| {
+                self.added += 1;
+                let heading = v3::heading(SEED, self.added as u32, speed);
+                hosted::Particle { position, heading, color, phase: 0 }
+            });
+            field.rules = rules;
+            if let Some(world) = self.world.as_mut() {
+                world.rules = rules;
+                for p in arrivals.by_ref() {
+                    world.arrive(p);
+                }
+                for _ in 0..passes {
+                    world.pass();
+                }
+                field.upload_colors(gpu.queue, &world.colors);
+            } else {
+                for p in arrivals {
+                    field.arrive(p);
+                }
+                field.simulate(gpu.queue, gpu.device, passes);
+            }
+            field.render(gpu.queue, encoder, target, place, ENVIRONMENT);
+            return;
         }
         let field = self.field.as_mut().expect("built");
         if let Some((sim, colors)) = self.cpu.as_mut() {
@@ -166,7 +224,15 @@ impl Game3 {
         let seeds = v3::play::seeds(&physics, count, SEED);
         self.cpu = None;
         self.field = None;
-        if setup.cpu {
+        self.hosted = None;
+        self.world = None;
+        self.auto = 1.0;
+        if setup.hosted {
+            let world = v3::play::world(kind, columns, rows, count, SEED);
+            let field = v3hosted::Field::new(gpu.device, gpu.queue, gpu.format, &world, ROOM);
+            self.hosted = Some(field);
+            self.world = setup.cpu.then_some(world);
+        } else if setup.cpu {
             let mut sim = Sim::new(physics.clone(), SEED, |_| 0);
             for &(p, c) in &seeds {
                 sim.add_wanderer(p, c);
@@ -186,19 +252,24 @@ impl Game3 {
     pub fn draw(&self, shapes: &mut Shapes, s: Screen) {
         let (Some(setup), Some(physics)) = (self.setup, self.physics.as_ref()) else { return };
         let (columns, rows) = physics.arrangement.size();
-        let particles = match (&self.cpu, &self.field) {
-            (Some((sim, _)), _) => sim.particles.len(),
-            (None, Some(f)) => f.count as usize,
+        let particles = match (&self.world, &self.hosted, &self.cpu, &self.field) {
+            (Some(w), ..) => w.total(),
+            (None, Some(f), ..) => f.total as usize,
+            (.., Some((sim, _)), _) => sim.particles.len(),
+            (.., None, Some(f)) => f.count as usize,
             _ => 0,
         };
+        let fps = 1.0 / self.frame_time.max(1e-3);
         let text = format!(
-            "v03.01 · {} · {} · {}×{} nodes · {} particles · {:.0} fps",
+            "{} · {} · {} · {}×{} nodes · {} particles · {:.0} fps · {:.0} passes/s",
+            if setup.hosted { "v03.02" } else { "v03.01" },
             PlayField::ALL[setup.field.min(1)].name(),
             if setup.cpu { "CPU" } else { "GPU" },
             columns,
             rows,
             thousands(particles),
-            1.0 / self.frame_time.max(1e-3),
+            fps,
+            self.ran as f32 * fps,
         );
         let size = s.em(0.55);
         let w = shapes.text_width(size, &text);

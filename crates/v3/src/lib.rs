@@ -12,6 +12,7 @@
 //! published state at the beginning of its own turn; nothing writes into another entity.
 
 mod capability;
+pub mod hosted;
 mod id;
 mod node;
 mod particle;
