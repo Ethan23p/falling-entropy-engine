@@ -15,6 +15,7 @@ mod capability;
 pub mod hosted;
 mod id;
 mod node;
+pub mod packet;
 mod particle;
 mod physics;
 pub mod play;
