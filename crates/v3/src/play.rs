@@ -121,6 +121,18 @@ pub fn world(field: PlayField, columns: u32, rows: u32, count: usize, seed: u64)
 /// and its bounds are the nodes' own (no barrier list). Seeded like [`world`], each seed a packet
 /// held by its locale.
 pub fn packets(field: PlayField, columns: u32, rows: u32, count: usize, seed: u64) -> crate::packet::World {
+    packets_holding(field, columns, rows, count, seed, crate::packet::CAPACITY)
+}
+
+/// [`packets`], with nodes holding at most `capacity` packets.
+pub fn packets_holding(
+    field: PlayField,
+    columns: u32,
+    rows: u32,
+    count: usize,
+    seed: u64,
+    capacity: usize,
+) -> crate::packet::World {
     let shape = physics(field, columns, rows);
     let middle = Pos::new(columns as f32 * 0.5, rows as f32 * crate::ROW * 0.5);
     let wedge = |p: Pos| {
@@ -129,6 +141,7 @@ pub fn packets(field: PlayField, columns: u32, rows: u32, count: usize, seed: u6
     };
     let physics = Physics { barriers: Vec::new(), ..shape.clone() };
     let mut w = crate::packet::World::field(physics, |p| shape.open(p));
+    w.capacity = capacity;
     for (k, (position, _)) in seeds(&shape, count, seed).into_iter().enumerate() {
         let heading = crate::heading(seed, k as u32, shape.speed);
         // Where nodes are: its nearest node, and that of its first intention, exist.

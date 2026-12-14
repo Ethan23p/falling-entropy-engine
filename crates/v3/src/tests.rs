@@ -634,15 +634,16 @@ mod packet {
 mod packet_field {
     use crate::Pos;
     use crate::packet::Packet;
-    use crate::play::{PlayField, count, packets};
+    use crate::play::{PlayField, count, packets_holding};
 
-    /// On both play fields, with packets arriving partway: every packet is held by exactly the
-    /// existing nodes of its locale, none is lost or made, and all keep pace.
+    /// On both play fields, with packets arriving partway and nodes with room to spare: every
+    /// packet is held by exactly the existing nodes of its locale, none is lost or made, and all
+    /// keep pace.
     #[test]
     fn conservation_packets_on_play_fields() {
         for kind in PlayField::ALL {
             let (columns, rows) = (40, 28);
-            let mut w = packets(kind, columns, rows, count(4, (columns * rows) as usize), 3);
+            let mut w = packets_holding(kind, columns, rows, count(4, (columns * rows) as usize), 3, 1000);
             let mut total = w.total();
             for pass in 0..200 {
                 if pass == 50 {
@@ -666,6 +667,48 @@ mod packet_field {
                 assert!(list.iter().all(|p| w.nodes[w.nearest(p.position)[0]].present), "{kind:?}, after {pass}");
             }
             assert!(w.nodes.iter().any(|n| n.color != crate::hosted::EMPTY));
+        }
+    }
+
+    /// With nodes too small for the crowd: no node holds more than its capacity; a packet is
+    /// missing from a node of its locale only where that node is full; and every packet placed is either alive or counted as destroyed.
+    #[test]
+    fn conservation_overflow_destroys_whole_packets_and_counts_them() {
+        for kind in PlayField::ALL {
+            let (columns, rows) = (40, 28);
+            let capacity = 6;
+            let mut w = packets_holding(kind, columns, rows, count(4, (columns * rows) as usize), 3, capacity);
+            let mut last = 0;
+            for pass in 0..150 {
+                if pass == 50 {
+                    for k in 0..30 {
+                        let p = Packet::new(Pos::new(12.0 + k as f32 * 0.05, 12.0), Pos::new(0.0, 0.25), 0xe8a23a);
+                        w.arrive(p);
+                    }
+                }
+                w.pass();
+                let mut seen: Vec<Packet> = Vec::new();
+                for (i, n) in w.nodes.iter().enumerate() {
+                    assert!(n.held.len() <= capacity, "{kind:?}, after {pass}: node {i} holds {}", n.held.len());
+                    for p in &n.held {
+                        assert!(w.locale(p).contains(&i), "{kind:?}, after {pass}: node {i} holds {p:?}");
+                        if seen.contains(p) {
+                            continue;
+                        }
+                        seen.push(*p);
+                        let missing: Vec<usize> =
+                            w.locale(p).into_iter().filter(|&k| !w.nodes[k].held.contains(p)).collect();
+                        for &k in &missing {
+                            assert_eq!(w.nodes[k].held.len(), capacity, "{kind:?}, after {pass}: node {k} lacks room?");
+                        }
+                    }
+                }
+                assert!(w.destroyed() >= last, "{kind:?}, after {pass}: destroyed went down");
+                last = w.destroyed();
+                assert_eq!(w.total() + w.destroyed(), w.placed);
+            }
+            assert!(last > 0, "{kind:?}: nothing overflowed; the test needs a tighter capacity");
+            println!("measure overflow, {kind:?}, capacity {capacity}: {last} of {} destroyed", w.placed);
         }
     }
 }

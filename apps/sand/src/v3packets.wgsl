@@ -1,17 +1,17 @@
-// v3.04 on the GPU: `v3::packet::World::pass`, mirrored. Each packet lives as a copy in every
-// existing node of its locale; each node's copies sit together in one array (`copies`), each with
-// the feedback its node gave it beside it. A pass:
-// - `ready`, per node: check local phases (it exists, and no existing neighbour is behind).
-// - `resolve`, per copy: a ready node's feedback for the packet: does its intention cross the
-//   node's outer bound (the line halfway to a missing neighbour), and where.
-// - `fold`, per node: a ready node's mix and colour from its copies; it advances its phase.
-// - `step`, per copy: once each node of its locale has feedback for it (found by position and
-//   phase among that node's copies), the packet steps; every copy alike. Into `stepped`, with
-//   the copy's own feedback carried along.
-// - `count`, per node: how many packets now claim it, from itself, its neighbours (each packet
-//   from the first source holding it) and arrivals.
-// - `scan_*`: where each node's copies will sit (memory only).
-// - `fill`, per node: copies them in, in the same order as the CPU.
+// v3.05 on the GPU: `v3::packet::World::pass`, mirrored. Each packet lives as a copy in every
+// existing node of its locale. Each node has its own store of `capacity` copies (`copies`, from
+// i * capacity), with the feedback it gave each copy kept beside it; nothing is shared between
+// nodes but what they publish. Every kernel runs one thread per node. A pass:
+// - `ready`: check local phases (it exists, and no existing neighbour is behind).
+// - `publish`: a ready node gives feedback to the packets intending into it (does an intention
+//   cross the node's outer bound), folds its mix and colour, and advances its phase.
+// - `step`: each copy the node holds steps once each node of its locale has given it feedback
+//   (found by position and phase in that node's small store); every copy alike. A packet a
+//   locale node has moved past without (it had no room) is destroyed. Into the node's `stepped`
+//   store, beside the intention it was held under.
+// - `remember`: the node takes in the packets now claiming it from its own and its neighbours'
+//   stepped stores (each from the first of them holding it), then arrivals, up to its capacity;
+//   the rest are lost to it.
 
 const ROW: f32 = 0.8660254;
 const EMPTY: u32 = 0x161a22u;
@@ -19,22 +19,28 @@ const EMPTY: u32 = 0x161a22u;
 const PALETTE = array<u32, 5>(0xe8a23au, 0xa5c45au, 0x4fb3a9u, 0x8f7ad8u, 0xd9546au);
 const HUES: u32 = 5u;
 const NONE: u32 = 0xffffffffu;
+// Feedback word: bit 0 given, bit 1 crosses the bound, the phase it was given at above.
+const GIVEN: u32 = 1u;
+const CROSSES: u32 = 2u;
+const PHASE_BITS: u32 = 0x3fffffffu;
 
 struct Params {
     columns: u32,
     rows: u32,
-    // Which half of `ranges` is current (0 or 1).
-    half: u32,
+    // Copies a node can hold (`packet::CAPACITY`).
+    capacity: u32,
+    // Arrivals this batch, and the phase they arrive at: the nodes take them in the pass that
+    // advances them past it.
     arrivals: u32,
+    arrival_phase: u32,
     // `hosted::Rules`.
     convert: u32,
     collide: u32,
-    // Room for copies.
-    capacity: u32,
     pad: u32,
 }
 
-// A copy of a packet, the node holding it, and that node's feedback for it.
+// A copy of a packet, with its node's feedback for it: the feedback word, and where its
+// intention crosses the node's bound, if it does.
 struct Copy {
     position: vec2<f32>,
     intention: vec2<f32>,
@@ -42,22 +48,20 @@ struct Copy {
     color: u32,
     phase: u32,
     age: u32,
-    holder: u32,
-    // Feedback: for the packet at its phase `fb_phase`; flags 1: given, 2: crosses the bound at
-    // `fb_point`.
-    fb_phase: u32,
-    fb_flags: u32,
-    fb_point: vec2<f32>,
-    pad0: u32,
-    pad1: u32,
+    feedback: u32,
+    point: vec2<f32>,
+}
+
+// A copy after its step, beside the intention it was held under (whose locale held it).
+struct Stepped {
+    copy: Copy,
+    before: vec2<f32>,
 }
 
 struct Arrival {
     copy: Copy,
     node: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    pad: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -65,29 +69,23 @@ struct Arrival {
 @group(0) @binding(1) var<storage, read_write> nodes: array<vec4<u32>>;
 // Each node's colour, then each node's mix (6 bits per colour).
 @group(0) @binding(2) var<storage, read_write> colors: array<u32>;
+// Each node's store: `capacity` copies from i * capacity.
 @group(0) @binding(3) var<storage, read_write> copies: array<Copy>;
-@group(0) @binding(4) var<storage, read_write> stepped: array<Copy>;
-// Each node's copies, (start, count): the current half, then the other.
-@group(0) @binding(5) var<storage, read_write> ranges: array<vec2<u32>>;
-// Each node's new count, then its new start; past the nodes, each block's total, then the
-// number of copies.
-@group(0) @binding(6) var<storage, read_write> scan: array<u32>;
+@group(0) @binding(4) var<storage, read_write> stepped: array<Stepped>;
+// How many copies each node holds, then how many it stepped.
+@group(0) @binding(5) var<storage, read_write> counts: array<u32>;
 // (node, packet) for each node of each arrival's locale, by node, then arrival.
-@group(0) @binding(7) var<storage, read_write> arrivals: array<Arrival>;
+@group(0) @binding(6) var<storage, read_write> arrivals: array<Arrival>;
+// An observer, not physics: the packets alive (counted by the first node of each locale).
+@group(0) @binding(7) var<storage, read_write> tally: array<atomic<u32>>;
 
 fn node_count() -> u32 { return params.columns * params.rows; }
-
-fn blocks() -> u32 { return (node_count() + 255u) / 256u; }
-
-fn total() -> u32 { return scan[node_count() + blocks()]; }
 
 fn exists(i: u32) -> bool { return (nodes[i].y & 1u) == 1u; }
 
 fn ready_node(i: u32) -> bool { return (nodes[i].y & 2u) == 2u; }
 
 fn bound(i: u32) -> vec2<f32> { return vec2(bitcast<f32>(nodes[i].z), bitcast<f32>(nodes[i].w)); }
-
-fn range_of(i: u32) -> vec2<u32> { return ranges[params.half * node_count() + i]; }
 
 fn spot(r: i32, c: i32) -> vec2<f32> {
     var shift = 0.0;
@@ -140,9 +138,20 @@ fn nearest(p: vec2<f32>) -> vec3<u32> {
 
 fn lives(p: vec2<f32>) -> bool { return exists(nearest(p).x); }
 
-fn claims(c: Copy, i: u32) -> bool {
-    let l = nearest(c.intention);
-    return exists(i) && (l.x == i || l.y == i || l.z == i);
+fn in_locale(l: vec3<u32>, i: u32) -> bool { return exists(i) && (l.x == i || l.y == i || l.z == i); }
+
+// The first existing node of a locale.
+fn first_of(l: vec3<u32>) -> u32 {
+    if exists(l.x) {
+        return l.x;
+    }
+    if exists(l.y) {
+        return l.y;
+    }
+    if exists(l.z) {
+        return l.z;
+    }
+    return NONE;
 }
 
 fn hash(x: u32) -> u32 {
@@ -203,18 +212,27 @@ fn hue(color: u32) -> u32 {
     return HUES;
 }
 
-fn same(a: Copy, b: Copy) -> bool {
-    return all(a.position == b.position) && all(a.intention == b.intention) && all(a.heading == b.heading)
-        && a.color == b.color && a.phase == b.phase && a.age == b.age;
-}
-
 fn reflect_off(h: vec2<f32>, n: vec2<f32>) -> vec2<f32> {
     return h - n * (2.0 * dot(h, n));
 }
 
-fn index(id: vec3<u32>) -> u32 { return id.x + id.y * 65535u * 256u; }
+// Where a path from `start` to `end` crosses node i's outer bound (the line halfway to its missing
+// neighbours), and 1 beside it; 0 beside it if it doesn't.
+fn crossing(i: u32, start: vec2<f32>, end: vec2<f32>) -> vec3<f32> {
+    let n = bound(i);
+    if length(n) > 0.0 {
+        let at = node_spot(i) - n * 0.5;
+        let s0 = dot(start - at, n);
+        let s1 = dot(end - at, n);
+        if s0 >= -1e-5 && s1 < 0.0 {
+            let s = max(s0, 0.0);
+            return vec3(start + (end - start) * (s / (s - s1)), 1.0);
+        }
+    }
+    return vec3(0.0, 0.0, 0.0);
+}
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(64)
 fn ready(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= node_count() {
@@ -236,47 +254,25 @@ fn ready(@builtin(global_invocation_id) id: vec3<u32>) {
     nodes[i].y = flags;
 }
 
-@compute @workgroup_size(256)
-fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
-    let j = index(id);
-    if j >= total() {
-        return;
-    }
-    let c = copies[j];
-    let i = c.holder;
-    if !ready_node(i) {
-        return;
-    }
-    var flags = 1u;
-    var point = vec2(0.0, 0.0);
-    let n = bound(i);
-    if length(n) > 0.0 {
-        let at = node_spot(i) - n * 0.5;
-        let s0 = dot(c.position - at, n);
-        let s1 = dot(c.intention - at, n);
-        if s0 >= -1e-5 && s1 < 0.0 {
-            let s = max(s0, 0.0);
-            point = c.position + (c.intention - c.position) * (s / (s - s1));
-            flags = 3u;
-        }
-    }
-    copies[j].fb_phase = c.phase;
-    copies[j].fb_flags = flags;
-    copies[j].fb_point = point;
-}
-
-@compute @workgroup_size(256)
-fn fold(@builtin(global_invocation_id) id: vec3<u32>) {
+@compute @workgroup_size(64)
+fn publish(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= node_count() || !ready_node(i) {
         return;
     }
-    let range = range_of(i);
+    let base = i * params.capacity;
     var mix = 0u;
     var best = 0u;
     var winner = EMPTY;
-    for (var k = 0u; k < range.y; k++) {
-        let c = copies[range.x + k];
+    for (var k = 0u; k < counts[i]; k++) {
+        let c = copies[base + k];
+        var feedback = GIVEN | ((c.phase & PHASE_BITS) << 2u);
+        let point = crossing(i, c.position, c.intention);
+        if point.z == 1.0 {
+            feedback |= CROSSES;
+            copies[base + k].point = point.xy;
+        }
+        copies[base + k].feedback = feedback;
         let h = hue(c.color);
         if h < HUES {
             mix = mix_add(mix, h);
@@ -294,42 +290,67 @@ fn fold(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // Node `k`'s copy of the packet at `c`'s position and phase, with feedback for it; NONE if none.
 fn feedback_of(k: u32, c: Copy) -> u32 {
-    let range = range_of(k);
-    for (var o = 0u; o < range.y; o++) {
-        let d = copies[range.x + o];
-        if all(d.position == c.position) && d.phase == c.phase && (d.fb_flags & 1u) == 1u && d.fb_phase == c.phase {
-            return range.x + o;
+    let base = k * params.capacity;
+    let want = GIVEN | ((c.phase & PHASE_BITS) << 2u);
+    for (var o = 0u; o < counts[k]; o++) {
+        let d = copies[base + o];
+        if all(d.position == c.position) && d.phase == c.phase && (d.feedback & ~CROSSES) == want {
+            return base + o;
         }
     }
     return NONE;
 }
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(64)
 fn step(@builtin(global_invocation_id) id: vec3<u32>) {
-    let j = index(id);
-    if j >= total() {
+    let i = id.x;
+    if i >= node_count() {
         return;
     }
-    let p = copies[j];
-    stepped[j] = p;
-    let l = nearest(p.intention);
-    var local = array<u32, 3>(l.x, l.y, l.z);
-    var fb = array<u32, 3>(NONE, NONE, NONE);
-    for (var k = 0; k < 3; k++) {
-        if exists(local[k]) {
-            fb[k] = feedback_of(local[k], p);
-            if fb[k] == NONE {
-                return;
+    let base = i * params.capacity;
+    var kept = 0u;
+    for (var o = 0u; o < counts[i]; o++) {
+        let p = copies[base + o];
+        let before = p.intention;
+        let l = nearest(before);
+        var local = array<u32, 3>(l.x, l.y, l.z);
+        var fb = array<u32, 3>(NONE, NONE, NONE);
+        var waiting = false;
+        var lost = false;
+        for (var k = 0; k < 3; k++) {
+            if exists(local[k]) {
+                fb[k] = feedback_of(local[k], p);
+                if fb[k] == NONE {
+                    if nodes[local[k]].x > p.phase {
+                        lost = true;
+                    } else {
+                        waiting = true;
+                    }
+                }
             }
         }
+        if lost {
+            continue;
+        }
+        var s = p;
+        if !waiting {
+            s = advance(p, local, fb);
+        }
+        stepped[base + kept] = Stepped(s, before);
+        kept += 1u;
     }
+    counts[node_count() + i] = kept;
+}
+
+// The packet step, as any copy runs it, given its locale and their feedback.
+fn advance(p: Copy, local: array<u32, 3>, fb: array<u32, 3>) -> Copy {
     // Travel like a Roomba: the earliest contact ends the move.
     let by = p.intention - p.position;
     var hit_t = 3.4e38;
     var hit_n = vec2(0.0, 0.0);
     for (var k = 0; k < 3; k++) {
-        if fb[k] != NONE && (copies[fb[k]].fb_flags & 2u) == 2u {
-            let at = copies[fb[k]].fb_point;
+        if fb[k] != NONE && (copies[fb[k]].feedback & CROSSES) == CROSSES {
+            let at = copies[fb[k]].point;
             let n = bound(local[k]);
             let s0 = dot(p.position - at, n);
             let s1 = dot(p.position + by - at, n);
@@ -399,14 +420,20 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
             heading = heading * -1.0;
         }
     }
-    var s = p;
-    s.position = position;
-    s.intention = position + heading;
-    s.heading = heading;
-    s.color = color;
-    s.phase = p.phase + 1u;
-    s.age = p.age + 1u;
-    stepped[j] = s;
+    return Copy(position, position + heading, heading, color, p.phase + 1u, p.age + 1u, p.feedback, p.point);
+}
+
+// Which of node i's sources a packet held under the intention `before` comes from: the first of
+// them in that intention's locale (8 if none).
+fn source_of(i: u32, before: vec2<f32>) -> u32 {
+    let l = nearest(before);
+    for (var s = 0u; s < 7u; s++) {
+        let k = source(i, s);
+        if k != NONE && in_locale(l, k) {
+            return s;
+        }
+    }
+    return 8u;
 }
 
 // The first arrival pair for a node at least `i`.
@@ -424,165 +451,56 @@ fn arrivals_from(i: u32) -> u32 {
     return lo;
 }
 
-// Is copy `c` held by one of node i's sources before source `s`?
-fn earlier(i: u32, s: u32, c: Copy) -> bool {
-    for (var e = 0u; e < s; e++) {
-        let k = source(i, e);
-        if k == NONE {
-            continue;
-        }
-        let range = range_of(k);
-        for (var o = 0u; o < range.y; o++) {
-            if same(stepped[range.x + o], c) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-@compute @workgroup_size(256)
-fn count(@builtin(global_invocation_id) id: vec3<u32>) {
+@compute @workgroup_size(64)
+fn remember(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= node_count() {
         return;
     }
+    let base = i * params.capacity;
     var n = 0u;
+    var alive = 0u;
     if exists(i) {
         for (var s = 0u; s < 7u; s++) {
             let k = source(i, s);
-            if k == NONE {
+            if k == NONE || !exists(k) {
                 continue;
             }
-            let range = range_of(k);
-            for (var o = 0u; o < range.y; o++) {
-                let c = stepped[range.x + o];
-                if claims(c, i) && !earlier(i, s, c) {
-                    n += 1u;
-                }
-            }
-        }
-        var a = arrivals_from(i);
-        while a < params.arrivals && arrivals[a].node == i {
-            n += 1u;
-            a += 1u;
-        }
-    }
-    scan[i] = n;
-}
-
-var<workgroup> shared_sums: array<u32, 256>;
-
-// Exclusive scan within each block of 256 nodes; each block's total goes past the nodes.
-@compute @workgroup_size(256)
-fn scan_blocks(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
-               @builtin(workgroup_id) wid: vec3<u32>) {
-    let i = id.x;
-    var v = 0u;
-    if i < node_count() {
-        v = scan[i];
-    }
-    shared_sums[lid.x] = v;
-    workgroupBarrier();
-    for (var off = 1u; off < 256u; off *= 2u) {
-        var add = 0u;
-        if lid.x >= off {
-            add = shared_sums[lid.x - off];
-        }
-        workgroupBarrier();
-        shared_sums[lid.x] += add;
-        workgroupBarrier();
-    }
-    if i < node_count() {
-        scan[i] = shared_sums[lid.x] - v;
-    }
-    if lid.x == 255u {
-        scan[node_count() + wid.x] = shared_sums[255];
-    }
-}
-
-// Exclusive scan of the block totals, by one workgroup; the grand total goes after them.
-@compute @workgroup_size(256)
-fn scan_totals(@builtin(local_invocation_id) lid: vec3<u32>) {
-    let count = blocks();
-    let per = (count + 255u) / 256u;
-    let base = node_count();
-    var sum = 0u;
-    for (var k = 0u; k < per; k++) {
-        let b = lid.x * per + k;
-        if b < count {
-            sum += scan[base + b];
-        }
-    }
-    shared_sums[lid.x] = sum;
-    workgroupBarrier();
-    for (var off = 1u; off < 256u; off *= 2u) {
-        var add = 0u;
-        if lid.x >= off {
-            add = shared_sums[lid.x - off];
-        }
-        workgroupBarrier();
-        shared_sums[lid.x] += add;
-        workgroupBarrier();
-    }
-    var running = shared_sums[lid.x] - sum;
-    for (var k = 0u; k < per; k++) {
-        let b = lid.x * per + k;
-        if b < count {
-            let t = scan[base + b];
-            scan[base + b] = running;
-            running += t;
-        }
-    }
-    if lid.x == 255u {
-        scan[base + count] = min(shared_sums[255], params.capacity);
-    }
-}
-
-fn put(at: u32, c: Copy, holder: u32, carry: bool) {
-    if at >= params.capacity {
-        return;
-    }
-    var d = c;
-    d.holder = holder;
-    if !carry {
-        d.fb_flags = 0u;
-        d.fb_phase = 0u;
-        d.fb_point = vec2(0.0, 0.0);
-    }
-    copies[at] = d;
-}
-
-@compute @workgroup_size(256)
-fn fill(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
-    let i = id.x;
-    if i >= node_count() {
-        return;
-    }
-    let start = scan[i] + scan[node_count() + wid.x];
-    var n = 0u;
-    if exists(i) {
-        for (var s = 0u; s < 7u; s++) {
-            let k = source(i, s);
-            if k == NONE {
-                continue;
-            }
-            let range = range_of(k);
-            for (var o = 0u; o < range.y; o++) {
-                let c = stepped[range.x + o];
-                if claims(c, i) && !earlier(i, s, c) {
+            for (var o = 0u; o < counts[node_count() + k]; o++) {
+                let t = stepped[k * params.capacity + o];
+                let l = nearest(t.copy.intention);
+                if in_locale(l, i) && source_of(i, t.before) == s && n < params.capacity {
+                    var c = t.copy;
                     // A node keeps its own feedback beside the copies it already held.
-                    put(start + n, c, i, s == 0u);
+                    if s != 0u {
+                        c.feedback = 0u;
+                    }
+                    copies[base + n] = c;
                     n += 1u;
+                    if first_of(l) == i {
+                        alive += 1u;
+                    }
                 }
             }
         }
-        var a = arrivals_from(i);
-        while a < params.arrivals && arrivals[a].node == i {
-            put(start + n, arrivals[a].copy, i, false);
-            n += 1u;
-            a += 1u;
+        if params.arrival_phase + 1u == nodes[i].x {
+            var a = arrivals_from(i);
+            while a < params.arrivals && arrivals[a].node == i {
+                if n < params.capacity {
+                    var c = arrivals[a].copy;
+                    c.feedback = 0u;
+                    copies[base + n] = c;
+                    n += 1u;
+                    if first_of(nearest(c.intention)) == i {
+                        alive += 1u;
+                    }
+                }
+                a += 1u;
+            }
         }
     }
-    ranges[(1u - params.half) * node_count() + i] = vec2(start, n);
+    counts[i] = n;
+    if alive > 0u {
+        atomicAdd(&tally[0], alive);
+    }
 }

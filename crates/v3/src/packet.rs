@@ -20,9 +20,19 @@
 //! v3.04: at play-field scale. The play field is which nodes exist; a node missing a neighbour in
 //! some direction is an outer bound, and reports the line halfway to that neighbour as a barrier
 //! (its bound field, static, from the lattice alone). No global barrier list is needed.
+//!
+//! v3.05: a node's perception is finite. Each node holds at most [`CAPACITY`] packets, a constant
+//! of the universe. When remembering would overfill it, the node keeps its own packets first, then
+//! its neighbours' in order, then arrivals, and the rest are lost to it. A packet missing from one
+//! of its locale's nodes is gone: once that node has moved on without giving it feedback, every
+//! remaining copy sees the gap and is destroyed, so no partial packet lives on. Destruction is
+//! loud: [`World::destroyed`] counts it.
 
 use crate::hosted::{EMPTY, PALETTE, Rules, around, hue, key, mix_add, mixed, nearest3, spot};
 use crate::{Contact, Physics, Pos};
+
+/// How many packets a node can hold: the bound on its perception.
+pub const CAPACITY: usize = 32;
 
 /// A packet: a particle's values, nothing more.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +96,10 @@ pub struct World {
     pub rows: u32,
     pub rules: Rules,
     pub nodes: Vec<Node>,
+    /// How many packets a node can hold ([`CAPACITY`]).
+    pub capacity: usize,
+    /// Packets placed so far (seeds and arrivals), for the ledger: those not alive were destroyed.
+    pub placed: usize,
     /// Packets placed from outside (a touch): each node of their locale takes them in when it next
     /// remembers.
     arrivals: Vec<Packet>,
@@ -153,7 +167,16 @@ impl World {
                 color: EMPTY,
             })
             .collect();
-        let mut w = World { physics, columns, rows, rules: Rules::default(), nodes, arrivals: Vec::new() };
+        let mut w = World {
+            physics,
+            columns,
+            rows,
+            rules: Rules::default(),
+            nodes,
+            capacity: CAPACITY,
+            placed: 0,
+            arrivals: Vec::new(),
+        };
         for i in 0..w.nodes.len() {
             w.nodes[i].bound = w.bound_of(i);
         }
@@ -201,10 +224,15 @@ impl World {
         self.nearest(p.intention).into_iter().filter(|&k| self.nodes[k].present).collect()
     }
 
-    /// Places a packet straight away: a copy goes to each node of its locale (for setting up).
+    /// Places a packet straight away: a copy goes to each node of its locale with room (for
+    /// setting up); where a node is full, the packet is partial and is destroyed in the next pass.
     pub fn add(&mut self, p: Packet) {
-        for i in self.locale(&p) {
-            self.nodes[i].held.push(p);
+        let locale = self.locale(&p);
+        self.placed += usize::from(!locale.is_empty());
+        for i in locale {
+            if self.nodes[i].held.len() < self.capacity {
+                self.nodes[i].held.push(p);
+            }
         }
     }
 
@@ -219,6 +247,7 @@ impl World {
         }
         p.phase = self.nodes[first].phase;
         self.arrivals.push(p);
+        self.placed += 1;
         true
     }
 
@@ -233,6 +262,11 @@ impl World {
     /// How many packets there are (arrivals included).
     pub fn total(&self) -> usize {
         self.packets().len() + self.arrivals.len()
+    }
+
+    /// How many packets have been destroyed by a node's bound: placed, and no longer alive.
+    pub fn destroyed(&self) -> usize {
+        self.placed - self.total()
     }
 
     /// Check local phases, for a node: it exists, and no existing neighbour's phase is below its own.
@@ -250,6 +284,12 @@ impl World {
     /// Check local phases, for a packet: has each node of its locale given feedback at its phase?
     pub fn packet_ready(&self, p: &Packet) -> bool {
         self.locale(p).iter().all(|&k| self.feedback_of(k, p).is_some())
+    }
+
+    /// Is the packet missing from its locale: has a node of it moved past the packet's phase
+    /// without giving it feedback (because the node had no room for it)?
+    pub fn packet_lost(&self, p: &Packet) -> bool {
+        self.locale(p).iter().any(|&k| self.nodes[k].phase > p.phase && self.feedback_of(k, p).is_none())
     }
 
     /// Node: resolve the intentions of the packets intending into it into feedback: the barriers
@@ -351,21 +391,27 @@ impl World {
         }
     }
 
-    /// Node: remember the packets claiming it, from itself, then its neighbours, then arrivals.
-    /// Copies of one packet are the same values: a packet is taken from the first source holding
-    /// it.
-    fn remember(&self, node: usize) -> Vec<Packet> {
+    /// Which of node `i`'s sources (itself, then its neighbours) a packet held under the claim
+    /// `before` is taken from: the first of them holding it, by that claim's locale. None if none.
+    fn source_of(&self, i: usize, before: &Packet) -> Option<usize> {
+        let held_by = self.locale(before);
+        std::iter::once(i).chain(self.neighbors(i)).position(|k| held_by.contains(&k))
+    }
+
+    /// Node: remember the packets claiming it, from itself, then its neighbours, then arrivals;
+    /// each packet from the first source holding it. Up to its capacity: the rest are lost to it.
+    fn remember(&self, node: usize, stepped: &[Vec<(Packet, Packet)>]) -> Vec<Packet> {
         let mut out: Vec<Packet> = Vec::new();
         let sources: Vec<usize> = std::iter::once(node).chain(self.neighbors(node)).collect();
         for (s, &k) in sources.iter().enumerate() {
-            for p in &self.nodes[k].held {
-                let earlier = sources[..s].iter().any(|&e| self.nodes[e].held.contains(p));
-                if !earlier && self.locale(p).contains(&node) {
+            for (before, p) in &stepped[k] {
+                if self.locale(p).contains(&node) && self.source_of(node, before) == Some(s) {
                     out.push(*p);
                 }
             }
         }
         out.extend(self.arrivals.iter().filter(|p| self.locale(p).contains(&node)));
+        out.truncate(self.capacity);
         out
     }
 
@@ -395,22 +441,25 @@ impl World {
             }
         }
         let watched = watched.map(|p| if self.packet_ready(&p) { self.step(&p) } else { p });
-        // Packets: each copy steps where it is held.
-        let stepped: Vec<Vec<Packet>> = (0..self.nodes.len())
-            .map(|i| self.nodes[i].held.iter().map(|p| if self.packet_ready(p) { self.step(p) } else { *p }).collect())
-            .collect();
-        done.packets = (0..self.nodes.len())
+        // Packets: each copy steps where it is held (kept beside the claim it was held under); a
+        // packet missing from its locale is destroyed, every copy alike.
+        let stepped: Vec<Vec<(Packet, Packet)>> = (0..self.nodes.len())
             .map(|i| {
                 let n = &self.nodes[i];
-                n.held.iter().zip(&stepped[i]).filter(|(a, b)| a != b && self.locale(a).first() == Some(&i)).count()
+                n.held
+                    .iter()
+                    .filter(|p| !self.packet_lost(p))
+                    .map(|p| (*p, if self.packet_ready(p) { self.step(p) } else { *p }))
+                    .collect()
             })
+            .collect();
+        done.packets = (0..self.nodes.len())
+            .map(|i| stepped[i].iter().filter(|(a, b)| a != b && self.locale(a).first() == Some(&i)).count())
             .sum();
-        for (i, s) in stepped.into_iter().enumerate() {
-            self.nodes[i].held = s;
-        }
         // Nodes: remember what claims them.
-        let remembered: Vec<Vec<Packet>> =
-            (0..self.nodes.len()).map(|i| if self.nodes[i].present { self.remember(i) } else { Vec::new() }).collect();
+        let remembered: Vec<Vec<Packet>> = (0..self.nodes.len())
+            .map(|i| if self.nodes[i].present { self.remember(i, &stepped) } else { Vec::new() })
+            .collect();
         for (i, r) in remembered.into_iter().enumerate() {
             self.nodes[i].held = r;
         }
