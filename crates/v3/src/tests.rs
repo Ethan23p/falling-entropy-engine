@@ -630,3 +630,42 @@ mod packet {
         assert!(world.packets().iter().all(|p| p.phase == 300));
     }
 }
+
+mod packet_field {
+    use crate::Pos;
+    use crate::packet::Packet;
+    use crate::play::{PlayField, count, packets};
+
+    /// On both play fields, with packets arriving partway: every packet is held by exactly the
+    /// existing nodes of its locale, none is lost or made, and all keep pace.
+    #[test]
+    fn conservation_packets_on_play_fields() {
+        for kind in PlayField::ALL {
+            let (columns, rows) = (40, 28);
+            let mut w = packets(kind, columns, rows, count(4, (columns * rows) as usize), 3);
+            let mut total = w.total();
+            for pass in 0..200 {
+                if pass == 50 {
+                    for k in 0..30 {
+                        let p = Packet::new(Pos::new(12.0 + k as f32 * 0.05, 12.0), Pos::new(0.0, 0.25), 0xe8a23a);
+                        if w.arrive(p) {
+                            total += 1;
+                        }
+                    }
+                }
+                w.pass();
+                let list = w.packets();
+                assert_eq!(list.len(), total, "{kind:?}, after {pass}");
+                for (i, n) in w.nodes.iter().enumerate() {
+                    for p in &n.held {
+                        assert!(w.locale(p).contains(&i), "{kind:?}, after {pass}: node {i} holds {p:?}");
+                    }
+                }
+                let copies: usize = w.nodes.iter().map(|n| n.held.len()).sum();
+                assert_eq!(copies, list.iter().map(|p| w.locale(p).len()).sum::<usize>(), "{kind:?}, after {pass}");
+                assert!(list.iter().all(|p| w.nodes[w.nearest(p.position)[0]].present), "{kind:?}, after {pass}");
+            }
+            assert!(w.nodes.iter().any(|n| n.color != crate::hosted::EMPTY));
+        }
+    }
+}

@@ -95,11 +95,11 @@ fn spot(r: i32, c: i32) -> vec2<f32> {
     return vec2(f32(c) + shift, f32(r) * ROW);
 }
 
-// `World::locale`: the three nodes nearest `p`, from the two bracketing it in each nearby row.
+// `hosted::nearest3`: the three nodes nearest `p`, from a few around it in each nearby row.
 fn locale(p: vec2<f32>) -> vec3<u32> {
     let columns = i32(params.columns);
     let rows = i32(params.rows);
-    let r = i32(floor(p.y / ROW));
+    let r = clamp(i32(floor(p.y / ROW)), 0, rows - 1);
     var bd = array<f32, 3>(3.4e38, 3.4e38, 3.4e38);
     var bi = array<u32, 3>(0xffffffffu, 0xffffffffu, 0xffffffffu);
     for (var rr = max(r - 1, 0); rr <= min(r + 2, rows - 1); rr++) {
@@ -107,9 +107,8 @@ fn locale(p: vec2<f32>) -> vec3<u32> {
         if (rr & 1) == 1 {
             shift = 0.5;
         }
-        let c = clamp(i32(floor(p.x - shift)), 0, max(columns - 2, 0));
-        for (var k = 0; k < 2; k++) {
-            let cc = min(c + k, columns - 1);
+        let c = clamp(i32(floor(p.x - shift)), 0, columns - 1);
+        for (var cc = max(c - 1, 0); cc <= min(c + 2, columns - 1); cc++) {
             let i = u32(rr * columns + cc);
             let off = spot(rr, cc) - p;
             let d = off.x * off.x + off.y * off.y;
