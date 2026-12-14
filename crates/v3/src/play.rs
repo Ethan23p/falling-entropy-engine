@@ -27,8 +27,12 @@ impl PlayField {
     }
 }
 
-/// Nodes along the long side and the short side.
+/// Nodes along the long side and the short side, of the largest field (benches and parity tests).
 pub const SIZE: (u32, u32) = (720, 480);
+
+/// Densities of space a play field can have: nodes across it each way. The field covers the same
+/// space whatever its density.
+pub const DENSITIES: [u32; 9] = [30, 60, 90, 120, 180, 240, 360, 480, 720];
 
 /// Particle quantities, as a fraction of the node count: from well below it to well above.
 pub const LEVELS: [(u32, u32); 6] = [(1, 16), (1, 4), (1, 2), (1, 1), (2, 1), (4, 1)];

@@ -43,6 +43,8 @@ use view::{Fit, Layout, Rect};
 static SCENE_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(scenes::names);
 static LEVEL_NAMES: LazyLock<Vec<&'static str>> =
     LazyLock::new(|| v3game::level_names().into_iter().map(|n| &*n.leak()).collect());
+static DENSITY_NAMES: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| v3game::density_names().into_iter().map(|n| &*n.leak()).collect());
 
 #[derive(Clone)]
 pub struct Config {
@@ -74,6 +76,7 @@ pub struct Config {
     pub version: usize,
     pub v3_field: usize,
     pub v3_level: usize,
+    pub v3_density: usize,
     pub v3_passes: i32,
     pub v3_convert: i32,
     pub v3_collide: bool,
@@ -120,6 +123,7 @@ impl Default for Config {
             version: 0,
             v3_field: 1,
             v3_level: 3,
+            v3_density: 5,
             v3_passes: 0,
             v3_convert: 25,
             v3_collide: true,
@@ -216,6 +220,7 @@ impl Tunable for Config {
         );
         s.group("Play field (v03)")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
+            .choice("v3_density", "Density: nodes per unit of space (rebuilds)", &DENSITY_NAMES, |c| &mut c.v3_density)
             .choice("v3_level", "Particles (rebuilds)", &LEVEL_NAMES, |c| &mut c.v3_level)
             .int("v3_passes", "Passes per frame (0 = as many as keep frames smooth)", "", 0..=64, |c| &mut c.v3_passes)
             .int("v3_convert", "odds a particle takes the next colour, among it", "%", 0..=100, |c| &mut c.v3_convert)
@@ -616,6 +621,7 @@ impl App for Game {
             let setup = v3game::Setup {
                 field: c.v3_field,
                 level: c.v3_level,
+                density: v3::play::DENSITIES[c.v3_density.min(v3::play::DENSITIES.len() - 1)],
                 cpu: c.version == 1 || c.version == 3,
                 hosted: c.version == 2 || c.version == 3,
                 packets: c.version <= 1,
