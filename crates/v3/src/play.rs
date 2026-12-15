@@ -5,7 +5,7 @@
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
-use crate::capability::mix;
+use crate::packet::splitmix as mix;
 use crate::physics::ROW;
 use crate::{Arrangement, Barrier, Physics, Polygon, Pos};
 
