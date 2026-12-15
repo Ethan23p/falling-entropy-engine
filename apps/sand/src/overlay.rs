@@ -45,11 +45,6 @@ pub fn arrow(shapes: &mut Shapes, from: Vec2, to: Vec2, width: f32, color: [f32;
     }
 }
 
-/// A field's region: full colour at `center`, going transparent toward the edge `reach` away.
-pub fn region(shapes: &mut Shapes, center: Vec2, reach: f32, color: u32, alpha: f32) {
-    shapes.circle(center, reach * 0.5, rgba(color, alpha)).soft(reach);
-}
-
 /// A badge: a tiny label sitting on something, as if part of it.
 pub fn badge(shapes: &mut Shapes, center: Vec2, text: &str, size: f32, lit: Option<u32>) {
     let w = (shapes.text_width(size, text) + size * 0.6).max(size * 1.3);
@@ -82,21 +77,4 @@ pub fn pointer(shapes: &mut Shapes, at: Vec2, a: Vec2, b: Vec2, width: f32, colo
     let t = if d.length_squared() > 0.0 { ((at - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
     line(shapes, at, a + d * t, width, color);
     line(shapes, a, b, width, color);
-}
-
-/// A field effect's pattern: dots drifting through the region along `push`, fading at its ends.
-pub fn drift(shapes: &mut Shapes, center: Vec2, reach: f32, push: Vec2, time: f32, color: u32, dot: f32) {
-    if push.length() < 1e-4 {
-        return;
-    }
-    let dir = push.normalize();
-    let perp = dir.perp();
-    let speed = 0.25 + push.length() * 3.0;
-    for k in 0..9 {
-        let t = (time * speed + k as f32 / 9.0).fract();
-        let lane = (k % 3) as f32 - 1.0;
-        let p = center + dir * (t * 2.0 - 1.0) * reach * 0.75 + perp * lane * reach * 0.28;
-        let fade = 1.0 - (t * 2.0 - 1.0).abs();
-        shapes.circle(p, dot, rgba(color, 0.85 * fade));
-    }
 }

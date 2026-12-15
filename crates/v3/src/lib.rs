@@ -14,6 +14,7 @@
 
 mod capability;
 pub mod colour;
+pub mod grid;
 pub mod lattice;
 pub mod packet;
 mod physics;
