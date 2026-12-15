@@ -28,7 +28,8 @@
 //! remaining copy sees the gap and is destroyed, so no partial packet lives on. Destruction is
 //! loud: [`World::destroyed`] counts it.
 
-use crate::hosted::{EMPTY, PALETTE, Rules, around, hue, key, mix_add, mixed, nearest3, spot};
+use crate::colour::{EMPTY, PALETTE, Rules, hue, key, mix_add, mixed};
+use crate::lattice::{around, nearest3, spot};
 use crate::{Contact, Physics, Pos};
 
 /// How many packets a node can hold: the bound on its perception.

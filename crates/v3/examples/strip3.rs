@@ -1,6 +1,6 @@
 //! Writes v3.04 packet-field node colours as PPM frames:
 //! `cargo run -p v3 --release --example strip3 -- LEVEL CONVERT COLLIDE` (PPMs in `/tmp/shots/`).
-use v3::hosted::Rules;
+use v3::colour::Rules;
 use v3::play::{PlayField, count, packets};
 
 fn main() {

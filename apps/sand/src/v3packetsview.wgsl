@@ -1,4 +1,4 @@
-// v03.02's display: each existing node's colour over the bricks of the lattice; where no node
+// v3.05's display: each existing node's colour over the bricks of the lattice; where no node
 // exists is the lighter environment around the dark play field.
 
 const ROW: f32 = 0.8660254;

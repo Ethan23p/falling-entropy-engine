@@ -1,8 +1,7 @@
-//! The v3 model at play-field scale. A 720 by 480 node field (turned with the screen), Basic or
-//! Bolt, seeded with particles at one of six levels. v3.05 keeps each packet in the perception of
-//! its locale's nodes (`v3::packet`), run on the GPU (`v3packets`) or by the CPU reference;
-//! v03.02 hosts every particle in its nearest node (`v3::hosted`, `v3hosted`); v03.01 keeps
-//! particles apart from the nodes (`v3::Sim`, `v3gpu`). Touching adds particles.
+//! The v3 model at play-field scale: a square field of nodes at the chosen density, Basic or
+//! Bolt, seeded with packets at one of six levels. Each packet lives in the perception of its
+//! locale's nodes (`v3::packet`), run on the GPU (`v3packets`) or by the CPU reference. Touching
+//! adds packets. With Debug on, a readout in the corner says what's running and what was lost.
 //!
 //! The sim isn't tied to frames: with passes per frame at 0, each frame runs as many passes as
 //! keep frames smooth, and the display shows wherever the sim has got to.
@@ -12,22 +11,16 @@ use std::collections::HashMap;
 use engine::glam::Vec2;
 use engine::{Gpu, Phase, Pointer, Screen, Shapes, rgba, wgpu};
 use v3::play::{COLORS, DENSITIES, LEVELS, PlayField};
-use v3::{Pos, ROW, Sim};
+use v3::{Pos, ROW};
 
-use crate::v3gpu::{Field, Place};
-use crate::v3hosted;
-use crate::v3packets;
-use v3::hosted::{self, World};
+use crate::v3packets::{self, Place};
 
 /// The environment around the play field: less dark than the field's empty nodes.
 pub const ENVIRONMENT: u32 = 0x2a303d;
 const SEED: u64 = 20_261_213;
-/// Particles a held touch adds each frame, and how far they spread, in node spacings.
+/// Packets a held touch adds each frame, and how far they spread, in node spacings.
 const ADD_PER_FRAME: usize = 24;
 const ADD_SPREAD: f32 = 3.0;
-/// Room on the GPU for added particles.
-const ROOM: u32 = 1 << 18;
-
 /// What the field is built from; a change rebuilds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Setup {
@@ -36,10 +29,6 @@ pub struct Setup {
     /// Nodes across the field each way.
     pub density: u32,
     pub cpu: bool,
-    /// v03.02: particles hosted by the nodes.
-    pub hosted: bool,
-    /// v3.05: packets held by their locales (wins over `hosted`).
-    pub packets: bool,
     pub portrait: bool,
 }
 
@@ -79,14 +68,7 @@ fn thousands(n: usize) -> String {
 #[derive(Default)]
 pub struct Game3 {
     setup: Option<Setup>,
-    /// The display (and, on the GPU, the sim itself).
-    field: Option<Field>,
-    /// The CPU reference and its nodes' colours, when it runs the sim.
-    cpu: Option<(Sim, Vec<u32>)>,
-    /// v03.02: the GPU field, which also draws; and the CPU reference, when it runs the sim.
-    hosted: Option<v3hosted::Field>,
-    world: Option<World>,
-    /// v3.05: the GPU field, which also draws; and the CPU reference, when it runs the sim.
+    /// The GPU field, which also draws; and the CPU reference, when it runs the sim.
     packets: Option<v3packets::Field>,
     packet_world: Option<v3::packet::World>,
     /// Why the GPU field couldn't be built, if it couldn't.
@@ -148,21 +130,19 @@ impl Game3 {
         size: Vec2,
         screen: Screen,
         setup: Setup,
-        rules: hosted::Rules,
+        rules: v3::colour::Rules,
         passes: u32,
         dt: f32,
     ) {
         self.frame_time = if self.frame_time == 0.0 { dt } else { self.frame_time * 0.95 + dt * 0.05 };
-        if self.setup != Some(setup)
-            || (self.field.is_none() && self.hosted.is_none() && self.packets.is_none() && self.refused.is_none())
-        {
+        if self.setup != Some(setup) || (self.packets.is_none() && self.refused.is_none()) {
             self.build(gpu, setup);
         }
         let physics = self.physics.clone().expect("built");
         let place = Self::place(&physics, size, screen.em(0.75));
         self.place = Some(place);
 
-        // Touches add particles around them, in open space.
+        // Touches add packets around them, in open space.
         let mut more = Vec::new();
         for &(at, press) in self.held.values() {
             let center = (at - Vec2::from(place.origin)) / place.scale;
@@ -189,72 +169,28 @@ impl Game3 {
             self.auto as u32
         };
         self.ran = passes;
-        if setup.packets {
-            let Some(field) = self.packets.as_mut() else { return };
-            let speed = physics.speed;
-            let mut arrivals = more.iter().map(|&(position, color)| {
-                self.added += 1;
-                v3::packet::Packet::new(position, v3::heading(SEED, self.added as u32, speed), color)
-            });
-            field.rules = rules;
-            if let Some(world) = self.packet_world.as_mut() {
-                world.rules = rules;
-                for p in arrivals.by_ref() {
-                    world.arrive(p);
-                }
-                for _ in 0..passes {
-                    world.pass();
-                }
-                let colors: Vec<u32> = world.nodes.iter().map(|n| n.color).collect();
-                field.upload_colors(gpu.queue, &colors);
-            } else {
-                for p in arrivals {
-                    field.arrive(p);
-                }
-                field.simulate(gpu.queue, gpu.device, passes);
-            }
-            field.render(gpu.queue, encoder, target, place, ENVIRONMENT);
-            return;
-        }
-        if setup.hosted {
-            let field = self.hosted.as_mut().expect("built");
-            let speed = physics.speed;
-            let mut arrivals = more.iter().map(|&(position, color)| {
-                self.added += 1;
-                let heading = v3::heading(SEED, self.added as u32, speed);
-                hosted::Particle { position, heading, color, phase: 0 }
-            });
-            field.rules = rules;
-            if let Some(world) = self.world.as_mut() {
-                world.rules = rules;
-                for p in arrivals.by_ref() {
-                    world.arrive(p);
-                }
-                for _ in 0..passes {
-                    world.pass();
-                }
-                field.upload_colors(gpu.queue, &world.colors);
-            } else {
-                for p in arrivals {
-                    field.arrive(p);
-                }
-                field.simulate(gpu.queue, gpu.device, passes);
-            }
-            field.render(gpu.queue, encoder, target, place, ENVIRONMENT);
-            return;
-        }
-        let field = self.field.as_mut().expect("built");
-        if let Some((sim, colors)) = self.cpu.as_mut() {
-            for &(p, c) in more.iter().take(v3::render::MOST_PARTICLES.saturating_sub(sim.particles.len())) {
-                sim.add_wanderer(p, c);
+        let Some(field) = self.packets.as_mut() else { return };
+        let speed = physics.speed;
+        let mut arrivals = more.iter().map(|&(position, color)| {
+            self.added += 1;
+            v3::packet::Packet::new(position, v3::heading(SEED, self.added as u32, speed), color)
+        });
+        field.rules = rules;
+        if let Some(world) = self.packet_world.as_mut() {
+            world.rules = rules;
+            for p in arrivals.by_ref() {
+                world.arrive(p);
             }
             for _ in 0..passes {
-                sim.pass_drawing(colors);
+                world.pass();
             }
-            field.upload_colors(gpu.queue, colors);
+            let colors: Vec<u32> = world.nodes.iter().map(|n| n.color).collect();
+            field.upload_colors(gpu.queue, &colors);
         } else {
-            field.add(gpu.queue, &more);
-            field.simulate(encoder, passes);
+            for p in arrivals {
+                field.arrive(p);
+            }
+            field.simulate(gpu.queue, gpu.device, passes);
         }
         field.render(gpu.queue, encoder, target, place, ENVIRONMENT);
     }
@@ -262,120 +198,91 @@ impl Game3 {
     fn build(&mut self, gpu: &Gpu, setup: Setup) {
         let (columns, rows) = (setup.density, setup.density);
         let kind = PlayField::ALL[setup.field.min(PlayField::ALL.len() - 1)];
-        let physics = v3::play::physics(kind, columns, rows);
         let count = v3::play::count(setup.level, (columns * rows) as usize);
-        let seeds = v3::play::seeds(&physics, count, SEED);
-        self.cpu = None;
-        self.field = None;
-        self.hosted = None;
-        self.world = None;
+        // The play field's shape (its barriers say where touches may add packets); the packets'
+        // own world has its bounds in its nodes.
+        let physics = v3::play::physics(kind, columns, rows);
+        let world = v3::play::packets(kind, columns, rows, count, SEED);
         self.packets = None;
-        self.packet_world = None;
         self.refused = None;
         self.auto = 1.0;
-        if setup.packets {
-            let world = v3::play::packets(kind, columns, rows, count, SEED);
-            match v3packets::Field::new(gpu.device, gpu.queue, gpu.format, &world) {
-                Ok(field) => self.packets = Some(field),
-                Err(why) => self.refused = Some(why),
-            }
-            self.packet_world = setup.cpu.then_some(world);
-        } else if setup.hosted {
-            let world = v3::play::world(kind, columns, rows, count, SEED);
-            let field = v3hosted::Field::new(gpu.device, gpu.queue, gpu.format, &world, ROOM);
-            self.hosted = Some(field);
-            self.world = setup.cpu.then_some(world);
-        } else if setup.cpu {
-            let mut sim = Sim::new(physics.clone(), SEED, |_| 0);
-            for &(p, c) in &seeds {
-                sim.add_wanderer(p, c);
-            }
-            let colors = vec![v3::render::EMPTY; sim.nodes.len()];
-            self.field = Some(Field::new(gpu.device, gpu.queue, gpu.format, &physics, SEED, &[], 0));
-            self.cpu = Some((sim, colors));
-        } else {
-            self.field = Some(Field::new(gpu.device, gpu.queue, gpu.format, &physics, SEED, &seeds, ROOM));
+        match v3packets::Field::new(gpu.device, gpu.queue, gpu.format, &world) {
+            Ok(field) => self.packets = Some(field),
+            Err(why) => self.refused = Some(why),
         }
         self.physics = Some(physics);
+        self.packet_world = setup.cpu.then_some(world);
         self.setup = Some(setup);
         self.held.clear();
     }
 
-    /// A line of readout in the corner: what's running and how fast.
-    pub fn draw(&self, shapes: &mut Shapes, s: Screen) {
+    /// Writes one line of readout in the corner, the `row`th from the top.
+    fn line(shapes: &mut Shapes, s: Screen, row: usize, text: &str, color: u32) {
+        let size = s.em(0.55);
+        let w = shapes.text_width(size, text);
+        let x = s.em(0.9);
+        shapes.text(Vec2::new(x + w * 0.5, s.em(0.4 + 0.7 * row as f32)), size, text, rgba(color, 0.9));
+    }
+
+    /// Why the field couldn't be built, always; and with `debug`, the readout: what's running, how
+    /// fast, what the bound on a node's perception destroyed, and the GPU's census of its last pass.
+    pub fn draw(&self, shapes: &mut Shapes, s: Screen, debug: bool) {
+        const TEXT: u32 = 0xb8bcc8;
+        const LOUD: u32 = 0xe5484d;
+        if let Some(why) = &self.refused {
+            Self::line(shapes, s, 0, &format!("not built: {why}"), LOUD);
+            return;
+        }
         let (Some(setup), Some(physics)) = (self.setup, self.physics.as_ref()) else { return };
+        if !debug {
+            return;
+        }
         let (columns, rows) = physics.arrangement.size();
-        // Packets alive, and destroyed by a node's bound.
-        let (particles, destroyed) = match (&self.packet_world, &self.packets) {
-            _ if !setup.packets => (0, 0),
+        let (packets, destroyed) = match (&self.packet_world, &self.packets) {
             (Some(w), _) => (w.total(), w.destroyed()),
             (None, Some(f)) => (f.alive.map_or(f.placed, |(alive, _)| alive), f.destroyed()),
             _ => (0, 0),
         };
-        let particles = match (&self.world, &self.hosted, &self.cpu, &self.field) {
-            _ if setup.packets => particles,
-            (Some(w), ..) => w.total(),
-            (None, Some(f), ..) => f.total as usize,
-            (.., Some((sim, _)), _) => sim.particles.len(),
-            (.., None, Some(f)) => f.count as usize,
-            _ => 0,
-        };
         let fps = 1.0 / self.frame_time.max(1e-3);
         let text = format!(
-            "{} · {} · {} · {}×{} nodes · {} {} · {:.0} fps · {:.0} passes/s",
-            if setup.packets {
-                "v3.05"
-            } else if setup.hosted {
-                "v03.02"
-            } else {
-                "v03.01"
-            },
+            "v3.06 · {} · {} · {}×{} nodes · {} packets · {:.0} fps · {:.0} passes/s",
             PlayField::ALL[setup.field.min(1)].name(),
             if setup.cpu { "CPU" } else { "GPU" },
             columns,
             rows,
-            thousands(particles),
-            if setup.packets { "packets" } else { "particles" },
+            thousands(packets),
             fps,
             self.ran as f32 * fps,
         );
-        let size = s.em(0.55);
-        let w = shapes.text_width(size, &text);
-        let x = s.em(0.9);
-        shapes.text(Vec2::new(x + w * 0.5, s.em(0.4)), size, &text, rgba(0xb8bcc8, 0.9));
-        // Loud: what the bound on a node's perception destroyed, or why the field couldn't be built.
-        let alarm = match &self.refused {
-            Some(why) if setup.packets => Some(format!("not built: {why}")),
-            _ if destroyed > 0 => Some(format!("{} packets destroyed: a node overflowed", thousands(destroyed))),
-            _ => None,
-        };
-        if let Some(alarm) = alarm {
-            let a = shapes.text_width(size, &alarm);
-            shapes.text(Vec2::new(x + a * 0.5, s.em(1.1)), size, &alarm, rgba(0xe5484d, 1.0));
+        let mut row = 0;
+        Self::line(shapes, s, row, &text, TEXT);
+        if destroyed > 0 {
+            row += 1;
+            Self::line(shapes, s, row, &format!("{} packets destroyed: a node overflowed", thousands(destroyed)), LOUD);
         }
-        // What the GPU's last counted pass did with the copies, while v3.05's GPU is checked on phones.
+        // What the GPU's last counted pass did with the copies.
         if let (Some(f), None) = (&self.packets, &self.packet_world) {
             let c = f.census;
+            row += 1;
             let line = format!(
                 "last pass, copies: held {} · stepped {} · waiting {} · lost {} · remembered {} · over a full node {}",
                 c.held, c.stepped, c.waiting, c.lost, c.remembered, c.over
             );
-            let a = shapes.text_width(size, &line);
-            shapes.text(Vec2::new(x + a * 0.5, s.em(1.8)), size, &line, rgba(0xb8bcc8, 0.9));
+            Self::line(shapes, s, row, &line, TEXT);
             if let Some((at, c)) = f.trouble {
+                row += 1;
                 let line = format!(
                     "first loss, after pass {at}: held {} · stepped {} · waiting {} · lost {} · remembered {} · over a full node {}",
                     c.held, c.stepped, c.waiting, c.lost, c.remembered, c.over
                 );
-                let a = shapes.text_width(size, &line);
-                shapes.text(Vec2::new(x + a * 0.5, s.em(2.5)), size, &line, rgba(0xe5484d, 1.0));
+                Self::line(shapes, s, row, &line, LOUD);
+                row += 1;
                 let w = c.words;
                 let line = format!(
                     "why: no copy {} · other phase {} · word mismatch {} · words {:#x} want {:#x} · node {} packet+1 {}",
                     c.absent, c.other_phase, c.mismatched, w[0], w[1], w[2], w[3]
                 );
-                let a = shapes.text_width(size, &line);
-                shapes.text(Vec2::new(x + a * 0.5, s.em(3.2)), size, &line, rgba(0xe5484d, 1.0));
+                Self::line(shapes, s, row, &line, LOUD);
             }
         }
     }
