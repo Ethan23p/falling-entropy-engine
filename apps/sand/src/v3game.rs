@@ -353,5 +353,23 @@ impl Game3 {
             let a = shapes.text_width(size, &alarm);
             shapes.text(Vec2::new(x + a * 0.5, s.em(1.1)), size, &alarm, rgba(0xe5484d, 1.0));
         }
+        // What the GPU's last counted pass did with the copies, while v3.05's GPU is checked on phones.
+        if let (Some(f), None) = (&self.packets, &self.packet_world) {
+            let c = f.census;
+            let line = format!(
+                "last pass, copies: held {} · stepped {} · waiting {} · lost {} · remembered {} · over a full node {}",
+                c.held, c.stepped, c.waiting, c.lost, c.remembered, c.over
+            );
+            let a = shapes.text_width(size, &line);
+            shapes.text(Vec2::new(x + a * 0.5, s.em(1.8)), size, &line, rgba(0xb8bcc8, 0.9));
+            if let Some((at, c)) = f.trouble {
+                let line = format!(
+                    "first loss, after pass {at}: held {} · stepped {} · waiting {} · lost {} · remembered {} · over a full node {}",
+                    c.held, c.stepped, c.waiting, c.lost, c.remembered, c.over
+                );
+                let a = shapes.text_width(size, &line);
+                shapes.text(Vec2::new(x + a * 0.5, s.em(2.5)), size, &line, rgba(0xe5484d, 1.0));
+            }
+        }
     }
 }

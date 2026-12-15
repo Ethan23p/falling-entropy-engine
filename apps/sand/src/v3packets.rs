@@ -17,6 +17,7 @@ const STEPPED_BYTES: u64 = COPY_BYTES + 8;
 const ARRIVAL_BYTES: u64 = COPY_BYTES + 8;
 const MOST_ARRIVALS: u32 = 4096;
 const GROUP: u32 = 64;
+const TALLY_BYTES: u64 = 32;
 
 pub use crate::v3gpu::Place;
 
@@ -47,8 +48,20 @@ struct Tally {
     /// 0 idle, 1 copied, 2 mapping.
     stage: u8,
     mapped: Arc<AtomicU32>,
-    /// Packets placed by the batch the tally in flight counts.
+    /// Packets placed by the batch the tally in flight counts, and the passes run by its end.
     placed: usize,
+    passes: u32,
+}
+
+/// What the GPU's last counted pass did, copy by copy: an observer's diagnosis.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Census {
+    pub held: u32,
+    pub stepped: u32,
+    pub waiting: u32,
+    pub lost: u32,
+    pub remembered: u32,
+    pub over: u32,
 }
 
 /// A play field's nodes and the packets they hold, on the GPU, and its display.
@@ -64,6 +77,10 @@ pub struct Field {
     pub placed: usize,
     /// The latest count read back: packets alive, and placed by then.
     pub alive: Option<(usize, usize)>,
+    /// The latest count's diagnosis of the pass.
+    pub census: Census,
+    /// The first counted pass that lost copies or packets: after how many passes, and its census.
+    pub trouble: Option<(u32, Census)>,
     /// The physics of meetings between colours; read every batch.
     pub rules: v3::hosted::Rules,
     params: wgpu::Buffer,
@@ -151,10 +168,10 @@ impl Field {
             world.nodes.iter().map(|m| m.held.len() as u32).chain(std::iter::repeat_n(0, n)).collect();
         let counts = init("v3 packet counts", &words(&count_words));
         let arrival_buffer = zeroed("v3 packet arrivals", 3 * MOST_ARRIVALS as u64 * ARRIVAL_BYTES);
-        let tally = zeroed("v3 packet tally", 16);
+        let tally = zeroed("v3 packet tally", TALLY_BYTES);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("v3 packet tally readback"),
-            size: 16,
+            size: TALLY_BYTES,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -269,6 +286,8 @@ impl Field {
             passes: world.nodes.first().map_or(0, |m| m.phase),
             placed: world.placed,
             alive: None,
+            census: Census::default(),
+            trouble: None,
             rules: world.rules,
             params,
             view,
@@ -279,7 +298,7 @@ impl Field {
             counts,
             arrival_buffer,
             tally,
-            readback: Tally { buffer: readback, stage: 0, mapped: Arc::new(AtomicU32::new(0)), placed: 0 },
+            readback: Tally { buffer: readback, stage: 0, mapped: Arc::new(AtomicU32::new(0)), placed: 0, passes: 0 },
             group,
             view_group,
             pipelines,
@@ -352,9 +371,10 @@ impl Field {
             }
         }
         if count {
-            encoder.copy_buffer_to_buffer(&self.tally, 0, &self.readback.buffer, 0, 16);
+            encoder.copy_buffer_to_buffer(&self.tally, 0, &self.readback.buffer, 0, TALLY_BYTES);
             self.readback.stage = 1;
             self.readback.placed = self.placed;
+            self.readback.passes = self.passes + passes;
         }
         queue.submit([encoder.finish()]);
         self.passes += passes;
@@ -379,16 +399,28 @@ impl Field {
                 match r.mapped.load(Ordering::Acquire) {
                     0 => {}
                     1 => {
-                        let alive = r
+                        let tally: Option<Vec<u32>> = r
                             .buffer
                             .slice(..)
                             .get_mapped_range()
                             .ok()
-                            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+                            .map(|b| b.as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect());
                         r.buffer.unmap();
                         r.stage = 0;
-                        if let Some(alive) = alive {
-                            self.alive = Some((alive, r.placed));
+                        if let Some(t) = tally {
+                            self.alive = Some((t[0] as usize, r.placed));
+                            self.census = Census {
+                                held: t[1],
+                                stepped: t[2],
+                                waiting: t[3],
+                                lost: t[4],
+                                remembered: t[5],
+                                over: t[6],
+                            };
+                            let c = self.census;
+                            if self.trouble.is_none() && (c.lost > 0 || c.over > 0 || (t[0] as usize) < r.placed) {
+                                self.trouble = Some((r.passes, c));
+                            }
                         }
                     }
                     _ => r.stage = 0,
@@ -563,6 +595,42 @@ mod tests {
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             let ms = started.elapsed().as_secs_f64() * 100.0;
             println!("measure v3 packets pass: {columns}x{rows}, level {level}: {ms:.1} ms");
+        }
+    }
+
+    /// How many packets stay alive on this machine's GPU, pass by pass, against the CPU
+    /// reference: a measure, never a failure. `cargo test -p sand --release -- --ignored
+    /// measure_v3_packets_alive --nocapture`.
+    #[test]
+    #[ignore]
+    fn measure_v3_packets_alive() {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
+        println!("measure v3 packets alive: adapter {:?}", adapter.get_info());
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+        for (kind, size, level) in [(PlayField::Basic, 30, 0), (PlayField::Basic, 60, 0), (PlayField::Bolt, 60, 3)] {
+            let mut cpu = packets(kind, size, size, count(level, (size * size) as usize), 5);
+            let mut gpu = Field::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &cpu).expect("fits");
+            let mut line = format!("{kind:?} {size}x{size} level {level}: placed {}", cpu.placed);
+            let mut done = 0;
+            for at in [1, 2, 3, 5, 10, 30, 100] {
+                gpu.simulate(&queue, &device, at - done);
+                for _ in done..at {
+                    cpu.pass();
+                }
+                done = at;
+                let n = cpu.nodes.len();
+                let counts = read(&device, &queue, &gpu.counts, n as u64 * 8);
+                let held: u32 = counts[..n].iter().sum();
+                let stepped: u32 = counts[n..].iter().sum();
+                let cpu_held: usize = cpu.nodes.iter().map(|m| m.held.len()).sum();
+                let alive = alive(&mut gpu, &queue, &device);
+                line += &format!(
+                    "; after {at}: alive {alive} (cpu {}), copies {held} (cpu {cpu_held}), stepped {stepped}",
+                    cpu.total()
+                );
+            }
+            println!("measure v3 packets alive: {line}");
         }
     }
 }
