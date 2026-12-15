@@ -309,6 +309,41 @@ fn feedback_of(k: u32, c: Copy) -> u32 {
     return NONE;
 }
 
+// An observer's diagnosis of a lost copy: for each node of its locale without its feedback, is
+// there a copy at its position at all, at its phase, and what feedback word does it carry?
+fn why_lost(c: Copy, local: array<u32, 3>) {
+    let want = GIVEN | ((c.phase & PHASE_BITS) << 2u);
+    for (var k = 0; k < 3; k++) {
+        let n = local[k];
+        if !exists(n) || nodes[n].x <= c.phase || feedback_of(n, c) != NONE {
+            continue;
+        }
+        let base = n * params.capacity;
+        var at = NONE;
+        var phased = NONE;
+        for (var o = 0u; o < counts[n]; o++) {
+            let d = copies[base + o];
+            if all(d.position == c.position) {
+                at = base + o;
+                if d.phase == c.phase {
+                    phased = base + o;
+                }
+            }
+        }
+        if at == NONE {
+            tell(7u, 1u);
+        } else if phased == NONE {
+            tell(8u, 1u);
+        } else {
+            tell(9u, 1u);
+            atomicMax(&tally[10], copies[phased].feedback);
+            atomicMax(&tally[11], want);
+            atomicMax(&tally[12], nodes[n].x);
+            atomicMax(&tally[13], c.phase + 1u);
+        }
+    }
+}
+
 @compute @workgroup_size(64)
 fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -341,6 +376,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         if lost {
             losses += 1u;
+            why_lost(p, local);
             continue;
         }
         var s = p;

@@ -17,7 +17,7 @@ const STEPPED_BYTES: u64 = COPY_BYTES + 8;
 const ARRIVAL_BYTES: u64 = COPY_BYTES + 8;
 const MOST_ARRIVALS: u32 = 4096;
 const GROUP: u32 = 64;
-const TALLY_BYTES: u64 = 32;
+const TALLY_BYTES: u64 = 64;
 
 pub use crate::v3gpu::Place;
 
@@ -62,6 +62,13 @@ pub struct Census {
     pub lost: u32,
     pub remembered: u32,
     pub over: u32,
+    /// Of the lost copies' locale nodes without feedback: holding no copy at its position, one at
+    /// its position but another phase, or one with a feedback word that doesn't match; and the
+    /// largest such word, wanted word, node phase and packet phase + 1 seen.
+    pub absent: u32,
+    pub other_phase: u32,
+    pub mismatched: u32,
+    pub words: [u32; 4],
 }
 
 /// A play field's nodes and the packets they hold, on the GPU, and its display.
@@ -416,6 +423,10 @@ impl Field {
                                 lost: t[4],
                                 remembered: t[5],
                                 over: t[6],
+                                absent: t[7],
+                                other_phase: t[8],
+                                mismatched: t[9],
+                                words: [t[10], t[11], t[12], t[13]],
                             };
                             let c = self.census;
                             if self.trouble.is_none() && (c.lost > 0 || c.over > 0 || (t[0] as usize) < r.placed) {

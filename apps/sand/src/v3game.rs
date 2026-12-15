@@ -369,6 +369,13 @@ impl Game3 {
                 );
                 let a = shapes.text_width(size, &line);
                 shapes.text(Vec2::new(x + a * 0.5, s.em(2.5)), size, &line, rgba(0xe5484d, 1.0));
+                let w = c.words;
+                let line = format!(
+                    "why: no copy {} · other phase {} · word mismatch {} · words {:#x} want {:#x} · node {} packet+1 {}",
+                    c.absent, c.other_phase, c.mismatched, w[0], w[1], w[2], w[3]
+                );
+                let a = shapes.text_width(size, &line);
+                shapes.text(Vec2::new(x + a * 0.5, s.em(3.2)), size, &line, rgba(0xe5484d, 1.0));
             }
         }
     }
