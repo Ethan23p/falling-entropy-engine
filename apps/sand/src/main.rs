@@ -220,8 +220,8 @@ impl Tunable for Config {
         );
         s.group("Play field (v03)")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
-            .choice("v3_density", "Density: nodes per unit of space (rebuilds)", &DENSITY_NAMES, |c| &mut c.v3_density)
-            .choice("v3_level", "Particles (rebuilds)", &LEVEL_NAMES, |c| &mut c.v3_level)
+            .steps("v3_density", "Density: nodes per unit of space (rebuilds)", &DENSITY_NAMES, |c| &mut c.v3_density)
+            .steps("v3_level", "Particles (rebuilds)", &LEVEL_NAMES, |c| &mut c.v3_level)
             .int("v3_passes", "Passes per frame (0 = as many as keep frames smooth)", "", 0..=64, |c| &mut c.v3_passes)
             .int("v3_convert", "odds a particle takes the next colour, among it", "%", 0..=100, |c| &mut c.v3_convert)
             .toggle("v3_collide", "particles turn away from other colours", |c| &mut c.v3_collide);
