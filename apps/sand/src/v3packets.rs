@@ -1,19 +1,26 @@
-//! v3.04 on the GPU (`v3packets.wgsl`), mirroring `v3::packet::World::pass`: headless packets,
-//! each a copy in every node of its locale. Drawn by v03.02's display (`v3hostedview.wgsl`): the
-//! CPU reference uploads its node colours into the same buffer the GPU's nodes fold into.
+//! v3.05 on the GPU (`v3packets.wgsl`), mirroring `v3::packet::World::pass`: headless packets,
+//! each a copy in every node of its locale, every node with its own bounded store. Drawn by
+//! v03.02's display (`v3hostedview.wgsl`): the CPU reference uploads its node colours into the
+//! same buffer the GPU's nodes fold into.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use engine::wgpu;
 use v3::packet::{Packet, World};
 
-/// One copy: the packet (10 words), its holder, and its holder's feedback (5 words), padded.
-const COPY_BYTES: u64 = 64;
-const ARRIVAL_BYTES: u64 = COPY_BYTES + 16;
+/// One copy: position, intention, heading, colour, phase, age and its node's feedback (a word and
+/// a point).
+const COPY_BYTES: u64 = 48;
+/// A stepped copy: the copy and the intention it was held under.
+const STEPPED_BYTES: u64 = COPY_BYTES + 8;
+const ARRIVAL_BYTES: u64 = COPY_BYTES + 8;
 const MOST_ARRIVALS: u32 = 4096;
-const GROUP: u32 = 256;
+const GROUP: u32 = 64;
 
 pub use crate::v3gpu::Place;
 
-fn copy_words(p: &Packet, holder: u32) -> [u32; 16] {
+fn copy_words(p: &Packet) -> [u32; 12] {
     [
         p.position.x.to_bits(),
         p.position.y.to_bits(),
@@ -24,10 +31,6 @@ fn copy_words(p: &Packet, holder: u32) -> [u32; 16] {
         p.color,
         p.phase,
         p.age,
-        holder,
-        0,
-        0,
-        0,
         0,
         0,
         0,
@@ -38,18 +41,30 @@ fn words(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// The packets alive, read back from the GPU's tally a frame or two late: an observer.
+struct Tally {
+    buffer: wgpu::Buffer,
+    /// 0 idle, 1 copied, 2 mapping.
+    stage: u8,
+    mapped: Arc<AtomicU32>,
+    /// Packets placed by the batch the tally in flight counts.
+    placed: usize,
+}
+
 /// A play field's nodes and the packets they hold, on the GPU, and its display.
 pub struct Field {
     /// Packets placed this frame, waiting for the next pass.
     arrivals: Vec<Packet>,
     /// The field's geometry (which nodes exist), for placing arrivals.
     geometry: World,
-    /// Room for copies.
+    /// Packets a node can hold.
     pub capacity: u32,
-    /// Which half of the ranges is current, and the passes run.
-    half: u32,
     pub passes: u32,
-    /// The physics of meetings between colours; read every pass.
+    /// Packets placed so far (seeds and arrivals).
+    pub placed: usize,
+    /// The latest count read back: packets alive, and placed by then.
+    pub alive: Option<(usize, usize)>,
+    /// The physics of meetings between colours; read every batch.
     pub rules: v3::hosted::Rules,
     params: wgpu::Buffer,
     view: wgpu::Buffer,
@@ -64,30 +79,40 @@ pub struct Field {
     _stepped: wgpu::Buffer,
     /// Read back by the parity test.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub ranges: wgpu::Buffer,
-    /// Held for the bind group's sake.
-    _scan: wgpu::Buffer,
+    pub counts: wgpu::Buffer,
     arrival_buffer: wgpu::Buffer,
+    tally: wgpu::Buffer,
+    readback: Tally,
     group: wgpu::BindGroup,
     view_group: wgpu::BindGroup,
-    pipelines: [wgpu::ComputePipeline; 8],
+    pipelines: [wgpu::ComputePipeline; 4],
     display: wgpu::RenderPipeline,
 }
 
 impl Field {
-    /// Uploads `world` (its nodes and the copies they hold), with room for `room` more packets.
+    /// How many bytes the largest store takes for a field of `nodes` nodes holding `capacity`
+    /// each: it must fit the device's storage limits.
+    pub fn store_bytes(nodes: usize, capacity: usize) -> u64 {
+        nodes as u64 * capacity as u64 * STEPPED_BYTES
+    }
+
+    /// Uploads `world` (its nodes and the copies they hold). Fails if the stores don't fit the
+    /// device.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
         world: &World,
-        room: u32,
-    ) -> Self {
+    ) -> Result<Self, String> {
         use wgpu::util::DeviceExt;
         let n = world.nodes.len();
-        let held: u32 = world.nodes.iter().map(|n| n.held.len() as u32).sum();
-        // Each packet is held by up to three nodes.
-        let capacity = held + room * 3 + 1024;
+        let capacity = world.capacity as u32;
+        let limits = device.limits();
+        let most = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        let bytes = Self::store_bytes(n, world.capacity);
+        if bytes > most {
+            return Err(format!("the node stores need {} MB, more than this GPU's {} MB", bytes >> 20, most >> 20));
+        }
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let init = |label, contents: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -113,28 +138,26 @@ impl Field {
         let color_words: Vec<u32> =
             world.nodes.iter().map(|m| m.color).chain(world.nodes.iter().map(|m| m.mix)).collect();
         let colors = init("v3 packet colours", &words(&color_words));
-        let copies = zeroed("v3 copies", capacity as u64 * COPY_BYTES);
-        let start: Vec<u32> = world
-            .nodes
-            .iter()
-            .enumerate()
-            .flat_map(|(i, m)| m.held.iter().flat_map(move |p| copy_words(p, i as u32)))
-            .collect();
-        queue.write_buffer(&copies, 0, &words(&start));
-        let stepped = zeroed("v3 stepped", capacity as u64 * COPY_BYTES);
-        let mut range_words = Vec::with_capacity(n * 4);
-        let mut at = 0u32;
-        for m in &world.nodes {
-            range_words.extend([at, m.held.len() as u32]);
-            at += m.held.len() as u32;
+        let copies = zeroed("v3 copies", n as u64 * capacity as u64 * COPY_BYTES);
+        for (i, m) in world.nodes.iter().enumerate() {
+            assert!(m.held.len() <= world.capacity, "node {i} holds more than its capacity");
+            if !m.held.is_empty() {
+                let data: Vec<u32> = m.held.iter().flat_map(copy_words).collect();
+                queue.write_buffer(&copies, i as u64 * capacity as u64 * COPY_BYTES, &words(&data));
+            }
         }
-        range_words.resize(n * 4, 0);
-        let ranges = init("v3 packet ranges", &words(&range_words));
-        let blocks = n.div_ceil(GROUP as usize);
-        let mut scan_words = vec![0u32; n + blocks + 1];
-        scan_words[n + blocks] = held;
-        let scan = init("v3 packet scan", &words(&scan_words));
+        let stepped = zeroed("v3 stepped", bytes);
+        let count_words: Vec<u32> =
+            world.nodes.iter().map(|m| m.held.len() as u32).chain(std::iter::repeat_n(0, n)).collect();
+        let counts = init("v3 packet counts", &words(&count_words));
         let arrival_buffer = zeroed("v3 packet arrivals", 3 * MOST_ARRIVALS as u64 * ARRIVAL_BYTES);
+        let tally = zeroed("v3 packet tally", 16);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("v3 packet tally readback"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
         let uniform = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -187,7 +210,7 @@ impl Field {
                 cache: None,
             })
         };
-        let buffers = [&params, &nodes, &colors, &copies, &stepped, &ranges, &scan, &arrival_buffer];
+        let buffers = [&params, &nodes, &colors, &copies, &stepped, &counts, &arrival_buffer, &tally];
         let group_entries: Vec<_> = buffers
             .iter()
             .enumerate()
@@ -238,14 +261,14 @@ impl Field {
             m.held.clear();
             m.feedback.clear();
         }
-        let pipelines =
-            ["ready", "resolve", "fold", "step", "count", "scan_blocks", "scan_totals", "fill"].map(compute);
-        Self {
+        let pipelines = ["ready", "publish", "step", "remember"].map(compute);
+        Ok(Self {
             arrivals: Vec::new(),
             geometry,
             capacity,
-            half: 0,
-            passes: 0,
+            passes: world.nodes.first().map_or(0, |m| m.phase),
+            placed: world.placed,
+            alive: None,
             rules: world.rules,
             params,
             view,
@@ -253,20 +276,15 @@ impl Field {
             colors,
             copies,
             _stepped: stepped,
-            ranges,
-            _scan: scan,
+            counts,
             arrival_buffer,
+            tally,
+            readback: Tally { buffer: readback, stage: 0, mapped: Arc::new(AtomicU32::new(0)), placed: 0 },
             group,
             view_group,
             pipelines,
             display,
-        }
-    }
-
-    /// Which half of the ranges is current.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn half(&self) -> u32 {
-        self.half
+        })
     }
 
     /// Places a packet from outside, where nodes are: its locale takes it in on the next pass, at
@@ -284,11 +302,17 @@ impl Field {
         }
         p.phase = self.passes;
         self.arrivals.push(p);
+        self.placed += 1;
         true
     }
 
-    /// Runs `passes` passes: the first takes in any arrivals.
+    /// Runs `passes` passes, all in one submission: the first takes in any arrivals. Counts the
+    /// packets alive after the last, if the count isn't still on its way back.
     pub fn simulate(&mut self, queue: &wgpu::Queue, device: &wgpu::Device, passes: u32) {
+        self.poll(device);
+        if passes == 0 {
+            return;
+        }
         // (node, packet) for each node of each arrival's locale, by node, then arrival.
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         for (a, p) in self.arrivals.iter().enumerate() {
@@ -298,8 +322,8 @@ impl Field {
         let data: Vec<u32> = pairs
             .iter()
             .flat_map(|&(k, a)| {
-                let mut out = copy_words(&self.arrivals[a], k as u32).to_vec();
-                out.extend([k as u32, 0, 0, 0]);
+                let mut out = copy_words(&self.arrivals[a]).to_vec();
+                out.extend([k as u32, 0]);
                 out
             })
             .collect();
@@ -307,42 +331,76 @@ impl Field {
             queue.write_buffer(&self.arrival_buffer, 0, &words(&data));
         }
         let (columns, rows) = (self.geometry.columns, self.geometry.rows);
-        let node_groups = (columns * rows).div_ceil(GROUP);
-        let copy_groups = self.capacity.div_ceil(GROUP);
-        let copy_grid = (copy_groups.min(65_535), copy_groups.div_ceil(65_535));
+        let (convert, collide) = (self.rules.convert, self.rules.collide as u32);
+        let params = [columns, rows, self.capacity, pairs.len() as u32, self.passes, convert, collide, 0];
+        queue.write_buffer(&self.params, 0, &words(&params));
+        let groups = (columns * rows).div_ceil(GROUP);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let count = self.readback.stage == 0;
         for pass in 0..passes {
-            let arrivals = if pass == 0 { pairs.len() as u32 } else { 0 };
-            let (convert, collide) = (self.rules.convert, self.rules.collide as u32);
-            let params = [columns, rows, self.half, arrivals, convert, collide, self.capacity, 0];
-            // Each pass reads its own params, so it gets its own submission.
-            queue.write_buffer(&self.params, 0, &words(&params));
-            let mut encoder = device.create_command_encoder(&Default::default());
-            let grids = [
-                (node_groups, 1),
-                copy_grid,
-                (node_groups, 1),
-                copy_grid,
-                (node_groups, 1),
-                (node_groups, 1),
-                (1, 1),
-                (node_groups, 1),
-            ];
-            for (pipeline, (x, y)) in self.pipelines.iter().zip(grids) {
+            if count && pass + 1 == passes {
+                encoder.clear_buffer(&self.tally, 0, None);
+            }
+            for pipeline in &self.pipelines {
                 let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("v3 packets"),
                     timestamp_writes: None,
                 });
                 cp.set_pipeline(pipeline);
                 cp.set_bind_group(0, &self.group, &[]);
-                cp.dispatch_workgroups(x, y, 1);
+                cp.dispatch_workgroups(groups, 1, 1);
             }
-            queue.submit([encoder.finish()]);
-            self.half = 1 - self.half;
-            self.passes += 1;
         }
-        if passes > 0 {
-            self.arrivals.clear();
+        if count {
+            encoder.copy_buffer_to_buffer(&self.tally, 0, &self.readback.buffer, 0, 16);
+            self.readback.stage = 1;
+            self.readback.placed = self.placed;
         }
+        queue.submit([encoder.finish()]);
+        self.passes += passes;
+        self.arrivals.clear();
+    }
+
+    /// Moves the count of packets alive along; call once a frame.
+    fn poll(&mut self, device: &wgpu::Device) {
+        let r = &mut self.readback;
+        match r.stage {
+            1 => {
+                r.mapped.store(0, Ordering::Release);
+                let mapped = r.mapped.clone();
+                r.buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+                    mapped.store(if res.is_ok() { 1 } else { 2 }, Ordering::Release)
+                });
+                r.stage = 2;
+            }
+            2 => {
+                // Natively, map callbacks run only when the device is polled; on the web, by themselves.
+                let _ = device.poll(wgpu::PollType::Poll);
+                match r.mapped.load(Ordering::Acquire) {
+                    0 => {}
+                    1 => {
+                        let alive = r
+                            .buffer
+                            .slice(..)
+                            .get_mapped_range()
+                            .ok()
+                            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+                        r.buffer.unmap();
+                        r.stage = 0;
+                        if let Some(alive) = alive {
+                            self.alive = Some((alive, r.placed));
+                        }
+                    }
+                    _ => r.stage = 0,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Packets destroyed by a node's bound, as of the latest count.
+    pub fn destroyed(&self) -> usize {
+        self.alive.map_or(0, |(alive, placed)| placed.saturating_sub(alive))
     }
 
     /// The CPU reference's node colours, in place of the GPU's own.
@@ -387,7 +445,7 @@ impl Field {
 mod tests {
     use super::*;
     use v3::Pos;
-    use v3::play::{PlayField, count, packets};
+    use v3::play::{PlayField, count, packets, packets_holding};
 
     fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer, bytes: u64) -> Vec<u32> {
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
@@ -406,9 +464,20 @@ mod tests {
         bytes.chunks(4).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes"))).collect()
     }
 
+    /// Waits for the GPU's count of packets alive.
+    fn alive(gpu: &mut Field, queue: &wgpu::Queue, device: &wgpu::Device) -> usize {
+        gpu.alive = None;
+        while gpu.alive.is_none() {
+            gpu.simulate(queue, device, 0);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        }
+        gpu.alive.expect("counted").0
+    }
+
     /// The GPU follows the CPU reference: after each run of passes, every node holds the same
-    /// copies in the same order (positions, intentions and headings within 1e-4; colours, phases
-    /// and ages equal), and every node's phase, colour and mix match. Needs a GPU:
+    /// copies in the same order (positions, headings within 1e-4; colours, phases and ages
+    /// equal), every node's phase, colour and mix match, and as many packets are alive. With
+    /// room to spare, and with nodes so small they overflow. Needs a GPU:
     /// `cargo test -p sand -- --ignored`.
     #[test]
     #[ignore]
@@ -416,56 +485,65 @@ mod tests {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");
-        for kind in PlayField::ALL {
-            let mut cpu = packets(kind, 48, 30, count(4, 48 * 30), 5);
-            let mut gpu = Field::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &cpu, 256);
-            let mut passes = 0;
-            for chunk in [1, 1, 3, 10, 25, 60] {
-                if passes == 5 {
-                    for k in 0..40 {
-                        let heading = v3::heading(2, k, 0.25);
-                        let p = Packet::new(
-                            Pos::new(12.0 + k as f32 * 0.07, 12.0),
-                            heading,
-                            v3::hosted::PALETTE[k as usize % 5],
-                        );
-                        assert_eq!(cpu.arrive(p), gpu.arrive(p));
+        for capacity in [v3::packet::CAPACITY, 6] {
+            for kind in PlayField::ALL {
+                let mut cpu = packets_holding(kind, 48, 30, count(4, 48 * 30), 5, capacity);
+                let mut gpu = Field::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &cpu).expect("fits");
+                let mut passes = 0;
+                for chunk in [1, 1, 3, 10, 25, 60, 100] {
+                    if passes == 5 {
+                        for k in 0..40 {
+                            let heading = v3::heading(2, k, 0.25);
+                            let p = Packet::new(
+                                Pos::new(12.0 + k as f32 * 0.07, 12.0),
+                                heading,
+                                v3::hosted::PALETTE[k as usize % 5],
+                            );
+                            assert_eq!(cpu.arrive(p), gpu.arrive(p));
+                        }
                     }
-                }
-                gpu.simulate(&queue, &device, chunk);
-                for _ in 0..chunk {
-                    cpu.pass();
-                }
-                passes += chunk;
-                let n = cpu.nodes.len();
-                let nodes = read(&device, &queue, &gpu.nodes, n as u64 * 16);
-                let ranges = read(&device, &queue, &gpu.ranges, n as u64 * 16);
-                let held: usize = cpu.nodes.iter().map(|m| m.held.len()).sum();
-                let copies = read(&device, &queue, &gpu.copies, held as u64 * COPY_BYTES);
-                let colors = read(&device, &queue, &gpu.colors, n as u64 * 8);
-                let half = gpu.half() as usize;
-                for (i, m) in cpu.nodes.iter().enumerate() {
-                    assert_eq!(nodes[i * 4], m.phase, "{kind:?}, after {passes}, node {i}: phase");
-                    let (start, len) = (ranges[(half * n + i) * 2] as usize, ranges[(half * n + i) * 2 + 1] as usize);
-                    assert_eq!(len, m.held.len(), "{kind:?}, after {passes}, node {i}: copies");
-                    for (o, p) in m.held.iter().enumerate() {
-                        let w = &copies[(start + o) * 16..(start + o) * 16 + 16];
-                        let f = |k: usize| f32::from_bits(w[k]);
-                        let off = p
-                            .position
-                            .distance(Pos::new(f(0), f(1)))
-                            .max(p.intention.distance(Pos::new(f(2), f(3))))
-                            .max(p.heading.distance(Pos::new(f(4), f(5))));
-                        assert!(off < 1e-4, "{kind:?}, after {passes}, node {i}, copy {o}: {p:?} vs {w:?}");
-                        assert_eq!((p.color, p.phase, p.age), (w[6], w[7], w[8]), "{kind:?}, after {passes}, node {i}");
+                    gpu.simulate(&queue, &device, chunk);
+                    for _ in 0..chunk {
+                        cpu.pass();
                     }
-                    assert_eq!((colors[i], colors[n + i]), (m.color, m.mix), "{kind:?}, after {passes}, node {i}");
+                    passes += chunk;
+                    let at = format!("capacity {capacity}, {kind:?}, after {passes}");
+                    let n = cpu.nodes.len();
+                    let nodes = read(&device, &queue, &gpu.nodes, n as u64 * 16);
+                    let counts = read(&device, &queue, &gpu.counts, n as u64 * 4);
+                    let copies = read(&device, &queue, &gpu.copies, n as u64 * capacity as u64 * COPY_BYTES);
+                    let colors = read(&device, &queue, &gpu.colors, n as u64 * 8);
+                    for (i, m) in cpu.nodes.iter().enumerate() {
+                        assert_eq!(nodes[i * 4], m.phase, "{at}, node {i}: phase");
+                        assert_eq!(counts[i] as usize, m.held.len(), "{at}, node {i}: copies");
+                        for (o, p) in m.held.iter().enumerate() {
+                            let start = (i * capacity + o) * 12;
+                            let w = &copies[start..start + 12];
+                            let f = |k: usize| f32::from_bits(w[k]);
+                            let off = p
+                                .position
+                                .distance(Pos::new(f(0), f(1)))
+                                .max(p.intention.distance(Pos::new(f(2), f(3))))
+                                .max(p.heading.distance(Pos::new(f(4), f(5))));
+                            assert!(off < 1e-4, "{at}, node {i}, copy {o}: {p:?} vs {w:?}");
+                            assert_eq!(
+                                (p.color, p.phase, p.age),
+                                (w[6], w[7], w[8]),
+                                "{at}, node {i}: {p:?} vs {:?}",
+                                (f(0), f(1), w[0], w[1], p.position.x.to_bits(), p.position.y.to_bits())
+                            );
+                        }
+                        assert_eq!((colors[i], colors[n + i]), (m.color, m.mix), "{at}, node {i}");
+                    }
+                    assert_eq!(alive(&mut gpu, &queue, &device), cpu.total(), "{at}: alive");
+                    assert_eq!(gpu.destroyed(), cpu.destroyed(), "{at}: destroyed");
                 }
+                println!("verification v3 packets: capacity {capacity}, {kind:?}: {} destroyed", cpu.destroyed());
             }
         }
     }
 
-    /// How long a pass takes on this machine's GPU at each level of the full Bolt field: a
+    /// How long a pass takes on this machine's GPU at three levels of the default Bolt field: a
     /// measure, never a failure. `cargo test -p sand --release -- --ignored measure_v3_packets --nocapture`.
     #[test]
     #[ignore]
@@ -474,17 +552,17 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
         let descriptor = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).expect("device");
-        let (columns, rows) = v3::play::SIZE;
-        for level in [0, 3] {
+        let (columns, rows) = (240, 240);
+        for level in [0, 3, 5] {
             let cpu = packets(PlayField::Bolt, columns, rows, count(level, (columns * rows) as usize), 5);
-            let mut gpu = Field::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &cpu, 0);
+            let mut gpu = Field::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &cpu).expect("fits");
             gpu.simulate(&queue, &device, 2);
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             let started = std::time::Instant::now();
             gpu.simulate(&queue, &device, 10);
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             let ms = started.elapsed().as_secs_f64() * 100.0;
-            println!("measure v3 packets pass: level {level}: {ms:.1} ms");
+            println!("measure v3 packets pass: {columns}x{rows}, level {level}: {ms:.1} ms");
         }
     }
 }

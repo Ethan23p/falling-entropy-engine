@@ -1,5 +1,5 @@
 //! The v3 model at play-field scale. A 720 by 480 node field (turned with the screen), Basic or
-//! Bolt, seeded with particles at one of six levels. v3.04 keeps each packet in the perception of
+//! Bolt, seeded with particles at one of six levels. v3.05 keeps each packet in the perception of
 //! its locale's nodes (`v3::packet`), run on the GPU (`v3packets`) or by the CPU reference;
 //! v03.02 hosts every particle in its nearest node (`v3::hosted`, `v3hosted`); v03.01 keeps
 //! particles apart from the nodes (`v3::Sim`, `v3gpu`). Touching adds particles.
@@ -38,7 +38,7 @@ pub struct Setup {
     pub cpu: bool,
     /// v03.02: particles hosted by the nodes.
     pub hosted: bool,
-    /// v3.04: packets held by their locales (wins over `hosted`).
+    /// v3.05: packets held by their locales (wins over `hosted`).
     pub packets: bool,
     pub portrait: bool,
 }
@@ -86,11 +86,11 @@ pub struct Game3 {
     /// v03.02: the GPU field, which also draws; and the CPU reference, when it runs the sim.
     hosted: Option<v3hosted::Field>,
     world: Option<World>,
-    /// v3.04: the GPU field, which also draws; the CPU reference, when it runs the sim; and how
-    /// many packets there are (packets are conserved, so seeds plus arrivals).
+    /// v3.05: the GPU field, which also draws; and the CPU reference, when it runs the sim.
     packets: Option<v3packets::Field>,
     packet_world: Option<v3::packet::World>,
-    packet_count: usize,
+    /// Why the GPU field couldn't be built, if it couldn't.
+    refused: Option<String>,
     physics: Option<v3::Physics>,
     place: Option<Place>,
     /// Held touches, and how many presses have started (each takes the next colour).
@@ -153,7 +153,9 @@ impl Game3 {
         dt: f32,
     ) {
         self.frame_time = if self.frame_time == 0.0 { dt } else { self.frame_time * 0.95 + dt * 0.05 };
-        if self.setup != Some(setup) || (self.field.is_none() && self.hosted.is_none() && self.packets.is_none()) {
+        if self.setup != Some(setup)
+            || (self.field.is_none() && self.hosted.is_none() && self.packets.is_none() && self.refused.is_none())
+        {
             self.build(gpu, setup);
         }
         let physics = self.physics.clone().expect("built");
@@ -188,7 +190,7 @@ impl Game3 {
         };
         self.ran = passes;
         if setup.packets {
-            let field = self.packets.as_mut().expect("built");
+            let Some(field) = self.packets.as_mut() else { return };
             let speed = physics.speed;
             let mut arrivals = more.iter().map(|&(position, color)| {
                 self.added += 1;
@@ -198,7 +200,7 @@ impl Game3 {
             if let Some(world) = self.packet_world.as_mut() {
                 world.rules = rules;
                 for p in arrivals.by_ref() {
-                    self.packet_count += world.arrive(p) as usize;
+                    world.arrive(p);
                 }
                 for _ in 0..passes {
                     world.pass();
@@ -207,7 +209,7 @@ impl Game3 {
                 field.upload_colors(gpu.queue, &colors);
             } else {
                 for p in arrivals {
-                    self.packet_count += field.arrive(p) as usize;
+                    field.arrive(p);
                 }
                 field.simulate(gpu.queue, gpu.device, passes);
             }
@@ -269,11 +271,14 @@ impl Game3 {
         self.world = None;
         self.packets = None;
         self.packet_world = None;
+        self.refused = None;
         self.auto = 1.0;
         if setup.packets {
             let world = v3::play::packets(kind, columns, rows, count, SEED);
-            self.packet_count = world.total();
-            self.packets = Some(v3packets::Field::new(gpu.device, gpu.queue, gpu.format, &world, ROOM));
+            match v3packets::Field::new(gpu.device, gpu.queue, gpu.format, &world) {
+                Ok(field) => self.packets = Some(field),
+                Err(why) => self.refused = Some(why),
+            }
             self.packet_world = setup.cpu.then_some(world);
         } else if setup.hosted {
             let world = v3::play::world(kind, columns, rows, count, SEED);
@@ -300,8 +305,15 @@ impl Game3 {
     pub fn draw(&self, shapes: &mut Shapes, s: Screen) {
         let (Some(setup), Some(physics)) = (self.setup, self.physics.as_ref()) else { return };
         let (columns, rows) = physics.arrangement.size();
+        // Packets alive, and destroyed by a node's bound.
+        let (particles, destroyed) = match (&self.packet_world, &self.packets) {
+            _ if !setup.packets => (0, 0),
+            (Some(w), _) => (w.total(), w.destroyed()),
+            (None, Some(f)) => (f.alive.map_or(f.placed, |(alive, _)| alive), f.destroyed()),
+            _ => (0, 0),
+        };
         let particles = match (&self.world, &self.hosted, &self.cpu, &self.field) {
-            _ if setup.packets => self.packet_count,
+            _ if setup.packets => particles,
             (Some(w), ..) => w.total(),
             (None, Some(f), ..) => f.total as usize,
             (.., Some((sim, _)), _) => sim.particles.len(),
@@ -310,9 +322,9 @@ impl Game3 {
         };
         let fps = 1.0 / self.frame_time.max(1e-3);
         let text = format!(
-            "{} · {} · {} · {}×{} nodes · {} particles · {:.0} fps · {:.0} passes/s",
+            "{} · {} · {} · {}×{} nodes · {} {} · {:.0} fps · {:.0} passes/s",
             if setup.packets {
-                "v3.04"
+                "v3.05"
             } else if setup.hosted {
                 "v03.02"
             } else {
@@ -323,11 +335,23 @@ impl Game3 {
             columns,
             rows,
             thousands(particles),
+            if setup.packets { "packets" } else { "particles" },
             fps,
             self.ran as f32 * fps,
         );
         let size = s.em(0.55);
         let w = shapes.text_width(size, &text);
-        shapes.text(Vec2::new(s.em(0.9) + w * 0.5, s.em(0.4)), size, &text, rgba(0xb8bcc8, 0.9));
+        let x = s.em(0.9);
+        shapes.text(Vec2::new(x + w * 0.5, s.em(0.4)), size, &text, rgba(0xb8bcc8, 0.9));
+        // Loud: what the bound on a node's perception destroyed, or why the field couldn't be built.
+        let alarm = match &self.refused {
+            Some(why) if setup.packets => Some(format!("not built: {why}")),
+            _ if destroyed > 0 => Some(format!("{} packets destroyed: a node overflowed", thousands(destroyed))),
+            _ => None,
+        };
+        if let Some(alarm) = alarm {
+            let a = shapes.text_width(size, &alarm);
+            shapes.text(Vec2::new(x + a * 0.5, s.em(1.1)), size, &alarm, rgba(0xe5484d, 1.0));
+        }
     }
 }

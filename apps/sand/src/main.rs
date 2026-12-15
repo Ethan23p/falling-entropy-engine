@@ -208,8 +208,8 @@ impl Tunable for Config {
             "version",
             "Main view's sim (rebuilds)",
             &[
-                "v3.04 packets (GPU)",
-                "v3.04 packets (CPU reference)",
+                "v3.05 packets (GPU)",
+                "v3.05 packets (CPU reference)",
                 "v03.02 (GPU)",
                 "v03.02 (CPU reference)",
                 "v03.01 (GPU)",
