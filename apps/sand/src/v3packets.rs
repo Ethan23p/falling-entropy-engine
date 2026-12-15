@@ -565,4 +565,40 @@ mod tests {
             println!("measure v3 packets pass: {columns}x{rows}, level {level}: {ms:.1} ms");
         }
     }
+
+    /// How many packets stay alive on this machine's GPU, pass by pass, against the CPU
+    /// reference: a measure, never a failure. `cargo test -p sand --release -- --ignored
+    /// measure_v3_packets_alive --nocapture`.
+    #[test]
+    #[ignore]
+    fn measure_v3_packets_alive() {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
+        println!("measure v3 packets alive: adapter {:?}", adapter.get_info());
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+        for (kind, size, level) in [(PlayField::Basic, 30, 0), (PlayField::Basic, 60, 0), (PlayField::Bolt, 60, 3)] {
+            let mut cpu = packets(kind, size, size, count(level, (size * size) as usize), 5);
+            let mut gpu = Field::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, &cpu).expect("fits");
+            let mut line = format!("{kind:?} {size}x{size} level {level}: placed {}", cpu.placed);
+            let mut done = 0;
+            for at in [1, 2, 3, 5, 10, 30, 100] {
+                gpu.simulate(&queue, &device, at - done);
+                for _ in done..at {
+                    cpu.pass();
+                }
+                done = at;
+                let n = cpu.nodes.len();
+                let counts = read(&device, &queue, &gpu.counts, n as u64 * 8);
+                let held: u32 = counts[..n].iter().sum();
+                let stepped: u32 = counts[n..].iter().sum();
+                let cpu_held: usize = cpu.nodes.iter().map(|m| m.held.len()).sum();
+                let alive = alive(&mut gpu, &queue, &device);
+                line += &format!(
+                    "; after {at}: alive {alive} (cpu {}), copies {held} (cpu {cpu_held}), stepped {stepped}",
+                    cpu.total()
+                );
+            }
+            println!("measure v3 packets alive: {line}");
+        }
+    }
 }
