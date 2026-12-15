@@ -12,7 +12,7 @@ sim = { path = "crates/sim" }
 v3 = { path = "crates/v3" }
 scenes = { path = "crates/scenes" }
 # The shared platform layer, pinned. For local co-development, see AGENTS.md.
-engine = { git = "https://github.com/Ethan23p/contra-ethos-games", rev = "44a1f43507ad9c974a93dbb60c4561de92de5360" }
+engine = { git = "https://github.com/Ethan23p/contra-ethos-games", rev = "ff65b6f11982d43f86bf3499a39179492d8642ce" }
 pollster = "1"
 
 [profile.release]
