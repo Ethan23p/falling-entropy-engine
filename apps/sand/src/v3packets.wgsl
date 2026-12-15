@@ -16,7 +16,15 @@
 const ROW: f32 = 0.8660254;
 const EMPTY: u32 = 0x161a22u;
 // `hosted::PALETTE`: the colours in their cycle.
-const PALETTE = array<u32, 5>(0xe8a23au, 0xa5c45au, 0x4fb3a9u, 0x8f7ad8u, 0xd9546au);
+fn palette(c: u32) -> u32 {
+    switch c {
+        case 0u: { return 0xe8a23au; }
+        case 1u: { return 0xa5c45au; }
+        case 2u: { return 0x4fb3a9u; }
+        case 3u: { return 0x8f7ad8u; }
+        default: { return 0xd9546au; }
+    }
+}
 const HUES: u32 = 5u;
 const NONE: u32 = 0xffffffffu;
 // Feedback word: bit 0 given, bit 1 crosses the bound, the phase it was given at above.
@@ -107,13 +115,40 @@ fn node_spot(i: u32) -> vec2<f32> {
     return spot(i32(i / params.columns), i32(i % params.columns));
 }
 
-// `hosted::nearest3`: the three nodes nearest `p`, from a few around it in each nearby row.
+// `hosted::nearest3`: the three nodes nearest `p`, from a few around it in each nearby row. Kept
+// in plain variables, not a small indexed array: some mobile drivers (Adreno) miscompile those.
+struct Three {
+    d0: f32,
+    d1: f32,
+    d2: f32,
+    i0: u32,
+    i1: u32,
+    i2: u32,
+}
+
+// `t` with node i at squared distance d taken in, if it's among the three nearest (ties to the
+// lower index).
+fn take(t: Three, d: f32, i: u32) -> Three {
+    if t.i0 == i || t.i1 == i || t.i2 == i {
+        return t;
+    }
+    if d < t.d0 || (d == t.d0 && i < t.i0) {
+        return Three(d, t.d0, t.d1, i, t.i0, t.i1);
+    }
+    if d < t.d1 || (d == t.d1 && i < t.i1) {
+        return Three(t.d0, d, t.d1, t.i0, i, t.i1);
+    }
+    if d < t.d2 || (d == t.d2 && i < t.i2) {
+        return Three(t.d0, t.d1, d, t.i0, t.i1, i);
+    }
+    return t;
+}
+
 fn nearest(p: vec2<f32>) -> vec3<u32> {
     let columns = i32(params.columns);
     let rows = i32(params.rows);
     let r = clamp(i32(floor(p.y / ROW)), 0, rows - 1);
-    var bd = array<f32, 3>(3.4e38, 3.4e38, 3.4e38);
-    var bi = array<u32, 3>(NONE, NONE, NONE);
+    var t = Three(3.4e38, 3.4e38, 3.4e38, NONE, NONE, NONE);
     for (var rr = max(r - 1, 0); rr <= min(r + 2, rows - 1); rr++) {
         var shift = 0.0;
         if (rr & 1) == 1 {
@@ -123,25 +158,10 @@ fn nearest(p: vec2<f32>) -> vec3<u32> {
         for (var cc = max(c - 1, 0); cc <= min(c + 2, columns - 1); cc++) {
             let i = u32(rr * columns + cc);
             let off = spot(rr, cc) - p;
-            let d = off.x * off.x + off.y * off.y;
-            var at = 3;
-            for (var s = 2; s >= 0; s--) {
-                if d < bd[s] || (d == bd[s] && i < bi[s]) {
-                    at = s;
-                }
-            }
-            let seen = bi[0] == i || bi[1] == i || bi[2] == i;
-            if at < 3 && !seen {
-                for (var s = 2; s > at; s--) {
-                    bd[s] = bd[s - 1];
-                    bi[s] = bi[s - 1];
-                }
-                bd[at] = d;
-                bi[at] = i;
-            }
+            t = take(t, off.x * off.x + off.y * off.y, i);
         }
     }
-    return vec3(bi[0], bi[1], bi[2]);
+    return vec3(t.i0, t.i1, t.i2);
 }
 
 fn lives(p: vec2<f32>) -> bool { return exists(nearest(p).x); }
@@ -181,12 +201,15 @@ fn neighbor(i: u32, k: u32) -> u32 {
     if (r & 1) == 0 {
         lean = -1;
     }
-    var at = array<vec2<i32>, 6>(
-        vec2(r, c - 1), vec2(r, c + 1),
-        vec2(r - 1, c + lean), vec2(r - 1, c + lean + 1),
-        vec2(r + 1, c + lean), vec2(r + 1, c + lean + 1),
-    );
-    let a = at[k];
+    var a = vec2(r + 1, c + lean + 1);
+    switch k {
+        case 0u: { a = vec2(r, c - 1); }
+        case 1u: { a = vec2(r, c + 1); }
+        case 2u: { a = vec2(r - 1, c + lean); }
+        case 3u: { a = vec2(r - 1, c + lean + 1); }
+        case 4u: { a = vec2(r + 1, c + lean); }
+        default: {}
+    }
     if a.x < 0 || a.x >= i32(params.rows) || a.y < 0 || a.y >= i32(params.columns) {
         return NONE;
     }
@@ -213,7 +236,7 @@ fn mix_add(mix: u32, c: u32) -> u32 {
 // `hosted::hue`: where a colour sits in the cycle; HUES if outside it.
 fn hue(color: u32) -> u32 {
     for (var c = 0u; c < HUES; c++) {
-        if PALETTE[c] == color {
+        if palette(c) == color {
             return c;
         }
     }
@@ -311,12 +334,17 @@ fn feedback_of(k: u32, c: Copy) -> u32 {
 
 // An observer's diagnosis of a lost copy: for each node of its locale without its feedback, is
 // there a copy at its position at all, at its phase, and what feedback word does it carry?
-fn why_lost(c: Copy, local: array<u32, 3>) {
+fn why_lost(c: Copy, l: vec3<u32>) {
+    why_lost_at(c, l.x);
+    why_lost_at(c, l.y);
+    why_lost_at(c, l.z);
+}
+
+fn why_lost_at(c: Copy, n: u32) {
     let want = GIVEN | ((c.phase & PHASE_BITS) << 2u);
-    for (var k = 0; k < 3; k++) {
-        let n = local[k];
+    {
         if !exists(n) || nodes[n].x <= c.phase || feedback_of(n, c) != NONE {
-            continue;
+            return;
         }
         let base = n * params.capacity;
         var at = NONE;
@@ -344,6 +372,25 @@ fn why_lost(c: Copy, local: array<u32, 3>) {
     }
 }
 
+const WAITING: u32 = 0xfffffffeu;
+const LOST: u32 = 0xfffffffdu;
+
+// Node n's feedback for the packet `p`: the index of its copy with it; NONE if the node doesn't
+// exist; WAITING if it hasn't given feedback yet; LOST if it moved past the packet without it.
+fn look(n: u32, p: Copy) -> u32 {
+    if !exists(n) {
+        return NONE;
+    }
+    let f = feedback_of(n, p);
+    if f != NONE {
+        return f;
+    }
+    if nodes[n].x > p.phase {
+        return LOST;
+    }
+    return WAITING;
+}
+
 @compute @workgroup_size(64)
 fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -358,30 +405,17 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         let p = copies[base + o];
         let before = p.intention;
         let l = nearest(before);
-        var local = array<u32, 3>(l.x, l.y, l.z);
-        var fb = array<u32, 3>(NONE, NONE, NONE);
-        var waiting = false;
-        var lost = false;
-        for (var k = 0; k < 3; k++) {
-            if exists(local[k]) {
-                fb[k] = feedback_of(local[k], p);
-                if fb[k] == NONE {
-                    if nodes[local[k]].x > p.phase {
-                        lost = true;
-                    } else {
-                        waiting = true;
-                    }
-                }
-            }
-        }
+        let fb = vec3(look(l.x, p), look(l.y, p), look(l.z, p));
+        let waiting = fb.x == WAITING || fb.y == WAITING || fb.z == WAITING;
+        let lost = fb.x == LOST || fb.y == LOST || fb.z == LOST;
         if lost {
             losses += 1u;
-            why_lost(p, local);
+            why_lost(p, l);
             continue;
         }
         var s = p;
         if !waiting {
-            s = advance(p, local, fb);
+            s = advance(p, l, fb);
         } else {
             waited += 1u;
         }
@@ -396,26 +430,55 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // The packet step, as any copy runs it, given its locale and their feedback.
-fn advance(p: Copy, local: array<u32, 3>, fb: array<u32, 3>) -> Copy {
-    // Travel like a Roomba: the earliest contact ends the move.
+// A contact from node n's feedback `f` for `p`, if earlier on its move than `hit` (t, normal).
+fn contact(hit: vec3<f32>, p: Copy, n: u32, f: u32) -> vec3<f32> {
+    if f == NONE || (copies[f].feedback & CROSSES) != CROSSES {
+        return hit;
+    }
     let by = p.intention - p.position;
-    var hit_t = 3.4e38;
-    var hit_n = vec2(0.0, 0.0);
-    for (var k = 0; k < 3; k++) {
-        if fb[k] != NONE && (copies[fb[k]].feedback & CROSSES) == CROSSES {
-            let at = copies[fb[k]].point;
-            let n = bound(local[k]);
-            let s0 = dot(p.position - at, n);
-            let s1 = dot(p.position + by - at, n);
-            if s0 >= -1e-5 && s1 < 0.0 {
-                let t = max(s0 / (s0 - s1), 0.0);
-                if t < hit_t {
-                    hit_t = t;
-                    hit_n = n;
-                }
-            }
+    let at = copies[f].point;
+    let normal = bound(n);
+    let s0 = dot(p.position - at, normal);
+    let s1 = dot(p.position + by - at, normal);
+    if s0 >= -1e-5 && s1 < 0.0 {
+        let t = max(s0 / (s0 - s1), 0.0);
+        if t < hit.x {
+            return vec3(t, normal);
         }
     }
+    return hit;
+}
+
+// A local node's pull on a packet of hue c: (toward x, toward y, own, takers).
+fn meeting(n: u32, p: Copy, c: u32, next: u32) -> vec4<f32> {
+    if !exists(n) {
+        return vec4(0.0);
+    }
+    let m = colors[node_count() + n];
+    var all_of = 0u;
+    for (var h = 0u; h < HUES; h++) {
+        all_of += mixed(m, h);
+    }
+    let toward = (node_spot(n) - p.position) * f32(all_of - mixed(m, c));
+    return vec4(toward, f32(mixed(m, c)), f32(mixed(m, next)));
+}
+
+fn bound_if(n: u32) -> vec2<f32> {
+    if exists(n) {
+        return bound(n);
+    }
+    return vec2(0.0);
+}
+
+fn advance(p: Copy, l: vec3<u32>, fb: vec3<u32>) -> Copy {
+    // Travel like a Roomba: the earliest contact ends the move.
+    let by = p.intention - p.position;
+    var hit = vec3(3.4e38, 0.0, 0.0);
+    hit = contact(hit, p, l.x, fb.x);
+    hit = contact(hit, p, l.y, fb.y);
+    hit = contact(hit, p, l.z, fb.z);
+    let hit_t = hit.x;
+    let hit_n = hit.yz;
     var position = p.position + by;
     var heading = p.heading;
     if hit_t < 3.0e38 {
@@ -424,11 +487,9 @@ fn advance(p: Copy, local: array<u32, 3>, fb: array<u32, 3>) -> Copy {
         heading = reflect_off(heading, hit_n) * 1.0;
     }
     var sum = vec2(0.0, 0.0);
-    for (var k = 0; k < 3; k++) {
-        if exists(local[k]) {
-            sum = sum + bound(local[k]);
-        }
-    }
+    sum = sum + bound_if(l.x);
+    sum = sum + bound_if(l.y);
+    sum = sum + bound_if(l.z);
     if !lives(position) {
         position = p.position;
         if length(sum) > 1e-6 && dot(heading, sum) < 0.0 {
@@ -439,28 +500,22 @@ fn advance(p: Copy, local: array<u32, 3>, fb: array<u32, 3>) -> Copy {
     let c = hue(p.color);
     if c < HUES {
         let next = (c + 1u) % HUES;
+        let m0 = meeting(l.x, p, c, next);
+        let m1 = meeting(l.y, p, c, next);
+        let m2 = meeting(l.z, p, c, next);
         var toward = vec2(0.0, 0.0);
-        var own = 0u;
-        var takers = 0u;
-        for (var k = 0; k < 3; k++) {
-            if exists(local[k]) {
-                let m = colors[node_count() + local[k]];
-                var all_of = 0u;
-                for (var h = 0u; h < HUES; h++) {
-                    all_of += mixed(m, h);
-                }
-                toward = toward + (node_spot(local[k]) - p.position) * f32(all_of - mixed(m, c));
-                own += mixed(m, c);
-                takers += mixed(m, next);
-            }
-        }
+        toward = toward + m0.xy;
+        toward = toward + m1.xy;
+        toward = toward + m2.xy;
+        let own = u32(m0.z) + u32(m1.z) + u32(m2.z);
+        let takers = u32(m0.w) + u32(m1.w) + u32(m2.w);
         let g = dot(toward, toward);
         if params.collide == 1u && g > 0.0 && dot(heading, toward) > 0.0 {
             heading = heading - toward * (2.0 * dot(heading, toward) / g);
         }
         let d = hash(bitcast<u32>(p.position.x) ^ hash(bitcast<u32>(p.position.y) ^ hash(p.phase ^ 0x9e3779b9u)));
         if takers > 0u && (d & 0xffffu) < params.convert * takers / (takers + own) {
-            color = PALETTE[next];
+            color = palette(next);
         }
     }
     if !lives(position + heading) {
