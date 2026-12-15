@@ -7,8 +7,6 @@ publish.workspace = true
 
 [dependencies]
 engine.workspace = true
-sim.workspace = true
-scenes.workspace = true
 v3.workspace = true
 
 # The harness. The engine already builds these, so they add no compile time.

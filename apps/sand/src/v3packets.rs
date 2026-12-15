@@ -1,6 +1,6 @@
 //! v3.05 on the GPU (`v3packets.wgsl`), mirroring `v3::packet::World::pass`: headless packets,
 //! each a copy in every node of its locale, every node with its own bounded store. Drawn by
-//! v03.02's display (`v3hostedview.wgsl`): the CPU reference uploads its node colours into the
+//! `v3packetsview.wgsl`: the CPU reference uploads its node colours into the
 //! same buffer the GPU's nodes fold into.
 
 use std::sync::Arc;
@@ -19,7 +19,13 @@ const MOST_ARRIVALS: u32 = 4096;
 const GROUP: u32 = 64;
 const TALLY_BYTES: u64 = 64;
 
-pub use crate::v3gpu::Place;
+/// Where the field sits on screen: the screen pixel of the sim's (0, 0), and pixels per node
+/// spacing.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    pub origin: [f32; 2],
+    pub scale: f32,
+}
 
 fn copy_words(p: &Packet) -> [u32; 12] {
     [
@@ -89,7 +95,7 @@ pub struct Field {
     /// The first counted pass that lost copies or packets: after how many passes, and its census.
     pub trouble: Option<(u32, Census)>,
     /// The physics of meetings between colours; read every batch.
-    pub rules: v3::hosted::Rules,
+    pub rules: v3::colour::Rules,
     params: wgpu::Buffer,
     view: wgpu::Buffer,
     /// Read back by the parity test.
@@ -248,7 +254,7 @@ impl Field {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("v3 packets view"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("v3hostedview.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("v3packetsview.wgsl").into()),
         });
         let display = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("v3 packets view"),
@@ -540,7 +546,7 @@ mod tests {
                             let p = Packet::new(
                                 Pos::new(12.0 + k as f32 * 0.07, 12.0),
                                 heading,
-                                v3::hosted::PALETTE[k as usize % 5],
+                                v3::colour::PALETTE[k as usize % 5],
                             );
                             assert_eq!(cpu.arrive(p), gpu.arrive(p));
                         }

@@ -1,6 +1,6 @@
 //! How crowded nodes get: the most packets any node holds, and packets destroyed by the bound,
 //! at each level: `cargo run -p v3 --release --example crowd -- [SIZE] [PASSES] [CAPACITY]`.
-use v3::hosted::Rules;
+use v3::colour::Rules;
 use v3::play::{LEVELS, PlayField, count, packets_holding};
 
 fn main() {

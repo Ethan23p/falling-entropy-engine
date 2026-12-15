@@ -8,9 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-sim = { path = "crates/sim" }
 v3 = { path = "crates/v3" }
-scenes = { path = "crates/scenes" }
 # The shared platform layer, pinned. For local co-development, see AGENTS.md.
 engine = { git = "https://github.com/Ethan23p/contra-ethos-games", rev = "9f553c0b488478fca2d084e0dfb8a8ec95dc78f8" }
 pollster = "1"
@@ -22,10 +20,4 @@ codegen-units = 1
 
 # Keep dev builds of dependencies fast at runtime; our own code stays quick to compile.
 [profile.dev.package."*"]
-opt-level = 2
-# The reference sim drives the harness and the feel benchmark, which run thousands of phases;
-# it is small, so optimizing it costs little compile time.
-[profile.dev.package.sim]
-opt-level = 2
-[profile.dev.package.scenes]
 opt-level = 2
