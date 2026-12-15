@@ -1,5 +1,7 @@
-//! The v3 zoo (a mode of the doc's View, opened with `?demo`): the conceptual model's entities,
-//! drawn straight from `v3`'s own data, so what the zoo shows is what the implementation holds.
+//! The zoo (a mode of the doc's View, opened with `?demo`): the pieces the implementation consists
+//! of, drawn straight from `v3`'s own data, so what the zoo shows is what the implementation holds.
+//! The entities and capabilities carry the design doc's names; particles are packets
+//! (`v3::packet`), held as copies by the nodes of their vicinity, with no ID.
 //!
 //! One focal point at a time, like a website. The viewport fills the top; the bottom fifth is a
 //! strip holding the menu and the panel side by side, with one text size.
@@ -9,21 +11,46 @@
 //! - The panel scrolls (drag it). It holds everything that changes and its context: what's
 //!   selected, the zoo's note, Movement's steps, and the visual tags of one instance (tap a node or
 //!   particle to pick it), pointing at it with one line.
-//! - Movement walks the loop with one particle at a time, lighting what each step reads (green)
-//!   and writes (orange).
-//! - Packet (v3.03) shows the same particles as headless packets (`v3::packet`): each held as a
-//!   copy by the three nodes of its locale, with no ID. The zoo follows one by where it moves,
-//!   as an observer would; the sim itself never tracks it.
+//! - The phase scrubber steps through a trace of the capabilities over three passes.
+//! - Movement runs the packet pass a step at a time, following one particle, lighting what each
+//!   step reads (green) and writes (orange).
+//!
+//! Particles have no identity, so the zoo follows each one as an observer would: by where its
+//! step takes it. The sim itself never tracks them.
 
 use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Pointer, Screen, Shapes, rgba};
-use v3::packet::{self, Packet};
-use v3::{Arrangement, Barrier, Capability, Entity, Id, Op, Physics, Pos, Sim, Step};
+use v3::colour::{EMPTY, PALETTE, mixed};
+use v3::packet::{self, Packet, Stepped, World};
+use v3::{Arrangement, Barrier, Capability, Entity, Moment, Op, Physics, Pos};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
+
+/// Movement's steps: the packet pass, a turn at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Nodes: resolve intentions into feedback, mutate fields, advance phase.
+    ResolveIntentions,
+    /// Particles: resolve feedback into a new position, then find (and publish) a new intention.
+    ResolveFeedback,
+    /// Nodes: find the particles now claiming them.
+    FindParticles,
+}
+
+impl Stage {
+    const ALL: [Stage; 3] = [Stage::ResolveIntentions, Stage::ResolveFeedback, Stage::FindParticles];
+
+    fn next(self) -> Stage {
+        match self {
+            Stage::ResolveIntentions => Stage::ResolveFeedback,
+            Stage::ResolveFeedback => Stage::FindParticles,
+            Stage::FindParticles => Stage::ResolveIntentions,
+        }
+    }
+}
 
 /// Every item of the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +66,6 @@ pub enum Item {
     Field,
     FieldEffect,
     Particle,
-    ParticleId,
     ParticlePosition,
     ParticleColor,
     ParticlePhase,
@@ -53,17 +79,9 @@ pub enum Item {
     ViewAccumulate,
     ViewDisplay,
     Movement,
-    Step(Step),
+    Step(Stage),
     RunStep,
     Reset,
-    Packet,
-    PacketPosition,
-    PacketIntention,
-    PacketPhase,
-    PacketAge,
-    PacketHeld,
-    PacketFeedback,
-    PacketPass,
 }
 
 struct Entry {
@@ -82,32 +100,50 @@ const fn e(item: Item, depth: u8, name: &'static str, short: &'static str, note:
     Entry { item, depth, name, short, note }
 }
 
-const TREE: [Entry; 46] = [
-    e(Item::Node, 0, "Node", "Node", "Four nodes in offset rows. Tap one to see its tags."),
+const TREE: &[Entry] = &[
+    e(
+        Item::Node,
+        0,
+        "Node",
+        "Node",
+        "Four nodes in offset rows, labelled by their place in the lattice (row, column). Tap one to see its tags.",
+    ),
     e(Item::NodePosition, 1, "position", "position", "Each node's x, y, written below it."),
-    e(Item::NodeColor, 1, "color", "color", "The disc around each node."),
+    e(
+        Item::NodeColor,
+        1,
+        "color",
+        "color",
+        "The disc around each node: the colour render took from a particle it holds (dark while it holds none).",
+    ),
     e(Item::NodePhase, 1, "phase", "phase", "The badge on each node."),
-    e(Item::NodeFields, 1, "fields", "fields", "The regions around the node in the panel, ringed."),
+    e(
+        Item::NodeFields,
+        1,
+        "fields",
+        "fields",
+        "The regions around the node in the panel, ringed, and its mix: how many particles of each colour it holds.",
+    ),
     e(
         Item::NodeParticles,
         1,
-        "ID of particles in vicinity",
+        "particles in vicinity",
         "particles",
-        "Lines from the node in the panel to each particle it observed.",
+        "Particles have no IDs: the node holds a copy of each particle whose vicinity it is in. Lines from the node in the panel to each copy.",
     ),
     e(
         Item::NodeIntentions,
         1,
         "incoming intention of local particles",
         "intentions",
-        "Arrows from each observed particle to its intended position, as the node holds it.",
+        "Arrows from each particle the node holds to its intended position, as the node's copy holds it.",
     ),
     e(
         Item::NodeFeedback,
         1,
         "feedback for local particles",
         "feedback",
-        "At each barrier the node reports for a particle: a stroke along the barrier, a tick toward open space, and a thin line on to the node.",
+        "Found by the particle's position and phase. At each barrier the node reports: a stroke along the barrier, a tick toward open space, and a thin line on to the node.",
     ),
     e(Item::Field, 0, "field", "field", "Soft regions around each node, one per field, fading to their reach."),
     e(Item::FieldEffect, 1, "effect", "effect", "Dots drifting through each region along its effect."),
@@ -116,9 +152,8 @@ const TREE: [Entry; 46] = [
         0,
         "Particle",
         "Particle",
-        "Five particles inside the outer bounds. A thin line shows where each will travel once its local nodes are ready. Tap one to see its tags.",
+        "Five particles inside the outer bounds, each a packet of values with no ID, labelled here by where it is. A thin line shows where it will travel once its local nodes are ready. Tap one to see its tags.",
     ),
-    e(Item::ParticleId, 1, "ID", "ID", "The name below each particle."),
     e(Item::ParticlePosition, 1, "position", "position", "Each particle's x, y, written below it."),
     e(Item::ParticleColor, 1, "color", "color", "The particle's dot."),
     e(Item::ParticlePhase, 1, "phase", "phase", "The badge on each particle."),
@@ -127,14 +162,14 @@ const TREE: [Entry; 46] = [
         1,
         "nodes within vicinity",
         "vicinity",
-        "Lines from each particle to its 3 local nodes, in its colour.",
+        "Lines from each particle to the 3 nodes nearest its intention, in its colour: they hold its copies.",
     ),
     e(
         Item::ParticleFeedback,
         1,
         "feedback from local nodes",
         "feedback",
-        "The barriers its nodes reported for its last move, marked the same way, each joined to its node.",
+        "The barriers its nodes report for its position, marked the same way, each joined to its node.",
     ),
     e(Item::ParticleIntention, 1, "intention", "intention", "The arrow from each particle."),
     e(Item::ParticleAge, 1, "age", "age", "Written below each particle."),
@@ -143,23 +178,29 @@ const TREE: [Entry; 46] = [
         0,
         "Capabilities",
         "Capabilities",
-        "Each capability is a function an entity runs. Pick one to see what it reads (green) and writes (orange), or scrub the phases to watch them run.",
+        "Each capability is a function an entity runs; a pass is these, in turn. Pick one to see what it reads (green) and writes (orange), or scrub the passes to watch them run.",
     ),
     e(
         Item::Cap(Capability::CheckLocalPhases),
         1,
         "check local phases",
         "check phases",
-        "Run by nodes and particles. Lit: the phases it compares.",
+        "Run by nodes and particles. A node waits for any neighbour behind it; a particle waits for feedback from each node of its vicinity.",
     ),
     e(Item::Cap(Capability::Sleep), 1, "sleep", "sleep", "Run by nodes and particles: zz marks the sleeper."),
-    e(Item::Cap(Capability::MutateFields), 1, "mutate fields", "mutate fields", "Run by nodes. Lit: its fields."),
     e(
         Item::Cap(Capability::ResolveParticles),
         1,
         "resolve local particles' state & publish feedback",
         "resolve particles",
-        "Run by nodes. Lit: what it observes, and the feedback it publishes.",
+        "Run by nodes. Lit: the copies it reads, and the feedback it publishes beside them.",
+    ),
+    e(
+        Item::Cap(Capability::MutateFields),
+        1,
+        "mutate fields",
+        "mutate fields",
+        "Run by nodes: its mix of colours, and the colour render takes from it.",
     ),
     e(Item::Cap(Capability::AdvancePhase), 1, "advance phase", "advance phase", "Run by nodes. Lit: its badge."),
     e(
@@ -167,21 +208,14 @@ const TREE: [Entry; 46] = [
         1,
         "mutate state & move",
         "move",
-        "Run by particles. Lit: the feedback it gathers and where it lands.",
-    ),
-    e(
-        Item::Cap(Capability::FindVicinity),
-        1,
-        "find & publish new nodes within vicinity",
-        "find vicinity",
-        "Run by particles. Lit: its lines to its local nodes.",
+        "Run by particles: every copy alike. Lit: the feedback it gathers and where it lands.",
     ),
     e(
         Item::Cap(Capability::PublishIntention),
         1,
         "publish new intention",
         "publish intention",
-        "Run by particles. Lit: its arrow.",
+        "Run by particles. The 3 nodes nearest the intention are its new vicinity: a particle doesn't find its nodes, its claim is enough.",
     ),
     e(
         Item::Cap(Capability::AdvanceLocalPhase),
@@ -191,18 +225,25 @@ const TREE: [Entry; 46] = [
         "Run by particles. Lit: its badge.",
     ),
     e(
+        Item::Cap(Capability::FindLocalParticles),
+        1,
+        "find local particles",
+        "find particles",
+        "Run by nodes, after the particles: each node reads its own and its neighbours' copies and keeps those claiming it. Up to 32; past that a particle is destroyed.",
+    ),
+    e(
         Item::View,
         0,
         "View",
         "View",
-        "Each node as a disc in the colour render gives it. Scrub the phases to watch the picture change.",
+        "Each node as a disc in the colour render gives it. Scrub the passes to watch the picture change.",
     ),
     e(
         Item::ViewAccumulate,
         1,
         "accumulate colors",
         "accumulate",
-        "A line from each node to the local particle whose colour it took (ringed).",
+        "Lines from each node to the particles it holds of the colour it took (picked at random among them).",
     ),
     e(Item::ViewDisplay, 1, "display in renderer", "display", "The discs alone, as the screen would show them."),
     e(
@@ -210,69 +251,39 @@ const TREE: [Entry; 46] = [
         0,
         "Movement",
         "Movement",
-        "The movement loop, one step at a time, following one particle. Tap another particle to follow it. Green: read; orange: written; zz: slept.",
+        "The packet pass, one step at a time, following one particle. Tap another particle to follow it. Green: read; orange: written; zz: slept.",
     ),
-    e(Item::Step(Step::PublishIntention), 1, "1 publish intention", "1 publish", "Particles."),
-    e(Item::Step(Step::ResolveIntentions), 1, "2 resolve intentions", "2 resolve intentions", "Nodes."),
-    e(Item::Step(Step::ResolveFeedback), 1, "3 resolve feedback", "3 resolve feedback", "Particles."),
-    e(Item::Step(Step::FindIntention), 1, "4 find intention", "4 find intention", "Particles."),
+    e(
+        Item::Step(Stage::ResolveIntentions),
+        1,
+        "1 resolve intentions",
+        "1 resolve intentions",
+        "Nodes: feedback for each particle they hold, then their mix and colour, then advance.",
+    ),
+    e(
+        Item::Step(Stage::ResolveFeedback),
+        1,
+        "2 resolve feedback & find intention",
+        "2 resolve feedback",
+        "Particles: every copy moves by its nodes' feedback, then publishes its new intention, then advances.",
+    ),
+    e(
+        Item::Step(Stage::FindParticles),
+        1,
+        "3 find local particles",
+        "3 find particles",
+        "Nodes: keep the copies now claiming them; the particle has handed itself over.",
+    ),
     e(Item::RunStep, 1, "run next step", "run >", "Runs the step marked >."),
-    e(
-        Item::Packet,
-        0,
-        "Packet",
-        "Packet",
-        "The same particles as headless packets: no ID, just values, each held as a copy by the 3 nodes of its locale (the lines). Only a packet's own step hands it to new nodes. Tap one to follow it.",
-    ),
-    e(
-        Item::PacketPosition,
-        1,
-        "position",
-        "position",
-        "Each packet's x, y, written below it. Feedback is keyed by it.",
-    ),
-    e(
-        Item::PacketIntention,
-        1,
-        "intention",
-        "intention",
-        "The arrow from each packet: its claim, whose 3 nearest nodes hold it.",
-    ),
-    e(Item::PacketPhase, 1, "phase", "phase", "The badge on each packet."),
-    e(Item::PacketAge, 1, "age", "age", "Written below each packet."),
-    e(
-        Item::PacketHeld,
-        1,
-        "held by its locale",
-        "held by",
-        "Lines from each packet to the nodes holding a copy of it; each node's count of copies on its badge's left.",
-    ),
-    e(
-        Item::PacketFeedback,
-        1,
-        "feedback for its position",
-        "feedback",
-        "The barriers each holder reports for the followed packet, found by its position.",
-    ),
-    e(
-        Item::PacketPass,
-        1,
-        "run a pass",
-        "pass >",
-        "Every ready node gives feedback, every ready packet steps (each copy alike), every node remembers the packets claiming it.",
-    ),
+    e(Item::Reset, 1, "reset", "reset", "Back to the starting scene."),
 ];
 
-const RESET: Entry = e(Item::Reset, 1, "reset", "reset", "Back to the starting scene.");
-
-const ENTITIES: [Item; 7] =
-    [Item::Node, Item::Field, Item::Particle, Item::Capabilities, Item::View, Item::Movement, Item::Packet];
-const NODE_COLORS: [u32; 4] = [0xe06c75, 0x98c379, 0x61afef, 0xe5c07b];
+const ENTITIES: [Item; 6] = [Item::Node, Item::Field, Item::Particle, Item::Capabilities, Item::View, Item::Movement];
 const FIELD_COLORS: [u32; 4] = [0x4fc3b5, 0xa77bf3, 0xf2a65a, 0x6aa9ff];
 const READS: u32 = 0x7ee0a0;
 const WRITES: u32 = 0xff8a2a;
 
-/// The instance whose tags the panel holds.
+/// The instance whose tags the panel holds: a node by its place, a particle by the zoo's count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Instance {
     Node(usize),
@@ -280,18 +291,18 @@ enum Instance {
 }
 
 pub struct Zoo3 {
-    pub sim: Sim,
-    /// The same scene as headless packets.
-    packets: packet::World,
-    /// The packet the zoo follows, by its values.
-    followed: Option<Packet>,
+    /// The live world, and where the zoo finds each particle it follows.
+    world: World,
+    particles: Vec<Option<Packet>>,
+    /// Between Movement's second and third steps: the copies the nodes find from.
+    stepped: Option<Stepped>,
     selected: Item,
     instance: Instance,
     time: f32,
-    /// The step the loop runs next.
-    next: Step,
+    /// The step Movement runs next.
+    next: Stage,
     /// Entities that slept through the last step.
-    slept: Vec<Id>,
+    slept: Vec<Instance>,
     /// The tappable chips (menu and panel) as last drawn.
     hits: RefCell<Vec<(Rect, Item)>>,
     /// How far the panel is scrolled, in pixels.
@@ -300,11 +311,11 @@ pub struct Zoo3 {
     content: Cell<f32>,
     /// Where the drag scrolling the panel last was.
     dragging: Option<f32>,
-    /// Every operation over three phases of the starting scene, with the state after it.
-    trace: Vec<(Op, Sim)>,
+    /// Every operation over three passes of the starting scene, with the state after it.
+    trace: Vec<(Op, Moment)>,
     /// Each operation's place along the scrubber, 0..1.
     marks: Vec<f32>,
-    /// The operation the scrubber is on; None shows the live sim.
+    /// The operation the scrubber is on; None shows the live world.
     scrub: Option<usize>,
     /// Is the scrubber expanded to show a point per operation?
     expanded: bool,
@@ -329,38 +340,42 @@ pub struct Areas {
 
 impl Default for Zoo3 {
     fn default() -> Self {
+        let world = scene();
+        let particles = world.packets().into_iter().map(Some).collect();
+        let trace = v3::trace(&world, BANDS);
+        let marks = marks(&trace);
         Zoo3 {
-            sim: scene(),
-            packets: packets(&scene()),
-            followed: None,
+            world,
+            particles,
+            stepped: None,
             selected: Item::Node,
             instance: Instance::Node(1),
             time: 0.0,
-            next: Step::PublishIntention,
+            next: Stage::ResolveIntentions,
             slept: Vec::new(),
             hits: RefCell::new(Vec::new()),
             scroll: 0.0,
             content: Cell::new(0.0),
             dragging: None,
-            trace: Vec::new(),
-            marks: Vec::new(),
+            trace,
+            marks,
             scrub: None,
             expanded: false,
             scrubbing: false,
         }
-        .traced()
     }
 }
 
-/// Four nodes, several fields each, and a few particles at phase 0, one node a phase behind.
-fn scene() -> Sim {
+/// Four nodes, several fields each, one node a phase behind, and five particles at the phase
+/// their nodes give feedback at.
+fn scene() -> World {
     let physics = Physics {
         arrangement: Arrangement::OffsetRows { columns: 2, rows: 2 },
         // Every stretch of the bounds lies within a node's read (one spacing), corners included.
         barriers: vec![Barrier::bounds(Pos::new(-0.4, -0.4), Pos::new(1.9, 1.26), 1.0)],
         ..Physics::default()
     };
-    let mut sim = Sim::new(physics, 20_261_210, |i| NODE_COLORS[i % NODE_COLORS.len()]);
+    let mut w = World::new(physics);
     let fields: [&[(f32, f32, f32)]; 4] = [
         &[(0.025, 0.01, 0.9), (0.0, -0.02, 0.55)],
         &[(-0.015, 0.02, 0.95), (0.022, 0.0, 0.7), (0.0, -0.012, 0.45)],
@@ -368,48 +383,36 @@ fn scene() -> Sim {
         &[(-0.025, 0.0, 0.9), (0.008, 0.022, 0.55)],
     ];
     for (node, list) in fields.iter().enumerate() {
-        for &(x, y, reach) in *list {
-            sim.add_field(node, Pos::new(x, y), reach);
-        }
-    }
-    // Random headings at a quarter of a node spacing per phase.
-    for &(x, y, color) in &[
-        (0.2, 0.15, 0xdeb76e),
-        (0.85, 0.3, 0x2a69c5),
-        (1.2, 0.7, 0xdeb76e),
-        (0.55, 0.55, 0x9aa6c8),
-        (1.4, 0.15, 0x2a69c5),
-    ] {
-        sim.add_wanderer(Pos::new(x, y), color);
+        w.nodes[node].fields =
+            list.iter().map(|&(x, y, reach)| packet::Field { push: Pos::new(x, y), reach }).collect();
     }
     for (i, phase) in [1, 0, 1, 1].into_iter().enumerate() {
-        sim.nodes[i].phase = phase;
+        w.nodes[i].phase = phase;
     }
-    sim
-}
-
-/// The scene's particles as packets in the same nodes, phases and fields.
-fn packets(sim: &Sim) -> packet::World {
-    let mut w = packet::World::new(sim.physics.clone());
-    for (i, n) in sim.nodes.iter().enumerate() {
-        w.nodes[i].phase = n.phase;
-        w.nodes[i].fields = n.fields.iter().map(|f| packet::Field { push: f.effect.push, reach: f.reach }).collect();
-    }
-    for p in &sim.particles {
-        w.add(Packet::new(p.position, p.heading, p.color));
+    // Random headings at a quarter of a node spacing per phase.
+    let speed = w.physics.speed;
+    for (k, &(x, y, color)) in [
+        (0.2, 0.15, 0xe8a23a),
+        (0.85, 0.3, 0x4fb3a9),
+        (1.2, 0.7, 0xe8a23a),
+        (0.55, 0.55, 0x8f7ad8),
+        (1.4, 0.15, 0x4fb3a9),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let p = Packet::new(Pos::new(x, y), v3::heading(20_261_210, k as u32, speed), color);
+        w.add(Packet { phase: 1, ..p });
     }
     w
 }
 
 fn entry(item: Item) -> &'static Entry {
-    if item == Item::Reset { &RESET } else { TREE.iter().find(|t| t.item == item).expect("item in tree") }
+    TREE.iter().find(|t| t.item == item).expect("item in tree")
 }
 
 /// The entity an item belongs to (an entity belongs to itself).
 fn entity_of(item: Item) -> Item {
-    if item == Item::Reset {
-        return Item::Movement;
-    }
     let i = TREE.iter().position(|t| t.item == item).expect("item in tree");
     TREE[..=i].iter().rev().find(|t| t.depth == 0).expect("an entity").item
 }
@@ -417,69 +420,57 @@ fn entity_of(item: Item) -> Item {
 /// An entity's items below it, in order.
 fn children(entity: Item) -> Vec<Item> {
     let i = TREE.iter().position(|t| t.item == entity).expect("entity in tree");
-    let mut items: Vec<Item> = TREE[i + 1..].iter().take_while(|t| t.depth > 0).map(|t| t.item).collect();
-    if entity == Item::Movement {
-        items.push(Item::Reset);
-    }
-    items
+    TREE[i + 1..].iter().take_while(|t| t.depth > 0).map(|t| t.item).collect()
 }
 
-/// What a step reads and writes, as items of the menu.
-fn reads_writes(step: Step) -> (&'static [Item], &'static [Item]) {
-    match step {
-        Step::PublishIntention => (&[Item::ParticleIntention], &[Item::ParticleNodes]),
-        Step::ResolveIntentions => (
-            &[Item::NodePhase, Item::ParticleNodes, Item::ParticleIntention, Item::ParticlePhase],
-            &[Item::NodeParticles, Item::NodeIntentions, Item::NodeFeedback, Item::NodePhase],
+/// What a Movement step reads and writes, as items of the menu.
+fn reads_writes(stage: Stage) -> (&'static [Item], &'static [Item]) {
+    match stage {
+        Stage::ResolveIntentions => (
+            &[Item::NodePhase, Item::NodeParticles, Item::NodeIntentions, Item::NodeFields],
+            &[Item::NodeFeedback, Item::NodeColor, Item::NodePhase],
         ),
-        Step::ResolveFeedback => (
-            &[Item::NodeFeedback, Item::NodePhase, Item::ParticlePhase],
-            &[Item::ParticleFeedback, Item::ParticlePosition, Item::ParticleAge],
+        Stage::ResolveFeedback => (
+            &[Item::NodeFeedback, Item::NodeFields, Item::ParticlePhase],
+            &[
+                Item::ParticlePosition,
+                Item::ParticleIntention,
+                Item::ParticleNodes,
+                Item::ParticlePhase,
+                Item::ParticleAge,
+            ],
         ),
-        Step::FindIntention => {
-            (&[Item::ParticlePosition, Item::ParticleFeedback], &[Item::ParticleIntention, Item::ParticlePhase])
-        }
+        Stage::FindParticles => (&[Item::ParticleNodes], &[Item::NodeParticles, Item::NodeIntentions]),
     }
 }
 
 /// What a capability reads and writes, as items of the menu.
 fn cap_reads_writes(c: Capability) -> (&'static [Item], &'static [Item]) {
     match c {
-        Capability::CheckLocalPhases => (&[Item::NodePhase, Item::ParticlePhase, Item::ParticleNodes], &[]),
+        Capability::CheckLocalPhases => (&[Item::NodePhase, Item::ParticlePhase, Item::NodeFeedback], &[]),
         Capability::Sleep => (&[], &[]),
-        Capability::MutateFields => (&[Item::NodeFields, Item::FieldEffect], &[Item::NodeFields]),
-        Capability::ResolveParticles => (
-            &[Item::ParticleNodes, Item::ParticleIntention, Item::ParticlePhase],
-            &[Item::NodeParticles, Item::NodeIntentions, Item::NodeFeedback],
-        ),
+        Capability::ResolveParticles => {
+            (&[Item::NodeParticles, Item::NodeIntentions, Item::NodeFields, Item::FieldEffect], &[Item::NodeFeedback])
+        }
+        Capability::MutateFields => (&[Item::NodeParticles, Item::ParticleColor], &[Item::NodeFields, Item::NodeColor]),
         Capability::AdvancePhase => (&[], &[Item::NodePhase]),
         Capability::MutateStateAndMove => (
-            &[Item::NodeFeedback, Item::ParticlePhase],
-            &[Item::ParticleFeedback, Item::ParticlePosition, Item::ParticleAge],
+            &[Item::NodeFeedback, Item::NodeFields, Item::ParticlePhase],
+            &[Item::ParticlePosition, Item::ParticleColor, Item::ParticleAge],
         ),
-        Capability::FindVicinity => (&[Item::ParticlePosition], &[Item::ParticleNodes]),
-        Capability::PublishIntention => (&[Item::ParticlePosition], &[Item::ParticleIntention]),
+        Capability::PublishIntention => (&[Item::ParticlePosition], &[Item::ParticleIntention, Item::ParticleNodes]),
         Capability::AdvanceLocalPhase => (&[], &[Item::ParticlePhase]),
+        Capability::FindLocalParticles => (&[Item::ParticleNodes], &[Item::NodeParticles, Item::NodeIntentions]),
     }
 }
 
-/// Which entities run a capability: (nodes, particles).
-fn users(c: Capability) -> (bool, bool) {
-    match c {
-        Capability::CheckLocalPhases | Capability::Sleep => (true, true),
-        Capability::MutateFields | Capability::ResolveParticles | Capability::AdvancePhase => (true, false),
-        _ => (false, true),
-    }
-}
-
-/// The phase scrubber's bands: three phases.
+/// The phase scrubber's bands: three passes.
 const BANDS: u32 = 3;
 
-/// Where each operation of a trace sits along the scrubber, 0..1: its phase's band, then its
-/// order among that band's operations.
-fn marks(trace: &[(Op, Sim)]) -> Vec<f32> {
-    let base = trace.iter().map(|t| t.0.phase).min().unwrap_or(0);
-    let band = |op: &Op| (op.phase - base).min(BANDS - 1) as usize;
+/// Where each operation of a trace sits along the scrubber, 0..1: its pass's band, then its order
+/// among that band's operations.
+fn marks(trace: &[(Op, Moment)]) -> Vec<f32> {
+    let band = |op: &Op| op.pass.min(BANDS - 1) as usize;
     let mut counts = [0usize; BANDS as usize];
     for (op, _) in trace {
         counts[band(op)] += 1;
@@ -496,22 +487,47 @@ fn marks(trace: &[(Op, Sim)]) -> Vec<f32> {
         .collect()
 }
 
-impl Zoo3 {
-    fn traced(mut self) -> Self {
-        self.trace = v3::trace(&scene(), BANDS);
-        self.marks = marks(&self.trace);
-        self
-    }
+/// A node's label: its place in the lattice.
+fn place(w: &World, i: usize) -> String {
+    let c = w.columns as usize;
+    format!("r{} c{}", i / c, i % c)
+}
 
-    /// The state shown: the scrubbed operation's, else the live sim.
-    fn world(&self) -> &Sim {
+fn pt(p: Pos) -> String {
+    format!("{:.2}, {:.2}", p.x, p.y)
+}
+
+/// A colour as a name from the palette's cycle, else as hex.
+fn colour_name(c: u32) -> String {
+    const NAMES: [&str; 5] = ["amber", "green", "teal", "violet", "rose"];
+    if c == EMPTY {
+        return "empty".into();
+    }
+    PALETTE.iter().position(|&p| p == c).map_or(format!("#{c:06x}"), |k| NAMES[k].to_string())
+}
+
+impl Zoo3 {
+    /// The state shown: the scrubbed operation's, else the live world.
+    fn world(&self) -> &World {
         match self.scrub {
-            Some(k) => &self.trace[k].1,
-            None => &self.sim,
+            Some(k) => &self.trace[k].1.world,
+            None => &self.world,
         }
     }
 
-    /// The scrubbed operation (expanded only: collapsed, the scrubber steps whole phases).
+    /// The particles shown, as the zoo follows them.
+    fn particles(&self) -> &[Option<Packet>] {
+        match self.scrub {
+            Some(k) => &self.trace[k].1.particles,
+            None => &self.particles,
+        }
+    }
+
+    fn particle(&self, j: usize) -> Option<Packet> {
+        self.particles().get(j).copied().flatten()
+    }
+
+    /// The scrubbed operation (expanded only: collapsed, the scrubber steps whole passes).
     fn op(&self) -> Option<Op> {
         if !self.expanded {
             return None;
@@ -519,17 +535,12 @@ impl Zoo3 {
         self.scrub.map(|k| self.trace[k].0)
     }
 
-    /// The trace's lowest phase.
-    fn base(&self) -> u32 {
-        self.trace.iter().map(|t| t.0.phase).min().unwrap_or(0)
-    }
-
     /// The band (0..3) an operation falls in.
     fn band(&self, k: usize) -> u32 {
-        (self.trace[k].0.phase - self.base()).min(BANDS - 1)
+        self.trace[k].0.pass.min(BANDS - 1)
     }
 
-    /// The end of band `b`: the operation after which every entity has run that phase.
+    /// The end of band `b`: the operation after which every entity has run that pass.
     fn band_end(&self, b: u32) -> Option<usize> {
         (0..self.trace.len()).rev().find(|&k| self.band(k) == b)
     }
@@ -571,7 +582,7 @@ impl Zoo3 {
     fn full(&self, entity: Item) -> bool {
         self.entity() == entity
             || (self.joint() && entity != Item::Field)
-            || (entity == Item::Field && self.selected == Item::Cap(Capability::MutateFields))
+            || (entity == Item::Field && self.selected == Item::Cap(Capability::ResolveParticles))
     }
 
     /// Is this property's overlay drawn: selected, or lit by the lens?
@@ -594,44 +605,64 @@ impl Zoo3 {
         }
     }
 
-    /// Did this entity sleep: through Movement's last step, or in the scrubbed operation?
-    fn slept(&self, id: Id) -> bool {
+    /// Did this instance sleep: through Movement's last step, or in the scrubbed operation?
+    fn slept(&self, who: Instance) -> bool {
         if let Some(op) = self.op() {
-            let w = self.world();
             let ran = match op.entity {
-                Entity::Node(i) => w.nodes[i].id,
-                Entity::Particle(j) => w.particles[j].id,
+                Entity::Node(i) => Instance::Node(i),
+                Entity::Particle(j) => Instance::Particle(j),
             };
-            return op.capability == Capability::Sleep && ran == id;
+            return op.capability == Capability::Sleep && ran == who;
         }
-        self.entity() == Item::Movement && self.slept.contains(&id)
+        self.entity() == Item::Movement && self.slept.contains(&who)
     }
 
     pub fn advance(&mut self, dt: f32) {
         self.time += dt;
     }
 
-    /// A pass of the packets. The zoo keeps following its packet by watching where its step
-    /// takes it.
-    fn run_pass(&mut self) {
-        self.followed = self.packets.pass_watching(self.followed()).1;
-    }
-
-    /// The followed packet (the first, until one is tapped).
-    fn followed(&self) -> Option<Packet> {
-        let list = self.packets.packets();
-        self.followed.filter(|p| list.contains(p)).or_else(|| list.first().copied())
-    }
-
+    /// Runs Movement's next step on the live world, the very turn [`World::pass`] runs.
     fn run_step(&mut self) {
-        let updated = self.sim.step(self.next);
-        let ids: Vec<Id> = if self.next == Step::ResolveIntentions {
-            self.sim.nodes.iter().map(|n| n.id).collect()
-        } else {
-            self.sim.particles.iter().map(|p| p.id).collect()
+        let w = &mut self.world;
+        self.slept = match self.next {
+            Stage::ResolveIntentions => {
+                let present: Vec<usize> = (0..w.nodes.len()).filter(|&i| w.nodes[i].present).collect();
+                let ran = w.pass_nodes();
+                present.into_iter().filter(|i| !ran.contains(i)).map(Instance::Node).collect()
+            }
+            Stage::ResolveFeedback => {
+                // The zoo follows each particle by working out its step as its copies take it.
+                let mut slept = Vec::new();
+                for (j, slot) in self.particles.iter_mut().enumerate() {
+                    if let Some(p) = *slot {
+                        if w.packet_lost(&p) {
+                            *slot = None;
+                        } else if w.packet_ready(&p) {
+                            *slot = Some(w.step(&p));
+                        } else {
+                            slept.push(Instance::Particle(j));
+                        }
+                    }
+                }
+                self.stepped = Some(w.pass_packets().0);
+                slept
+            }
+            Stage::FindParticles => {
+                if let Some(stepped) = self.stepped.take() {
+                    w.pass_remember(&stepped);
+                }
+                Vec::new()
+            }
         };
-        self.slept = ids.into_iter().zip(updated).filter(|(_, u)| !u).map(|(id, _)| id).collect();
         self.next = self.next.next();
+    }
+
+    fn reset(&mut self) {
+        self.world = scene();
+        self.particles = self.world.packets().into_iter().map(Some).collect();
+        self.stepped = None;
+        self.next = Stage::ResolveIntentions;
+        self.slept.clear();
     }
 
     pub fn areas(&self, s: Screen) -> Areas {
@@ -646,17 +677,17 @@ impl Zoo3 {
         let panel = Rect::new(Vec2::new(g * 2.0 + menu_w, top), Vec2::new(width - g - menu_w, strip_h));
         let size = (strip_h / 7.0).clamp(s.em(0.5), s.em(1.1));
         // The phase scrubber: in the menu's column, just above it.
-        let lanes = (self.sim.nodes.len() + self.sim.particles.len()) as f32;
+        let lanes = (self.world.nodes.len() + self.particles.len()) as f32;
         let scrub_h = s.em(2.4) + if self.expanded { lanes * s.em(0.62) + s.em(0.3) } else { 0.0 };
         let scrub = Rect::new(Vec2::new(g, top - g - scrub_h), Vec2::new(menu_w, scrub_h));
         let view = Rect::new(Vec2::splat(g), Vec2::new(width, scrub.min.y - 2.0 * g));
         // Fit the bounds, or else the nodes padded by their fields' reach.
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        for c in self.sim.physics.barriers.iter().flat_map(|b| &b.polygon().corners) {
+        for c in self.world.physics.barriers.iter().flat_map(|b| &b.polygon().corners) {
             lo = lo.min(Vec2::new(c.x, c.y) - Vec2::splat(0.08));
             hi = hi.max(Vec2::new(c.x, c.y) + Vec2::splat(0.08));
         }
-        for n in self.sim.nodes.iter().filter(|_| self.sim.physics.barriers.is_empty()) {
+        for n in self.world.nodes.iter().filter(|_| self.world.physics.barriers.is_empty()) {
             let reach = n.fields.iter().map(|f| f.reach).fold(0.3, f32::max) * 0.8;
             let p = Vec2::new(n.position.x, n.position.y);
             lo = lo.min(p - Vec2::splat(reach));
@@ -671,7 +702,7 @@ impl Zoo3 {
         if a.scrub.contains(p) {
             if self.scrub_toggle(a).contains(p) {
                 self.expanded = !self.expanded;
-                // Collapsing keeps the phase, at its end.
+                // Collapsing keeps the pass, at its end.
                 if !self.expanded {
                     self.scrub = self.scrub.and_then(|k| self.band_end(self.band(k)));
                 }
@@ -682,34 +713,14 @@ impl Zoo3 {
         }
         let hit = self.hits.borrow().iter().find(|(r, _)| r.contains(p)).map(|h| h.1);
         if let Some(item) = hit {
-            // Movement runs the live sim; everything else keeps the scrubbed state.
+            // Movement runs the live world; everything else keeps the scrubbed state.
             if entity_of(item) == Item::Movement {
                 self.scrub = None;
             }
             match item {
                 Item::RunStep => self.run_step(),
-                Item::PacketPass => self.run_pass(),
-                Item::Reset => {
-                    self.sim = scene();
-                    self.packets = packets(&self.sim);
-                    self.followed = None;
-                    self.next = Step::PublishIntention;
-                    self.slept.clear();
-                }
+                Item::Reset => self.reset(),
                 _ => self.select(item),
-            }
-            return;
-        }
-        if a.view.contains(p) && self.entity() == Item::Packet {
-            let near = |at: Pos| to_screen(a, at).distance(p);
-            let reach = (a.scale * 0.1).max(a.size * 1.6);
-            let list = self.packets.packets();
-            if let Some(k) = (0..list.len())
-                .filter(|&k| near(list[k].position) < reach)
-                .min_by(|&x, &y| near(list[x].position).total_cmp(&near(list[y].position)))
-            {
-                self.followed = Some(list[k]);
-                self.scroll = 0.0;
             }
             return;
         }
@@ -726,7 +737,9 @@ impl Zoo3 {
             self.instance = instance;
             // Tapping an instance of another entity selects that entity.
             match instance {
-                Instance::Node(_) if !matches!(self.entity(), Item::Node | Item::Field) => self.selected = Item::Node,
+                Instance::Node(_) if !matches!(self.entity(), Item::Node | Item::Field | Item::View) => {
+                    self.selected = Item::Node
+                }
                 Instance::Particle(_) if self.entity() != Item::Particle => self.selected = Item::Particle,
                 _ => {}
             }
@@ -758,7 +771,7 @@ impl Zoo3 {
         }
     }
 
-    /// The scrubber's track: where its phases lie, left to right.
+    /// The scrubber's track: where its passes lie, left to right.
     fn scrub_track(&self, a: &Areas) -> Rect {
         let r = a.scrub;
         let pad = a.size * 1.2;
@@ -779,7 +792,7 @@ impl Zoo3 {
         let track = self.scrub_track(a);
         let t = ((x - track.min.x) / track.size.x).clamp(0.0, 1.0);
         if !self.expanded {
-            // Collapsed: the nearest phase, at its end; the selection stays.
+            // Collapsed: the nearest pass, at its end; the selection stays.
             let b = ((t * BANDS as f32) as u32).min(BANDS - 1);
             if let Some(k) = self.band_end(b) {
                 self.scrub = Some(k);
@@ -803,6 +816,11 @@ impl Zoo3 {
         };
     }
 
+    /// The first particle the zoo still finds.
+    fn first_particle(&self) -> Instance {
+        Instance::Particle((0..self.particles().len()).find(|&j| self.particle(j).is_some()).unwrap_or(0))
+    }
+
     fn select(&mut self, item: Item) {
         let (before, after) = (self.entity(), entity_of(item));
         if before != after || after != Item::Movement {
@@ -811,14 +829,14 @@ impl Zoo3 {
         self.selected = item;
         // Keep the panel's instance matched to the entity: Movement follows a particle.
         match (after, self.instance) {
-            (Item::Particle | Item::Movement, Instance::Node(_)) => self.instance = Instance::Particle(0),
+            (Item::Particle | Item::Movement, Instance::Node(_)) => self.instance = self.first_particle(),
             (Item::Node | Item::Field | Item::View, Instance::Particle(_)) => self.instance = Instance::Node(1),
             _ => {}
         }
         // A capability's subject is an entity that runs it.
         if let Item::Cap(c) = item {
-            match (users(c), self.instance) {
-                ((false, true), Instance::Node(_)) => self.instance = Instance::Particle(0),
+            match (c.users(), self.instance) {
+                ((false, true), Instance::Node(_)) => self.instance = self.first_particle(),
                 ((true, false), Instance::Particle(_)) => self.instance = Instance::Node(1),
                 _ => {}
             }
@@ -829,14 +847,26 @@ impl Zoo3 {
     fn instance_at(&self, a: &Areas, p: Vec2) -> Option<Instance> {
         let near = |at: Pos| to_screen(a, at).distance(p);
         let reach = (a.scale * 0.1).max(a.size * 1.6);
-        let particle =
-            (0..self.world().particles.len()).filter(|&j| near(self.world().particles[j].position) < reach).min_by(
-                |&x, &y| near(self.world().particles[x].position).total_cmp(&near(self.world().particles[y].position)),
-            );
-        if let Some(j) = particle {
+        let particle = (0..self.particles().len())
+            .filter_map(|j| self.particle(j).map(|q| (j, near(q.position))))
+            .filter(|&(_, d)| d < reach)
+            .min_by(|x, y| x.1.total_cmp(&y.1));
+        if let Some((j, _)) = particle {
             return Some(Instance::Particle(j));
         }
         self.world().nodes.iter().position(|n| near(n.position) < a.scale * 0.35).map(Instance::Node)
+    }
+
+    /// Where the subject instance is, and what to call it.
+    fn subject(&self) -> (String, Pos) {
+        let w = self.world();
+        match self.instance {
+            Instance::Node(i) => (format!("node {}", place(w, i)), w.nodes[i].position),
+            Instance::Particle(j) => match self.particle(j) {
+                Some(p) => (format!("the particle at {}", pt(p.position)), p.position),
+                None => ("a destroyed particle".into(), Pos::new(0.0, 0.0)),
+            },
+        }
     }
 
     pub fn draw(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
@@ -844,13 +874,9 @@ impl Zoo3 {
         self.draw_fields(shapes, a, s);
         self.draw_view(shapes, a, s);
         self.draw_bounds(shapes, a, s);
-        if self.entity() == Item::Packet {
-            self.draw_packets(shapes, a, s);
-        } else {
-            self.draw_lines(shapes, a, s);
-            self.draw_nodes(shapes, a, s);
-            self.draw_particles(shapes, a, s);
-        }
+        self.draw_lines(shapes, a, s);
+        self.draw_nodes(shapes, a, s);
+        self.draw_particles(shapes, a, s);
         let size = self.strip_size(shapes, a);
         self.hits.borrow_mut().clear();
         self.draw_scrubber(shapes, a, s);
@@ -872,7 +898,7 @@ impl Zoo3 {
                     shapes.circle(c, f.reach * a.scale, rgba(l, 0.0)).outline(s.em(0.06), rgba(l, 0.6));
                 }
                 if full {
-                    let push = Vec2::new(f.effect.push.x, f.effect.push.y);
+                    let push = Vec2::new(f.push.x, f.push.y);
                     let color = self.lit(Item::FieldEffect).unwrap_or(color);
                     overlay::drift(shapes, c, f.reach * a.scale, push, self.time + k as f32 * 0.37, color, s.em(0.11));
                 }
@@ -880,74 +906,68 @@ impl Zoo3 {
         }
     }
 
-    /// Lines and arrows between entities: who is local to whom, intentions and feedback.
+    /// Lines and arrows between entities: what a node holds, intentions and feedback.
     fn draw_lines(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        let sim = self.world();
+        let w = self.world();
         let thin = s.em(0.06);
-        let followed = |id: Id| sim.particles.iter().position(|p| p.id == id).is_some_and(|j| self.follows(j));
         if let Instance::Node(i) = self.instance {
-            let node = &sim.nodes[i];
+            let node = &w.nodes[i];
             let at = to_screen(a, node.position);
             if self.on(Item::NodeParticles) || self.on(Item::NodeIntentions) {
                 let lit = self.lit(Item::NodeParticles).or(self.lit(Item::NodeIntentions));
-                for p in node.particles.iter().filter_map(|id| sim.particle(*id)) {
+                for p in &node.held {
                     overlay::line(shapes, to_screen(a, p.position), at, thin, rgba(lit.unwrap_or(p.color), 0.7));
                 }
             }
             if self.on(Item::NodeIntentions) {
                 let color = self.lit(Item::NodeIntentions).unwrap_or(INK);
-                for it in &node.intentions {
-                    if let Some(p) = sim.particle(it.particle) {
-                        let (from, to) = (to_screen(a, p.position), to_screen(a, it.target));
-                        overlay::arrow(shapes, from, to, s.em(0.08), rgba(color, 0.9));
-                    }
+                for p in &node.held {
+                    let (from, to) = (to_screen(a, p.position), to_screen(a, p.intention));
+                    overlay::arrow(shapes, from, to, s.em(0.08), rgba(color, 0.9));
                 }
             }
         }
-        // A node's feedback, drawn from each particle to the position proposed to it: the
-        // selected node's, or (while Movement lights it) every node's for the followed particle.
+        // A node's feedback, at each particle it's for: the selected node's, or (while Movement
+        // or a capability lights it) every node's for the followed particle.
         if self.on(Item::NodeFeedback) {
             let color = self.lit(Item::NodeFeedback).unwrap_or(INK);
-            for (i, n) in sim.nodes.iter().enumerate() {
+            let followed = self.focus().and_then(|j| self.particle(j));
+            for (i, n) in w.nodes.iter().enumerate() {
                 if matches!(self.instance, Instance::Node(k) if k != i) {
                     continue;
                 }
-                for f in n.feedback.iter().filter(|f| followed(f.particle)) {
+                for f in n.feedback.iter().filter(|f| followed.is_none_or(|p| f.at == p.position)) {
                     self.contacts(shapes, a, s, &f.contacts, n.position, color);
                 }
             }
         }
-        for (j, p) in sim.particles.iter().enumerate() {
+        for j in 0..self.particles().len() {
+            let Some(p) = self.particle(j) else { continue };
             if !self.follows(j) {
                 continue;
             }
             let at = to_screen(a, p.position);
             if self.on(Item::ParticleNodes) || self.focus() == Some(j) {
                 let color = self.lit(Item::ParticleNodes).unwrap_or(p.color);
-                for n in p.nodes.iter().filter_map(|id| sim.node_index(*id)) {
-                    overlay::line(shapes, at, to_screen(a, sim.nodes[n].position), thin, rgba(color, 0.6));
+                for k in w.locale(&p) {
+                    overlay::line(shapes, at, to_screen(a, w.nodes[k].position), thin, rgba(color, 0.6));
                 }
             }
             if self.on(Item::ParticleFeedback) {
                 let color = self.lit(Item::ParticleFeedback).unwrap_or(INK);
-                for f in &p.feedback {
-                    if let Some(n) = sim.node_index(f.node) {
-                        self.contacts(shapes, a, s, &f.contacts, sim.nodes[n].position, color);
+                for k in w.locale(&p) {
+                    let n = &w.nodes[k];
+                    if let Some(f) = n.feedback.iter().find(|f| f.at == p.position && f.phase == p.phase) {
+                        self.contacts(shapes, a, s, &f.contacts, n.position, color);
                     }
                 }
             }
             // Where it will travel once its local nodes are ready, deflecting off what they report.
-            if self.full(Item::Particle)
-                && let Some(path) = sim.plan(j)
-            {
+            if self.full(Item::Particle) && w.packet_ready(&p) {
                 let color = self.lit(Item::ParticlePosition).unwrap_or(p.color);
-                for w in path.windows(2) {
-                    overlay::line(shapes, to_screen(a, w[0]), to_screen(a, w[1]), s.em(0.05), rgba(color, 0.5));
-                }
-                if let Some(end) = path.last() {
-                    let at = to_screen(a, *end);
-                    shapes.circle(at, s.em(0.14), rgba(color, 0.0)).outline(s.em(0.04), rgba(color, 0.6));
-                }
+                let end = to_screen(a, w.move_packet(&p).position);
+                overlay::line(shapes, at, end, s.em(0.05), rgba(color, 0.5));
+                shapes.circle(end, s.em(0.14), rgba(color, 0.0)).outline(s.em(0.04), rgba(color, 0.6));
             }
             if self.full(Item::Particle) {
                 let color = self.lit(Item::ParticleIntention).unwrap_or(p.color);
@@ -980,54 +1000,37 @@ impl Zoo3 {
         }
     }
 
-    /// Each node's colour as render gives it: the last fold of that node up to the scrubbed
-    /// operation, or a fold of the live state.
-    fn view_colors(&self) -> Vec<(u32, Option<usize>)> {
-        let w = self.world();
-        (0..w.nodes.len())
-            .map(|i| {
-                let folded = self.scrub.and_then(|k| {
-                    self.trace[..=k]
-                        .iter()
-                        .rev()
-                        .find(|(op, _)| op.entity == Entity::Node(i) && op.capability == Capability::ResolveParticles)
-                });
-                let at = folded.map_or(w, |t| &t.1);
-                let winner = v3::render::winner(at, i).and_then(|j| w.particle(at.particles[j].id).map(|_| j));
-                (v3::render::fold(at, i), winner)
-            })
-            .collect()
-    }
-
     /// The view: each node as a disc in its render colour.
     fn draw_view(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         if self.entity() != Item::View {
             return;
         }
         let w = self.world();
-        for (i, (color, winner)) in self.view_colors().into_iter().enumerate() {
-            let c = to_screen(a, w.nodes[i].position);
-            shapes.circle(c, a.scale * 0.5, rgba(color, 0.9)).outline(s.em(0.04), rgba(BACKDROP, 1.0));
-            if self.selected == Item::ViewAccumulate
-                && let Some(j) = winner
-            {
-                let p = to_screen(a, w.particles[j].position);
+        for n in &w.nodes {
+            let c = to_screen(a, n.position);
+            shapes.circle(c, a.scale * 0.5, rgba(n.color, 0.9)).outline(s.em(0.04), rgba(BACKDROP, 1.0));
+            if self.selected == Item::ViewAccumulate {
                 let l = overlay::pulse(self.time);
-                overlay::line(shapes, c, p, s.em(0.06), rgba(l, 0.9));
-                shapes.circle(p, s.em(0.45), rgba(l, 0.0)).outline(s.em(0.08), rgba(l, 0.9));
+                for p in n.held.iter().filter(|p| p.color == n.color) {
+                    let at = to_screen(a, p.position);
+                    overlay::line(shapes, c, at, s.em(0.06), rgba(l, 0.9));
+                    shapes.circle(at, s.em(0.45), rgba(l, 0.0)).outline(s.em(0.08), rgba(l, 0.9));
+                }
             }
         }
     }
 
     fn draw_nodes(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         let full = self.full(Item::Node);
-        for (i, n) in self.world().nodes.iter().enumerate() {
+        let w = self.world();
+        for (i, n) in w.nodes.iter().enumerate() {
             let c = to_screen(a, n.position);
             if !full {
                 shapes.circle(c, s.em(0.16), rgba(INK, 0.45));
                 continue;
             }
-            let overlay = shapes.circle(c, s.em(0.7), rgba(n.color, 0.45));
+            let disc = if n.color == EMPTY { MUTED } else { n.color };
+            let overlay = shapes.circle(c, s.em(0.7), rgba(disc, if n.color == EMPTY { 0.15 } else { 0.45 }));
             if let Some(l) = self.lit(Item::NodeColor) {
                 overlay.outline(s.em(0.1), rgba(l, 1.0));
             }
@@ -1039,12 +1042,19 @@ impl Zoo3 {
             shapes.circle(c, s.em(0.22), rgba(INK, 1.0));
             let at = c + Vec2::new(s.em(0.75), -s.em(0.75));
             overlay::badge(shapes, at, &n.phase.to_string(), s.em(0.8), self.lit(Item::NodePhase));
-            if self.on(Item::NodePosition) {
-                let text = format!("{:.2}, {:.2}", n.position.x, n.position.y);
-                let ink = self.lit(Item::NodePosition).unwrap_or(INK);
-                shapes.text(c + Vec2::new(0.0, s.em(1.3)), s.em(0.65), &text, rgba(ink, 1.0));
+            shapes.text(c + Vec2::new(0.0, s.em(1.2)), s.em(0.6), &place(w, i), rgba(MUTED, 1.0));
+            let mut below = s.em(1.95);
+            if self.on(Item::NodeParticles) {
+                let ink = self.lit(Item::NodeParticles).unwrap_or(INK);
+                let text = format!("{} held", n.held.len());
+                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &text, rgba(ink, 1.0));
+                below += s.em(0.75);
             }
-            if self.slept(n.id) {
+            if self.on(Item::NodePosition) {
+                let ink = self.lit(Item::NodePosition).unwrap_or(INK);
+                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &pt(n.position), rgba(ink, 1.0));
+            }
+            if self.slept(Instance::Node(i)) {
                 zz(shapes, c + Vec2::new(-s.em(0.85), -s.em(0.8)), s.em(0.7));
             }
         }
@@ -1052,7 +1062,8 @@ impl Zoo3 {
 
     fn draw_particles(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         let full = self.full(Item::Particle);
-        for (j, p) in self.world().particles.iter().enumerate() {
+        for j in 0..self.particles().len() {
+            let Some(p) = self.particle(j) else { continue };
             let c = to_screen(a, p.position);
             if !full || !self.follows(j) {
                 shapes.circle(c, s.em(0.2), rgba(p.color, 0.4));
@@ -1071,154 +1082,23 @@ impl Zoo3 {
             }
             let at = c + Vec2::new(s.em(0.55), -s.em(0.55));
             overlay::badge(shapes, at, &p.phase.to_string(), s.em(0.65), self.lit(Item::ParticlePhase));
-            let ink = self.lit(Item::ParticleId).unwrap_or(MUTED);
-            shapes.text(c + Vec2::new(0.0, s.em(0.95)), s.em(0.6), &p.id.name(), rgba(ink, 1.0));
-            let mut below = s.em(1.7);
+            let mut below = s.em(1.0);
             if self.on(Item::ParticlePosition) {
-                let text = format!("{:.2}, {:.2}", p.position.x, p.position.y);
                 let ink = self.lit(Item::ParticlePosition).unwrap_or(INK);
-                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &text, rgba(ink, 1.0));
+                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &pt(p.position), rgba(ink, 1.0));
                 below += s.em(0.75);
             }
             if self.on(Item::ParticleAge) {
                 let ink = self.lit(Item::ParticleAge).unwrap_or(INK);
                 shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &format!("age {}", p.age), rgba(ink, 1.0));
             }
-            if self.slept(p.id) {
+            if self.slept(Instance::Particle(j)) {
                 zz(shapes, c + Vec2::new(-s.em(0.6), -s.em(0.55)), s.em(0.6));
             }
         }
     }
 
-    /// Packets: nodes as points with their phase and how many copies they hold; each packet as a
-    /// dot with lines to its holders, its intention, phase and age; the followed one ringed, with
-    /// its holders' feedback for its position.
-    fn draw_packets(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
-        let w = &self.packets;
-        let followed = self.followed();
-        let thin = s.em(0.06);
-        for p in w.packets() {
-            let at = to_screen(a, p.position);
-            let color = self.lit(Item::PacketHeld).unwrap_or(p.color);
-            let alpha = if followed == Some(p) { 0.8 } else { 0.35 };
-            for k in w.locale(&p) {
-                overlay::line(shapes, at, to_screen(a, w.nodes[k].position), thin, rgba(color, alpha));
-            }
-        }
-        if let Some(p) = followed
-            && self.on(Item::PacketFeedback)
-        {
-            let color = self.lit(Item::PacketFeedback).unwrap_or(INK);
-            for k in w.locale(&p) {
-                let n = &w.nodes[k];
-                if let Some(f) = n.feedback.iter().find(|f| f.at == p.position && f.phase == p.phase) {
-                    self.contacts(shapes, a, s, &f.contacts, n.position, color);
-                }
-            }
-        }
-        for (i, n) in w.nodes.iter().enumerate() {
-            let c = to_screen(a, n.position);
-            shapes.circle(c, s.em(0.7), rgba(self.sim.nodes[i].color, 0.3));
-            shapes.circle(c, s.em(0.22), rgba(INK, 1.0));
-            overlay::badge(shapes, c + Vec2::new(s.em(0.75), -s.em(0.75)), &n.phase.to_string(), s.em(0.8), None);
-            let held = format!("{} held", n.held.len());
-            let ink = self.lit(Item::PacketHeld).unwrap_or(MUTED);
-            shapes.text(c + Vec2::new(0.0, s.em(1.2)), s.em(0.6), &held, rgba(ink, 1.0));
-        }
-        for p in w.packets() {
-            let c = to_screen(a, p.position);
-            let color = self.lit(Item::PacketIntention).unwrap_or(p.color);
-            overlay::arrow(shapes, c, to_screen(a, p.intention), s.em(0.1), rgba(color, 0.95));
-            shapes.circle(c, s.em(0.32), rgba(p.color, 0.95));
-            if followed == Some(p) {
-                let ring = overlay::pulse(self.time);
-                shapes.circle(c, s.em(0.62), rgba(ring, 0.0)).outline(s.em(0.1), rgba(ring, 0.9));
-            }
-            overlay::badge(
-                shapes,
-                c + Vec2::new(s.em(0.55), -s.em(0.55)),
-                &p.phase.to_string(),
-                s.em(0.65),
-                self.lit(Item::PacketPhase),
-            );
-            let mut below = s.em(1.0);
-            if self.on(Item::PacketPosition) {
-                let ink = self.lit(Item::PacketPosition).unwrap_or(INK);
-                let text = format!("{:.2}, {:.2}", p.position.x, p.position.y);
-                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &text, rgba(ink, 1.0));
-                below += s.em(0.75);
-            }
-            if self.on(Item::PacketAge) {
-                let ink = self.lit(Item::PacketAge).unwrap_or(INK);
-                shapes.text(c + Vec2::new(0.0, below), s.em(0.6), &format!("age {}", p.age), rgba(ink, 1.0));
-            }
-        }
-    }
-
-    /// The pass and reset chips for packets, in the panel.
-    fn packet_controls(&self, shapes: &mut Shapes, f: &mut Flow) {
-        let size = f.size;
-        let h = size * 1.6;
-        let mut x = f.left;
-        let mut hits = self.hits.borrow_mut();
-        for item in [Item::PacketPass, Item::Reset] {
-            let label = entry(item).short;
-            let w = shapes.text_width(size, label) + size * 1.1;
-            let r = Rect::new(Vec2::new(x, f.y - h * 0.5), Vec2::new(w, h));
-            if f.shows(f.y, h) {
-                shapes
-                    .rounded_rect(r.center(), r.size, size * 0.4, rgba(SURFACE, 1.0))
-                    .outline(size * 0.08, rgba(NOTE_INK, 0.85));
-                shapes.text(r.center(), size, label, rgba(NOTE_INK, 1.0));
-                hits.push((r, item));
-            }
-            x += w + size * 0.4;
-        }
-        f.y += h + size * 0.4;
-    }
-
-    /// The followed packet's tags, and what each of its holders has for it.
-    fn packet_rows(&self) -> Vec<(Item, &'static str, Vec<String>)> {
-        let w = &self.packets;
-        let pt = |p: Pos| format!("{:.2}, {:.2}", p.x, p.y);
-        let mut rows = Vec::new();
-        let Some(p) = self.followed() else { return rows };
-        rows.push((Item::PacketPosition, "position", vec![pt(p.position)]));
-        rows.push((Item::PacketIntention, "intention", vec![pt(p.intention)]));
-        rows.push((Item::PacketPhase, "phase", vec![p.phase.to_string()]));
-        rows.push((Item::PacketAge, "age", vec![p.age.to_string()]));
-        rows.push((Item::Packet, "color", vec![format!("#{:06x}", p.color)]));
-        let names = w.locale(&p).into_iter().map(|k| self.sim.nodes[k].id.name()).collect();
-        rows.push((Item::PacketHeld, "held by", names));
-        rows.push((
-            Item::PacketHeld,
-            "ready",
-            vec![if w.packet_ready(&p) { "yes" } else { "waiting on feedback" }.into()],
-        ));
-        for k in w.locale(&p) {
-            let n = &w.nodes[k];
-            let mut items =
-                vec![self.sim.nodes[k].id.name(), format!("phase {}", n.phase), format!("{} held", n.held.len())];
-            match n.feedback.iter().find(|f| f.at == p.position && f.phase == p.phase) {
-                Some(f) => {
-                    let mut parts: Vec<String> =
-                        f.contacts.iter().map(|c| format!("barrier at {}", pt(c.point))).collect();
-                    if parts.is_empty() {
-                        parts.push("clear".into());
-                    }
-                    if f.push.length() > 1e-6 {
-                        parts.push(format!("push {}", pt(f.push)));
-                    }
-                    items.push(format!("feedback @{}: {}", f.phase, parts.join("; ")));
-                }
-                None => items.push("no feedback yet".into()),
-            }
-            rows.push((Item::PacketFeedback, "holder", items));
-        }
-        rows
-    }
-
-    /// The phase scrubber: a track over three phases with a notch each; expanded, a lane per
+    /// The phase scrubber: a track over three passes with a notch each; expanded, a lane per
     /// entity with a point per operation it runs. The handle sits on the scrubbed operation.
     fn draw_scrubber(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
         let r = a.scrub;
@@ -1228,20 +1108,19 @@ impl Zoo3 {
         let y = r.min.y + s.em(0.9);
         let (left, right) = (Vec2::new(track.min.x, y), Vec2::new(track.max().x, y));
         overlay::line(shapes, left, right, s.em(0.08), rgba(MUTED, 0.7));
-        let base = self.base();
         for b in 0..=BANDS {
             let x = x_at(b as f32 / BANDS as f32);
             let h = s.em(0.25);
             overlay::line(shapes, Vec2::new(x, y - h), Vec2::new(x, y + h), s.em(0.04), rgba(MUTED, 0.6));
         }
-        let current = self.scrub.map(|k| base + self.band(k));
+        let current = self.scrub.map(|k| self.band(k));
         for b in 0..BANDS {
             let x = x_at((b as f32 + 0.5) / BANDS as f32);
             let h = s.em(0.4);
-            let on = current == Some(base + b);
+            let on = current == Some(b);
             let ink = if on { INK } else { NOTE_INK };
             overlay::line(shapes, Vec2::new(x, y - h), Vec2::new(x, y + h), s.em(0.1), rgba(ink, 0.9));
-            let label = format!("phase {}", base + b);
+            let label = format!("pass {}", b + 1);
             shapes.text(Vec2::new(x, y + s.em(0.9)), s.em(0.6), &label, rgba(if on { INK } else { MUTED }, 1.0));
         }
         let t = self.scrub_toggle(a);
@@ -1255,20 +1134,19 @@ impl Zoo3 {
             false => self.scrub.map(|k| x_at((self.band(k) as f32 + 0.5) / BANDS as f32)),
         };
         if self.expanded {
-            let nodes = self.sim.nodes.len();
+            let nodes = self.world.nodes.len();
             let lane = |e: Entity| match e {
                 Entity::Node(i) => i,
                 Entity::Particle(j) => nodes + j,
             };
             let top = r.min.y + s.em(2.4) + s.em(0.15);
             let lane_y = |l: usize| top + (l as f32 + 0.5) * s.em(0.62);
-            let start = &self.trace.first().map(|t| &t.1);
-            if let Some(start) = start {
-                for (l, color) in
-                    start.nodes.iter().map(|n| n.color).chain(start.particles.iter().map(|p| p.color)).enumerate()
-                {
+            if let Some((_, start)) = self.trace.first() {
+                let nodes_ink = start.world.nodes.iter().map(|_| (INK, 0.5));
+                let particles_ink = start.particles.iter().map(|p| (p.map_or(MUTED, |p| p.color), 1.0));
+                for (l, (color, alpha)) in nodes_ink.chain(particles_ink).enumerate() {
                     let at = Vec2::new(r.min.x + a.size * 0.6, lane_y(l));
-                    shapes.circle(at, s.em(0.14), rgba(color, if l < nodes { 0.8 } else { 1.0 }));
+                    shapes.circle(at, s.em(0.14), rgba(color, alpha));
                 }
             }
             if let Some(x) = handle {
@@ -1278,8 +1156,8 @@ impl Zoo3 {
             for (k, (op, after)) in self.trace.iter().enumerate() {
                 let at = Vec2::new(x_at(self.marks[k]), lane_y(lane(op.entity)));
                 let color = match op.entity {
-                    Entity::Node(i) => after.nodes[i].color,
-                    Entity::Particle(j) => after.particles[j].color,
+                    Entity::Node(_) => INK,
+                    Entity::Particle(j) => after.particles[j].map_or(MUTED, |p| p.color),
                 };
                 let dot = match op.capability {
                     Capability::CheckLocalPhases => shapes.circle(at, s.em(0.07), rgba(MUTED, 0.8)),
@@ -1320,7 +1198,7 @@ impl Zoo3 {
         for &entity in &ENTITIES {
             chips.push((Rect::new(Vec2::new(left, y - h * 0.5), Vec2::new(width(entity), h)), entity));
             let mut x = indent;
-            for item in children(entity).into_iter().filter(|i| entry(*i).depth > 0 && !is_movement_control(*i)) {
+            for item in children(entity).into_iter().filter(|i| !is_movement_control(*i)) {
                 let w = width(item);
                 if x > indent && x + w > right {
                     x = indent;
@@ -1410,29 +1288,20 @@ impl Zoo3 {
         };
         let start = f.y;
         let sel = entry(self.selected);
-        let sim = self.world();
-        let (subject, at) = match self.instance {
-            Instance::Node(i) => (format!("node {}", sim.nodes[i].id.name()), sim.nodes[i].position),
-            Instance::Particle(j) => (format!("particle {}", sim.particles[j].id.name()), sim.particles[j].position),
-        };
+        let (subject, at) = self.subject();
         let movement = self.entity() == Item::Movement;
-        let packet_view = self.entity() == Item::Packet;
-        let (subject, at) = match (packet_view, self.followed()) {
-            (true, Some(p)) => (format!("the packet at {:.2}, {:.2}", p.position.x, p.position.y), p.position),
-            _ => (subject, at),
-        };
         let title = match () {
             _ if movement => format!("Movement, following {subject}"),
-            _ if packet_view => format!("Packet, following {subject}"),
             _ if sel.depth == 0 => format!("{}: {subject}", sel.name),
             _ => format!("{subject}  >  {}", sel.name),
         };
         f.text(shapes, &title, size, INK);
         if let (Some(k), Some(op)) = (self.scrub, self.op()) {
-            let line = format!("operation {} of {}, at phase {}", k + 1, self.trace.len(), op.phase);
+            let line =
+                format!("operation {} of {}, pass {}, at phase {}", k + 1, self.trace.len(), op.pass + 1, op.phase);
             f.text(shapes, &line, size * 0.85, overlay::pulse(self.time));
         } else if let Some(k) = self.scrub {
-            let line = format!("end of phase {}", self.base() + self.band(k));
+            let line = format!("end of pass {}", self.band(k) + 1);
             f.text(shapes, &line, size * 0.85, overlay::pulse(self.time));
         }
         f.y += size * 0.2;
@@ -1443,10 +1312,7 @@ impl Zoo3 {
         if movement {
             self.movement_controls(shapes, &mut f);
         }
-        if packet_view {
-            self.packet_controls(shapes, &mut f);
-        }
-        let mut rows = if packet_view { self.packet_rows() } else { self.rows() };
+        let mut rows = self.rows();
         if let Some(k) = rows.iter().position(|r| r.0 == self.selected && !r.2.is_empty()) {
             let row = rows.remove(k);
             rows.insert(0, row);
@@ -1481,7 +1347,7 @@ impl Zoo3 {
     /// next (marked >), or reset.
     fn movement_controls(&self, shapes: &mut Shapes, f: &mut Flow) {
         let size = f.size;
-        let mut items: Vec<Item> = Step::ALL.iter().map(|s| Item::Step(*s)).collect();
+        let mut items: Vec<Item> = Stage::ALL.iter().map(|s| Item::Step(*s)).collect();
         items.extend([Item::RunStep, Item::Reset]);
         let h = size * 1.6;
         let mut x = f.left;
@@ -1528,11 +1394,10 @@ impl Zoo3 {
     /// The panel's visual tags: what the lensed step reads and writes, the instance's own data,
     /// and its context.
     fn rows(&self) -> Vec<(Item, &'static str, Vec<String>)> {
-        let sim = self.world();
-        let pt = |p: Pos| format!("{:.2}, {:.2}", p.x, p.y);
+        let w = self.world();
         let mut rows = Vec::new();
         if let Item::Cap(c) = self.selected {
-            let (nodes, particles) = users(c);
+            let (nodes, particles) = c.users();
             let by = [("nodes", nodes), ("particles", particles)].into_iter().filter(|u| u.1).map(|u| u.0.to_string());
             rows.push((Item::Capabilities, "run by", by.collect()));
         }
@@ -1542,73 +1407,82 @@ impl Zoo3 {
             rows.push((Item::Movement, "writes", names(writes)));
         }
         if self.entity() == Item::View {
-            for (i, (color, winner)) in self.view_colors().into_iter().enumerate() {
-                let from = winner.map_or("no local particles".to_string(), |j| sim.particles[j].id.name());
-                let row = vec![sim.nodes[i].id.name(), from, format!("#{color:06x}")];
+            for (i, n) in w.nodes.iter().enumerate() {
+                let from = match n.held.iter().filter(|p| p.color == n.color).count() {
+                    0 => "no local particles".to_string(),
+                    k => format!("{k} held of its colour"),
+                };
+                let row = vec![place(w, i), from, colour_name(n.color)];
                 rows.push((Item::ViewAccumulate, "node", row));
             }
             return rows;
         }
         match self.instance {
             Instance::Node(i) => {
-                let n = &sim.nodes[i];
-                if self.entity() == Item::Field || self.selected == Item::Cap(Capability::MutateFields) {
-                    let list = n.fields.iter().map(|f| format!("{} reach {:.2}", f.id.name(), f.reach));
+                let n = &w.nodes[i];
+                if self.entity() == Item::Field {
+                    let list = n.fields.iter().map(|f| format!("reach {:.2}", f.reach));
                     rows.push((Item::Field, "fields", list.collect()));
-                    let list = n.fields.iter().map(|f| format!("{} push {}", f.id.name(), pt(f.effect.push)));
+                    let list = n.fields.iter().map(|f| format!("push {}", pt(f.push)));
                     rows.push((Item::FieldEffect, "effects", list.collect()));
-                    let total = n
-                        .fields
-                        .iter()
-                        .fold(Pos::new(0.0, 0.0), |t, f| Pos::new(t.x + f.effect.push.x, t.y + f.effect.push.y));
+                    let total = n.fields.iter().fold(Pos::new(0.0, 0.0), |t, f| t + f.push);
                     rows.push((Item::FieldEffect, "effects added", vec![format!("push {}", pt(total))]));
                     return self.relevant(rows);
                 }
                 rows.push((Item::NodePosition, "position", vec![pt(n.position)]));
-                rows.push((Item::NodeColor, "color", vec![format!("#{:06x}", n.color)]));
+                rows.push((Item::NodeColor, "color", vec![colour_name(n.color)]));
                 rows.push((Item::NodePhase, "phase", vec![n.phase.to_string()]));
-                rows.push((Item::NodeFields, "fields", n.fields.iter().map(|f| f.id.name()).collect()));
-                rows.push((Item::NodeParticles, "particles", n.particles.iter().map(|p| p.name()).collect()));
-                let list = n.intentions.iter().map(|i| format!("{}@{}: {}", i.particle.name(), i.phase, pt(i.target)));
+                let fields = n.fields.iter().map(|f| format!("push {} reach {:.2}", pt(f.push), f.reach));
+                rows.push((Item::NodeFields, "fields", fields.collect()));
+                let mix = (0..PALETTE.len())
+                    .filter(|&c| mixed(n.mix, c) > 0)
+                    .map(|c| format!("{} {}", mixed(n.mix, c), colour_name(PALETTE[c])));
+                rows.push((Item::NodeFields, "mix", mix.collect()));
+                let held = n.held.iter().map(|p| format!("at {}", pt(p.position)));
+                rows.push((Item::NodeParticles, "particles", held.collect()));
+                rows.push((Item::NodeParticles, "holds", vec![format!("{} of {}", n.held.len(), packet::CAPACITY)]));
+                let list = n.held.iter().map(|p| format!("@{}: {}", p.phase, pt(p.intention)));
                 rows.push((Item::NodeIntentions, "intentions", list.collect()));
-                let list = n.feedback.iter().map(|f| format!("{}@{}: {}", f.particle.name(), f.phase, ahead(f)));
+                let list = n.feedback.iter().map(|f| format!("{}@{}: {}", pt(f.at), f.phase, ahead(f)));
                 rows.push((Item::NodeFeedback, "feedback", list.collect()));
-                let neighbors = sim.neighbors(i).into_iter().map(|k| {
-                    let m = &sim.nodes[k];
-                    format!("{} phase {}", m.id.name(), m.phase)
-                });
+                let neighbors =
+                    w.neighbors(i).into_iter().map(|k| format!("{} phase {}", place(w, k), w.nodes[k].phase));
                 rows.push((Item::NodePhase, "neighbors", neighbors.collect()));
             }
             Instance::Particle(j) => {
-                let p = &sim.particles[j];
-                let uuid = p.id.uuid();
-                rows.push((Item::ParticleId, "ID", vec![p.id.name(), format!("{}..", &uuid[..13])]));
+                let Some(p) = self.particle(j) else {
+                    rows.push((Item::Particle, "destroyed", vec!["a node of its vicinity had no room".into()]));
+                    return rows;
+                };
                 rows.push((Item::ParticlePosition, "position", vec![pt(p.position)]));
-                rows.push((Item::ParticleColor, "color", vec![format!("#{:06x}", p.color)]));
+                rows.push((Item::ParticleColor, "color", vec![colour_name(p.color)]));
                 rows.push((Item::ParticlePhase, "phase", vec![p.phase.to_string()]));
-                rows.push((Item::ParticleNodes, "vicinity", p.nodes.iter().map(|n| n.name()).collect()));
-                let list = p.feedback.iter().map(|f| format!("{}@{}: {}", f.node.name(), f.phase, ahead(f)));
-                rows.push((Item::ParticleFeedback, "feedback", list.collect()));
+                let vicinity = w.locale(&p).into_iter().map(|k| place(w, k));
+                rows.push((Item::ParticleNodes, "vicinity", vicinity.collect()));
+                let feedback = w.locale(&p).into_iter().filter_map(|k| {
+                    w.nodes[k]
+                        .feedback
+                        .iter()
+                        .find(|f| f.at == p.position && f.phase == p.phase)
+                        .map(|f| format!("{}@{}: {}", place(w, k), f.phase, ahead(f)))
+                });
+                rows.push((Item::ParticleFeedback, "feedback", feedback.collect()));
                 rows.push((Item::ParticleIntention, "intention", vec![pt(p.intention)]));
                 rows.push((Item::ParticleAge, "age", vec![p.age.to_string()]));
-                // Context: what each local node holds for this particle.
-                for n in p.nodes.iter().filter_map(|id| sim.node_index(*id)) {
-                    let node = &sim.nodes[n];
-                    let mut items = vec![format!("phase {}", node.phase)];
-                    items.extend(
-                        node.intentions
-                            .iter()
-                            .filter(|i| i.particle == p.id)
-                            .map(|i| format!("intention @{}: {}", i.phase, pt(i.target))),
-                    );
-                    items.extend(
-                        node.feedback
-                            .iter()
-                            .filter(|f| f.particle == p.id)
-                            .map(|f| format!("feedback @{}: {}", f.phase, ahead(f))),
-                    );
-                    let label = if self.slept(node.id) { "local node (zz)" } else { "local node" };
-                    rows.push((Item::NodeFeedback, label, std::iter::once(node.id.name()).chain(items).collect()));
+                let ready = if w.packet_ready(&p) { "ready" } else { "waiting on feedback" };
+                rows.push((Item::ParticlePhase, "local phases", vec![ready.into()]));
+                // Context: what each node of its vicinity holds for it.
+                for k in w.locale(&p) {
+                    let node = &w.nodes[k];
+                    let mut items = vec![place(w, k), format!("phase {}", node.phase)];
+                    let copy = node.held.contains(&p);
+                    items.push(if copy { "holds its copy" } else { "no copy yet" }.into());
+                    match node.feedback.iter().find(|f| f.at == p.position && f.phase == p.phase) {
+                        Some(f) => items.push(format!("feedback @{}: {}", f.phase, ahead(f))),
+                        None => items.push("no feedback yet".into()),
+                    }
+                    let label = if self.slept(Instance::Node(k)) { "local node (zz)" } else { "local node" };
+                    rows.push((Item::NodeFeedback, label, items));
                 }
             }
         }
@@ -1624,9 +1498,9 @@ impl Zoo3 {
         let touched = |item: Item| reads.contains(&item) || writes.contains(&item);
         rows.into_iter()
             .filter(|(item, label, _)| match *item {
-                Item::Capabilities | Item::Movement => true,
+                Item::Capabilities | Item::Movement | Item::Particle => true,
                 Item::Field => touched(Item::NodeFields),
-                // A local node's row holds its phase, its intentions and its feedback.
+                // A local node's row holds its phase, its copy and its feedback.
                 _ if label.starts_with("local node") => touched(Item::NodePhase) || touched(Item::NodeFeedback),
                 _ => touched(*item),
             })
@@ -1636,7 +1510,7 @@ impl Zoo3 {
 
 /// Movement's steps and actions, which live in the panel rather than the menu.
 fn is_movement_control(item: Item) -> bool {
-    matches!(item, Item::Step(_) | Item::RunStep | Item::Reset | Item::PacketPass)
+    matches!(item, Item::Step(_) | Item::RunStep | Item::Reset)
 }
 
 /// The panel's content, laid out top to bottom; anything outside `top..bottom` isn't drawn.
@@ -1692,14 +1566,13 @@ impl Flow {
 }
 
 /// A feedback's content in words: clear, or where each barrier is.
-fn ahead(f: &v3::Feedback) -> String {
-    let mut parts: Vec<String> =
-        f.contacts.iter().map(|c| format!("barrier at {:.2}, {:.2}", c.point.x, c.point.y)).collect();
+fn ahead(f: &packet::Feedback) -> String {
+    let mut parts: Vec<String> = f.contacts.iter().map(|c| format!("barrier at {}", pt(c.point))).collect();
     if parts.is_empty() {
         parts.push("clear".into());
     }
     if f.push.length() > 1e-6 {
-        parts.push(format!("push {:.2}, {:.2}", f.push.x, f.push.y));
+        parts.push(format!("push {}", pt(f.push)));
     }
     parts.join("; ")
 }

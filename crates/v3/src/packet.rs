@@ -295,7 +295,7 @@ impl World {
 
     /// Node: resolve the intentions of the packets intending into it into feedback: the barriers
     /// ahead (physics' barriers it reads, and its own outer bound), and its fields' push.
-    fn resolve(&self, edges: &[crate::Edge], node: usize) -> Vec<Feedback> {
+    pub fn resolve(&self, edges: &[crate::Edge], node: usize) -> Vec<Feedback> {
         let n = &self.nodes[node];
         let bound = (n.bound.length() > 0.0).then(|| Contact {
             point: n.position - n.bound * 0.5,
@@ -318,24 +318,43 @@ impl World {
             .collect()
     }
 
-    /// Node: its mix and its colour (a random pick among its packets), from what it holds.
-    fn fold(&self, node: usize) -> (u32, u32) {
-        let n = &self.nodes[node];
-        let mix = n.held.iter().filter_map(|p| hue(p.color)).fold(0, mix_add);
-        let (mut best, mut color) = (0, EMPTY);
-        for (k, p) in n.held.iter().enumerate() {
-            let draw = key(node as u32, n.phase, 0, k as u32);
-            if draw > best {
-                (best, color) = (draw, p.color);
-            }
-        }
-        (mix, color)
+    /// Node: its mix: how many of the packets it holds are of each colour.
+    pub fn mix_of(&self, node: usize) -> u32 {
+        self.nodes[node].held.iter().filter_map(|p| hue(p.color)).fold(0, mix_add)
     }
 
-    /// The packet step, as any copy runs it: gather its local nodes' feedback for its position,
-    /// travel (deflecting like a Roomba), settle its heading and colour against its local nodes'
-    /// mix, age, and intend anew.
+    /// Render (accumulate colours): which held packet a node takes its colour from, a random pick
+    /// at its phase (the highest draw). None while it holds none.
+    pub fn winner(&self, node: usize) -> Option<usize> {
+        let n = &self.nodes[node];
+        let (mut best, mut won) = (0, None);
+        for k in 0..n.held.len() {
+            let draw = key(node as u32, n.phase, 0, k as u32);
+            if draw > best {
+                (best, won) = (draw, Some(k));
+            }
+        }
+        won
+    }
+
+    /// Node: its mix and its colour (its [`World::winner`]'s, or empty).
+    pub fn fold(&self, node: usize) -> (u32, u32) {
+        let color = self.winner(node).map_or(EMPTY, |k| self.nodes[node].held[k].color);
+        (self.mix_of(node), color)
+    }
+
+    /// The packet step, as any copy runs it: [`World::move_packet`], then
+    /// [`World::publish_intention`], then advance its local phase.
     pub fn step(&self, p: &Packet) -> Packet {
+        let moved = self.move_packet(p);
+        let intended = self.publish_intention(p, moved);
+        Packet { phase: p.phase + 1, ..intended }
+    }
+
+    /// Packet: mutate state & move. Gather its local nodes' feedback for its position, travel
+    /// (deflecting like a Roomba), settle its heading and colour against its local nodes' mix, and
+    /// age. Its intention and phase stay as they were.
+    pub fn move_packet(&self, p: &Packet) -> Packet {
         let locale = self.locale(p);
         let feedback: Vec<&Feedback> = locale.iter().filter_map(|&k| self.feedback_of(k, p)).collect();
         let push = feedback.iter().fold(Pos::new(0.0, 0.0), |t, f| t + f.push);
@@ -369,8 +388,15 @@ impl World {
                 color = PALETTE[next];
             }
         }
-        // Never to intend where no node is: turn back off the local bounds (a packet always lives
-        // where nodes are, so turning back finds them).
+        Packet { position, heading, color, age: p.age + 1, ..*p }
+    }
+
+    /// Packet: publish new intention, its claim: the three nodes nearest it are its new locale,
+    /// so the nodes holding it next. Never to intend where no node is: it turns back off its
+    /// (previous, `before`) locale's bounds, as a packet always lives where nodes are.
+    pub fn publish_intention(&self, before: &Packet, moved: Packet) -> Packet {
+        let locale = self.locale(before);
+        let (position, mut heading) = (moved.position, moved.heading);
         if !self.nodes[self.nearest(self.physics.intend(position, heading))[0]].present {
             let n = locale.iter().fold(Pos::new(0.0, 0.0), |t, &k| t + self.nodes[k].bound);
             heading = if n.length() > 1e-6 && heading.dot(n) < 0.0 {
@@ -382,26 +408,19 @@ impl World {
                 heading = heading * -1.0;
             }
         }
-        Packet {
-            position,
-            intention: self.physics.intend(position, heading),
-            heading,
-            color,
-            phase: p.phase + 1,
-            age: p.age + 1,
-        }
+        Packet { intention: self.physics.intend(position, heading), heading, ..moved }
     }
 
     /// Which of node `i`'s sources (itself, then its neighbours) a packet held under the claim
     /// `before` is taken from: the first of them holding it, by that claim's locale. None if none.
-    fn source_of(&self, i: usize, before: &Packet) -> Option<usize> {
+    pub fn source_of(&self, i: usize, before: &Packet) -> Option<usize> {
         let held_by = self.locale(before);
         std::iter::once(i).chain(self.neighbors(i)).position(|k| held_by.contains(&k))
     }
 
     /// Node: remember the packets claiming it, from itself, then its neighbours, then arrivals;
     /// each packet from the first source holding it. Up to its capacity: the rest are lost to it.
-    fn remember(&self, node: usize, stepped: &[Vec<(Packet, Packet)>]) -> Vec<Packet> {
+    pub fn remember(&self, node: usize, stepped: &Stepped) -> Vec<Packet> {
         let mut out: Vec<Packet> = Vec::new();
         let sources: Vec<usize> = std::iter::once(node).chain(self.neighbors(node)).collect();
         for (s, &k) in sources.iter().enumerate() {
@@ -417,8 +436,9 @@ impl World {
     }
 
     /// One pass, one valid schedule of every entity: each ready node gives feedback, folds its mix
-    /// and colour, and advances; then each ready packet steps (every copy alike); then each
-    /// existing node remembers the packets now claiming it.
+    /// and colour, and advances ([`World::pass_nodes`]); then each ready packet steps, every copy
+    /// alike ([`World::pass_packets`]); then each existing node remembers the packets now claiming
+    /// it ([`World::pass_remember`]).
     pub fn pass(&mut self) -> Pass {
         self.pass_watching(None).0
     }
@@ -426,45 +446,86 @@ impl World {
     /// [`World::pass`], with an observer watching one packet: returns where that packet is after
     /// the pass (its step, worked out the moment its copies take it). Watching changes nothing.
     pub fn pass_watching(&mut self, watched: Option<Packet>) -> (Pass, Option<Packet>) {
-        let mut done = Pass::default();
-        let edges = self.physics.edges();
-        let ready: Vec<bool> = (0..self.nodes.len()).map(|i| self.node_ready(i)).collect();
-        let updates: Vec<Option<NodeUpdate>> =
-            (0..self.nodes.len()).map(|i| ready[i].then(|| (self.resolve(&edges, i), self.fold(i)))).collect();
-        for (i, u) in updates.into_iter().enumerate() {
-            if let Some((feedback, (mix, color))) = u {
-                let n = &mut self.nodes[i];
-                n.feedback = feedback;
-                n.mix = mix;
-                n.color = color;
-                n.phase += 1;
-                done.nodes += 1;
-            }
-        }
+        let nodes = self.pass_nodes().len();
         let watched = watched.map(|p| if self.packet_ready(&p) { self.step(&p) } else { p });
-        // Packets: each copy steps where it is held (kept beside the claim it was held under); a
-        // packet missing from its locale is destroyed, every copy alike.
-        let stepped: Vec<Vec<(Packet, Packet)>> = (0..self.nodes.len())
+        let (stepped, packets) = self.pass_packets();
+        self.pass_remember(&stepped);
+        (Pass { nodes, packets }, watched)
+    }
+
+    /// The nodes' turn: each ready node resolves feedback for the packets it holds, folds its mix
+    /// and colour, and advances its phase, all from the published state. Returns the nodes that
+    /// ran.
+    pub fn pass_nodes(&mut self) -> Vec<usize> {
+        let edges = self.physics.edges();
+        let ready: Vec<usize> = (0..self.nodes.len()).filter(|&i| self.node_ready(i)).collect();
+        let updates: Vec<NodeUpdate> = ready.iter().map(|&i| (self.resolve(&edges, i), self.fold(i))).collect();
+        for (&i, (feedback, (mix, color))) in ready.iter().zip(updates) {
+            let n = &mut self.nodes[i];
+            n.feedback = feedback;
+            n.mix = mix;
+            n.color = color;
+            n.phase += 1;
+        }
+        ready
+    }
+
+    /// The packets' turn: each copy steps where it is held, if its packet is ready; a packet
+    /// missing from its locale is destroyed, every copy alike. The nodes hold the stepped copies
+    /// (as the packets publish them); each is kept beside the claim it was held under, for the
+    /// nodes to remember from. Returns those, and how many packets stepped.
+    pub fn pass_packets(&mut self) -> (Stepped, usize) {
+        let stepped: Stepped = (0..self.nodes.len())
             .map(|i| {
-                let n = &self.nodes[i];
-                n.held
+                self.nodes[i]
+                    .held
                     .iter()
                     .filter(|p| !self.packet_lost(p))
                     .map(|p| (*p, if self.packet_ready(p) { self.step(p) } else { *p }))
                     .collect()
             })
             .collect();
-        done.packets = (0..self.nodes.len())
+        let packets = (0..self.nodes.len())
             .map(|i| stepped[i].iter().filter(|(a, b)| a != b && self.locale(a).first() == Some(&i)).count())
             .sum();
-        // Nodes: remember what claims them.
+        for (n, s) in self.nodes.iter_mut().zip(&stepped) {
+            n.held = s.iter().map(|(_, after)| *after).collect();
+        }
+        (stepped, packets)
+    }
+
+    /// The nodes remember: each existing node keeps the stepped packets claiming it (and arrivals),
+    /// up to its capacity.
+    pub fn pass_remember(&mut self, stepped: &Stepped) {
         let remembered: Vec<Vec<Packet>> = (0..self.nodes.len())
-            .map(|i| if self.nodes[i].present { self.remember(i, &stepped) } else { Vec::new() })
+            .map(|i| if self.nodes[i].present { self.remember(i, stepped) } else { Vec::new() })
             .collect();
         for (i, r) in remembered.into_iter().enumerate() {
             self.nodes[i].held = r;
         }
         self.arrivals.clear();
-        (done, watched)
     }
+}
+
+/// Each node's copies after the packets' turn, beside the claim each was held under (before).
+pub type Stepped = Vec<Vec<(Packet, Packet)>>;
+
+/// A packet's heading at the start: the `index`th packet of a field seeded from `seed` heads at
+/// an angle hashed from both, at `speed`.
+pub fn heading(seed: u64, index: u32, speed: f32) -> Pos {
+    let (k, index) = (2u64, index as u64);
+    let hi = splitmix(seed ^ splitmix(k << 32 | index));
+    let lo = splitmix(hi ^ splitmix(index) ^ k);
+    let raw = ((hi as u128) << 64 | lo as u128) & !(0xf << 76) | 0x4 << 76;
+    let raw = raw & !(0x3 << 62) | 0x2 << 62;
+    // The top 48 bits.
+    let angle = (raw >> 80) as f32 / (1u64 << 48) as f32 * std::f32::consts::TAU;
+    Pos::new(angle.cos() * speed, angle.sin() * speed)
+}
+
+pub(crate) fn splitmix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
