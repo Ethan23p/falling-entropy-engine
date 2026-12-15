@@ -76,8 +76,16 @@ struct Arrival {
 @group(0) @binding(5) var<storage, read_write> counts: array<u32>;
 // (node, packet) for each node of each arrival's locale, by node, then arrival.
 @group(0) @binding(6) var<storage, read_write> arrivals: array<Arrival>;
-// An observer, not physics: the packets alive (counted by the first node of each locale).
+// An observer, not physics, over the last pass of a batch: the packets alive (counted by the
+// first node of each locale), then copies held going into the step, stepped, waiting, lost,
+// remembered, and lost to a full node.
 @group(0) @binding(7) var<storage, read_write> tally: array<atomic<u32>>;
+
+fn tell(k: u32, v: u32) {
+    if v > 0u {
+        atomicAdd(&tally[k], v);
+    }
+}
 
 fn node_count() -> u32 { return params.columns * params.rows; }
 
@@ -309,6 +317,8 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let base = i * params.capacity;
     var kept = 0u;
+    var waited = 0u;
+    var losses = 0u;
     for (var o = 0u; o < counts[i]; o++) {
         let p = copies[base + o];
         let before = p.intention;
@@ -330,16 +340,23 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         if lost {
+            losses += 1u;
             continue;
         }
         var s = p;
         if !waiting {
             s = advance(p, local, fb);
+        } else {
+            waited += 1u;
         }
         stepped[base + kept] = Stepped(s, before);
         kept += 1u;
     }
     counts[node_count() + i] = kept;
+    tell(1u, counts[i]);
+    tell(2u, kept - waited);
+    tell(3u, waited);
+    tell(4u, losses);
 }
 
 // The packet step, as any copy runs it, given its locale and their feedback.
@@ -460,6 +477,7 @@ fn remember(@builtin(global_invocation_id) id: vec3<u32>) {
     let base = i * params.capacity;
     var n = 0u;
     var alive = 0u;
+    var over = 0u;
     if exists(i) {
         for (var s = 0u; s < 7u; s++) {
             let k = source(i, s);
@@ -469,7 +487,11 @@ fn remember(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var o = 0u; o < counts[node_count() + k]; o++) {
                 let t = stepped[k * params.capacity + o];
                 let l = nearest(t.copy.intention);
-                if in_locale(l, i) && source_of(i, t.before) == s && n < params.capacity {
+                let claimed = in_locale(l, i) && source_of(i, t.before) == s;
+                if claimed && n >= params.capacity {
+                    over += 1u;
+                }
+                if claimed && n < params.capacity {
                     var c = t.copy;
                     // A node keeps its own feedback beside the copies it already held.
                     if s != 0u {
@@ -500,7 +522,7 @@ fn remember(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     counts[i] = n;
-    if alive > 0u {
-        atomicAdd(&tally[0], alive);
-    }
+    tell(0u, alive);
+    tell(5u, n);
+    tell(6u, over);
 }
