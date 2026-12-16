@@ -18,7 +18,6 @@ use engine::{Input, Pointer, Screen, Shapes, rgba};
 use v3::Pos;
 use v3::colour::PALETTE;
 use v3::grid::{AIR, DISTANCE, FIELDS, GRAVITY, Grid, MAX_SPEED, Packet, Physics, SAND};
-use v3::render::hash;
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -83,7 +82,7 @@ const TREE: &[Entry] = &[
         1,
         "phase",
         "phase",
-        "The badge on every cell. A cell advances only when no neighbour is behind it, so phases ripple and neighbours never differ by more than one.",
+        "The badge on every cell. Move the phase slider: at each phase, every cell gives feedback, steps its packets, then caches.",
     ),
     e(
         Item::CellFields,
@@ -161,7 +160,7 @@ const TREE: &[Entry] = &[
         0,
         "Field",
         "Field",
-        "The distance field: 0 at the source cell, counting up by 1 per cell away, propagating one cell per phase. Shading is the value; one arrow per triangle points down its slope. Tap a cell to move the source.",
+        "The distance field: 0 at the source cell, counting up by 1 per cell away, spreading one cell per phase (move the phase slider). Shading is the value; one arrow per triangle points down its slope. Tap a cell to move the source.",
     ),
     e(
         Item::Physics,
@@ -190,9 +189,8 @@ const TREE: &[Entry] = &[
 const ENTITIES: [Item; 5] = [Item::Cell, Item::Packet, Item::Vacuum, Item::Field, Item::Physics];
 /// Feedback and gravity impulses are drawn this many times longer than they are.
 const IMPULSE_SCALE: f32 = 8.0;
-/// Seconds per phase of the zoo's ripple, and per step of the distance field.
-const PHASE_TICK: f32 = 0.35;
-const FIELD_TICK: f32 = 0.18;
+/// How many phases of the update cycle the slider holds.
+const PHASES: usize = 3;
 
 /// The instance whose data the panel holds: a cell, or a packet by the zoo's own count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,12 +200,15 @@ enum Instance {
 }
 
 pub struct Zoo3 {
-    /// Is the lattice shaped for a tall screen?
-    portrait: bool,
+    /// The grid and packets shown: the phase the slider is on.
     grid: Grid,
-    /// The zoo's list of packets, and where each started (the selected packet loops around it).
+    /// The zoo's list of packets, as shown.
     packets: Vec<Packet>,
-    homes: Vec<Pos>,
+    /// The packets at the start, and the grid and packets after each phase of the update cycle.
+    start: Vec<Packet>,
+    frames: Vec<(Grid, Vec<Packet>)>,
+    /// The phase the slider is on: 0 is the start.
+    scrub: usize,
     /// The distance field's source cell.
     source: usize,
     selected: Item,
@@ -215,9 +216,6 @@ pub struct Zoo3 {
     packet: usize,
     instance: Instance,
     time: f32,
-    phase_clock: f32,
-    field_clock: f32,
-    tick: u32,
     /// When the Packet exhibit began its loop.
     loop_start: f32,
     /// The tappable chips (menu) as last drawn.
@@ -227,6 +225,8 @@ pub struct Zoo3 {
     dragging: Option<f32>,
     /// Is a drag moving the selected packet?
     moving: bool,
+    /// Is a drag moving the phase slider?
+    scrubbing: bool,
 }
 
 /// Where everything sits this frame.
@@ -235,6 +235,8 @@ pub struct Areas {
     pub view: Rect,
     pub menu: Rect,
     panel: Rect,
+    /// The phase slider, above the menu.
+    scrub: Rect,
     /// The one text size of the strip.
     size: f32,
     /// Sim units to pixels.
@@ -244,88 +246,83 @@ pub struct Areas {
 
 impl Default for Zoo3 {
     fn default() -> Self {
-        Zoo3::build(false)
+        Zoo3::build()
     }
 }
 
 impl Zoo3 {
-    /// The zoo on a lattice shaped for the screen: wide, or tall in portrait.
-    fn build(portrait: bool) -> Zoo3 {
-        let (columns, rows) = if portrait { (5, 11) } else { (8, 7) };
-        let grid = Grid::new(Physics::new(columns, rows));
-        let packets = scene(&grid);
-        let homes = packets.iter().map(|p| p.position).collect();
-        let source = grid.region(fit(&grid, 2.0, 2.6));
-        let cell = grid.region(packets[10].position);
+    fn build() -> Zoo3 {
+        let grid = Grid::new(Physics::new(4, 4));
+        let start = scene();
+        let source = grid.at(1, 1).unwrap_or(0);
+        let cell = grid.region(start[5].position);
         let mut zoo = Zoo3 {
-            portrait,
             grid,
-            packets,
-            homes,
+            packets: start.clone(),
+            start,
+            frames: Vec::new(),
+            scrub: 0,
             source,
             selected: Item::Cell,
-            cell: 0,
-            packet: 3,
-            instance: Instance::Cell(0),
+            cell,
+            packet: 2,
+            instance: Instance::Cell(cell),
             time: 0.0,
-            phase_clock: 0.0,
-            field_clock: 0.0,
-            tick: 0,
             loop_start: 0.0,
             hits: RefCell::new(Vec::new()),
             scroll: 0.0,
             content: Cell::new(0.0),
             dragging: None,
             moving: false,
+            scrubbing: false,
         };
-        zoo.cell = cell;
-        zoo.instance = Instance::Cell(cell);
-        zoo.recache();
+        zoo.record();
         zoo
     }
 
-    /// Reshapes the lattice when the screen turns, keeping the selection.
-    pub fn fit(&mut self, s: Screen) {
-        let portrait = s.size.y > s.size.x;
-        if portrait != self.portrait {
-            let (selected, time) = (self.selected, self.time);
-            *self = Zoo3::build(portrait);
-            self.time = time;
-            self.loop_start = time;
-            self.select(selected);
+    /// Runs the update cycle for every phase the slider holds, from the start, and shows the
+    /// phase the slider is on. The zoo follows each packet by working out its step as its cell
+    /// does.
+    fn record(&mut self) {
+        let mut grid = Grid::new(self.grid.physics);
+        grid.cache(&self.start);
+        grid.give_feedback();
+        let mut packets = self.start.clone();
+        self.frames = vec![(grid.clone(), packets.clone())];
+        for _ in 0..PHASES {
+            packets = packets.iter().map(|p| grid.step_packet(p)).collect();
+            grid.pass(self.source);
+            self.frames.push((grid.clone(), packets.clone()));
         }
+        self.show();
+    }
+
+    /// Shows the phase the slider is on.
+    fn show(&mut self) {
+        let (grid, packets) = self.frames[self.scrub].clone();
+        self.grid = grid;
+        self.packets = packets;
     }
 }
 
-/// A place given on the wide (8 by 7) lattice, stretched onto `grid`'s.
-fn fit(grid: &Grid, x: f32, y: f32) -> Pos {
-    let ph = &grid.physics;
-    let (w, h) = (ph.columns as f32 - 0.5, (ph.rows - 1) as f32 * v3::lattice::spot(1, 0).y);
-    Pos::new(x / 7.5 * w, y / 5.2 * h)
-}
-
 /// Air and sand scattered over the lattice, three sand crowded into one cell.
-fn scene(grid: &Grid) -> Vec<Packet> {
+fn scene() -> Vec<Packet> {
     let sand = PALETTE[0];
     let air = PALETTE[2];
-    let list: [(u8, f32, f32, f32, f32); 13] = [
-        (SAND, 1.3, 1.0, 0.3, 0.12),
-        (SAND, 2.4, 1.5, -0.2, 0.25),
-        (SAND, 5.6, 0.8, 0.1, 0.35),
-        (SAND, 3.3, 3.2, 0.35, -0.1),
-        (SAND, 6.3, 3.9, -0.3, -0.2),
-        (SAND, 2.6, 4.6, 0.15, -0.3),
-        (AIR, 4.0, 1.7, -0.4, 0.2),
-        (AIR, 0.9, 3.3, 0.25, 0.3),
-        (AIR, 5.1, 4.7, 0.45, -0.15),
-        (AIR, 6.9, 2.1, -0.1, 0.45),
-        (SAND, 4.38, 2.5, 0.2, 0.2),
-        (SAND, 4.66, 2.66, -0.25, 0.1),
-        (SAND, 4.45, 2.86, 0.05, -0.3),
+    let list: [(u8, f32, f32, f32, f32); 9] = [
+        (SAND, 0.4, 0.3, 0.15, 0.05),
+        (SAND, 2.2, 0.35, -0.1, 0.0),
+        (AIR, 1.3, 1.2, 0.2, -0.1),
+        (AIR, 3.1, 1.5, -0.15, 0.1),
+        (SAND, 0.9, 2.2, 0.1, -0.15),
+        (SAND, 2.4, 0.8, 0.05, 0.05),
+        (SAND, 2.62, 0.92, -0.05, 0.0),
+        (SAND, 2.45, 1.04, 0.0, -0.1),
+        (AIR, 3.2, 2.5, -0.1, -0.15),
     ];
     list.iter()
         .map(|&(mass, x, y, vx, vy)| {
-            Packet::new(mass, fit(grid, x, y), Pos::new(vx, vy), if mass == SAND { sand } else { air })
+            Packet::new(mass, Pos::new(x, y), Pos::new(vx, vy), if mass == SAND { sand } else { air })
         })
         .collect()
 }
@@ -410,11 +407,6 @@ impl Zoo3 {
             p.intention = p.position + p.velocity;
         }
         self.grid.cache(&self.packets);
-        // A packet steps inside its caching cell's step, so it shares that cell's phase.
-        for p in &mut self.packets {
-            p.phase = self.grid.cells[self.grid.region(p.position)].phase;
-        }
-        self.grid.cache(&self.packets);
         self.grid.give_feedback();
     }
 
@@ -429,31 +421,13 @@ impl Zoo3 {
 
     pub fn advance(&mut self, dt: f32) {
         self.time += dt;
-        self.phase_clock += dt;
-        self.field_clock += dt;
-        if self.phase_clock >= PHASE_TICK {
-            self.phase_clock = 0.0;
-            self.tick += 1;
-            // Every ready cell may advance, by its own draw over its position and the tick.
-            let ready: Vec<usize> = (0..self.grid.cells.len()).filter(|&i| self.grid.ready(i)).collect();
-            for i in ready {
-                if hash(i as u32 ^ hash(self.tick)).is_multiple_of(3) {
-                    self.grid.cells[i].phase += 1;
-                }
-            }
-            self.recache();
-        }
-        if self.field_clock >= FIELD_TICK {
-            self.field_clock = 0.0;
-            self.grid.mutate_distance(self.source);
-        }
         if self.on(Item::Packet) && !self.moving {
             let j = self.packet;
             // A figure eight around where the packet started, starting there.
             let t = (self.time - self.loop_start) * 0.5;
             let (lo, hi) = self.grid.physics.boundary;
-            let home = self.homes[j];
-            let p = home + Pos::new(t.sin() * 1.3, (t * 2.0).sin() * 0.55);
+            let home = self.frames[self.scrub].1[j].position;
+            let p = home + Pos::new(t.sin() * 0.7, (t * 2.0).sin() * 0.3);
             self.packets[j].position = Pos::new(p.x.clamp(lo.x + 0.2, hi.x - 0.2), p.y.clamp(lo.y + 0.2, hi.y - 0.2));
             self.recache();
         }
@@ -469,16 +443,23 @@ impl Zoo3 {
         let menu = Rect::new(Vec2::new(g, top), Vec2::new(menu_w, strip_h));
         let panel = Rect::new(Vec2::new(g * 2.0 + menu_w, top), Vec2::new(width - g - menu_w, strip_h));
         let size = (strip_h / 7.0).clamp(s.em(0.5), s.em(1.1));
-        let view = Rect::new(Vec2::splat(g), Vec2::new(width, top - 2.0 * g));
+        let scrub_h = s.em(2.6);
+        let scrub_w = if portrait { width } else { menu_w };
+        let scrub = Rect::new(Vec2::new(g, top - g - scrub_h), Vec2::new(scrub_w, scrub_h));
+        let view = Rect::new(Vec2::splat(g), Vec2::new(width, scrub.min.y - 2.0 * g));
         // Fit the outer boundary, with room for the row and column labels.
         let (lo, hi) = self.grid.physics.boundary;
         let (lo, hi) = (Vec2::new(lo.x - 0.6, lo.y - 0.6), Vec2::new(hi.x + 0.2, hi.y + 0.2));
         let scale = (view.size.x / (hi.x - lo.x)).min(view.size.y / (hi.y - lo.y));
         let origin = view.center() - (lo + hi) * 0.5 * scale;
-        Areas { view, menu, panel, size, scale, origin }
+        Areas { view, menu, panel, scrub, size, scale, origin }
     }
 
     pub fn tap(&mut self, p: Vec2, a: &Areas) {
+        if a.scrub.contains(p) {
+            self.scrub_to(p.x, a);
+            return;
+        }
         let hit = self.hits.borrow().iter().find(|(r, _)| r.contains(p)).map(|h| h.1);
         if let Some(item) = hit {
             self.select(item);
@@ -489,7 +470,7 @@ impl Zoo3 {
         }
         if let Some(j) = self.packet_at(a, p) {
             if self.selected == Item::Packet && j != self.packet {
-                self.packets[self.packet].position = self.homes[self.packet];
+                self.show();
                 self.loop_start = self.time;
             }
             self.packet = j;
@@ -510,7 +491,7 @@ impl Zoo3 {
         self.instance = Instance::Cell(i);
         if matches!(self.selected, Item::Field | Item::CellFields) {
             self.source = i;
-            self.grid.clear_distance();
+            self.record();
         }
         if !matches!(self.entity(), Item::Cell | Item::Field | Item::Physics | Item::Vacuum) {
             self.selected = Item::Cell;
@@ -524,6 +505,12 @@ impl Zoo3 {
     pub fn drag(&mut self, input: Input, a: &Areas) {
         match input {
             Input::DragStart(p) if a.panel.contains(p) => self.dragging = Some(p.y),
+            Input::DragStart(p) if a.scrub.contains(p) => {
+                self.scrubbing = true;
+                self.scrub_to(p.x, a);
+            }
+            Input::Drag(p) if self.scrubbing => self.scrub_to(p.x, a),
+            Input::DragEnd(_) if self.scrubbing => self.scrubbing = false,
             Input::DragStart(p) if a.view.contains(p) && self.entity() == Item::Packet => {
                 if let Some(j) = self.packet_at(a, p) {
                     self.packet = j;
@@ -535,9 +522,11 @@ impl Zoo3 {
                 let (lo, hi) = self.grid.physics.boundary;
                 let q = to_sim(a, p);
                 let q = Pos::new(q.x.clamp(lo.x + 0.05, hi.x - 0.05), q.y.clamp(lo.y + 0.05, hi.y - 0.05));
-                self.packets[self.packet].position = q;
-                self.homes[self.packet] = q;
-                self.recache();
+                // Moving a packet moves it at the start; every phase after follows from there.
+                self.start[self.packet].position = q;
+                self.start[self.packet].intention = q + self.start[self.packet].velocity;
+                self.scrub = 0;
+                self.record();
             }
             Input::DragEnd(_) if self.moving => self.moving = false,
             Input::Drag(p) => {
@@ -552,14 +541,55 @@ impl Zoo3 {
         }
     }
 
+    /// The slider's track: where its stops lie, left to right.
+    fn scrub_track(&self, a: &Areas) -> (f32, f32) {
+        let pad = a.size * 5.5;
+        (a.scrub.min.x + pad, a.scrub.max().x - a.size * 1.6)
+    }
+
+    /// Moves the slider to the stop nearest `x`, and shows that phase.
+    fn scrub_to(&mut self, x: f32, a: &Areas) {
+        let (left, right) = self.scrub_track(a);
+        let t = ((x - left) / (right - left)).clamp(0.0, 1.0);
+        let k = (t * PHASES as f32).round() as usize;
+        if k != self.scrub {
+            self.scrub = k;
+            self.loop_start = self.time;
+            self.show();
+        }
+    }
+
+    /// The phase slider: a stop for the start and for each phase after it.
+    fn draw_scrubber(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
+        let r = a.scrub;
+        shapes.rounded_rect(r.center(), r.size, s.em(0.5), rgba(PANEL, 0.94)).outline(s.em(0.05), rgba(MUTED, 0.4));
+        let (left, right) = self.scrub_track(a);
+        let y = r.center().y - s.em(0.25);
+        let size = a.size;
+        shapes.text(Vec2::new(r.min.x + size * 2.4, r.center().y), size * 0.8, "phase", rgba(MUTED, 1.0));
+        overlay::line(shapes, Vec2::new(left, y), Vec2::new(right, y), s.em(0.08), rgba(MUTED, 0.7));
+        let lit = overlay::pulse(self.time);
+        let stop = |k: usize| left + (right - left) * k as f32 / PHASES as f32;
+        overlay::line(shapes, Vec2::new(left, y), Vec2::new(stop(self.scrub), y), s.em(0.1), rgba(lit, 0.9));
+        for k in 0..=PHASES {
+            let x = stop(k);
+            let on = k == self.scrub;
+            let (radius, color) = if on { (s.em(0.42), lit) } else { (s.em(0.24), MUTED) };
+            shapes
+                .circle(Vec2::new(x, y), radius, rgba(if on { color } else { PANEL }, 1.0))
+                .outline(s.em(0.06), rgba(color, 1.0));
+            let label = if k == 0 { "start".to_string() } else { k.to_string() };
+            shapes.text(Vec2::new(x, y + s.em(0.85)), size * 0.75, &label, rgba(if on { INK } else { MUTED }, 1.0));
+        }
+    }
+
     fn select(&mut self, item: Item) {
         if entity_of(item) != self.entity() {
             self.scroll = 0.0;
         }
         // Leaving the Packet exhibit puts the looping packet back where it started.
         if self.selected == Item::Packet && item != Item::Packet {
-            self.packets[self.packet].position = self.homes[self.packet];
-            self.recache();
+            self.show();
         }
         if item == Item::Packet && self.selected != Item::Packet {
             self.loop_start = self.time;
@@ -594,6 +624,7 @@ impl Zoo3 {
         self.draw_packets(shapes, a, s);
         self.draw_packet_exhibit(shapes, a, s);
         self.hits.borrow_mut().clear();
+        self.draw_scrubber(shapes, a, s);
         let size = self.strip_size(shapes, a);
         self.draw_menu(shapes, a, s, size);
         self.draw_panel(shapes, a, s, size);

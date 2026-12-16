@@ -309,6 +309,39 @@ impl Grid {
             c.feedback = f;
         }
     }
+
+    /// Step a packet, as the cell caching it does: read the feedback for it (keyed by its position
+    /// and phase) from its intention's 3 nearest cells; the impulses change its velocity by impulse
+    /// over mass (Momentum), held to max speed; it moves by that velocity and intends to move by it
+    /// again next phase.
+    pub fn step_packet(&self, p: &Packet) -> Packet {
+        let mut impulse = Pos::new(0.0, 0.0);
+        for i in self.nearest(p.intention) {
+            for f in &self.cells[i].feedback {
+                if f.position == p.position && f.phase == p.phase {
+                    impulse = impulse + f.impulse;
+                }
+            }
+        }
+        let velocity = p.velocity + impulse * (1.0 / p.mass.max(1) as f32);
+        let moved = Packet::new(p.mass, p.position + velocity, velocity, p.colour);
+        Packet { phase: p.phase + 1, ..moved }
+    }
+
+    /// One phase of the update cycle, for every cell: give feedback, step packets, then cache; and
+    /// mutate fields (the distance field, from `source`). The packets every cell stepped, in the
+    /// order cached.
+    pub fn pass(&mut self, source: usize) -> Vec<Packet> {
+        self.give_feedback();
+        let stepped: Vec<Packet> = self.packets().iter().map(|p| self.step_packet(p)).collect();
+        for c in &mut self.cells {
+            c.phase += 1;
+        }
+        self.mutate_distance(source);
+        self.cache(&stepped);
+        self.give_feedback();
+        stepped
+    }
 }
 
 #[cfg(test)]
@@ -368,6 +401,21 @@ mod tests {
             for p in &c.cached {
                 assert_eq!(g.region(p.position), g.cells.iter().position(|x| x == c).unwrap());
             }
+        }
+    }
+
+    #[test]
+    fn resolve_gravity_changes_air_and_sand_velocity_alike() {
+        let mut g = grid();
+        let air = Packet::new(AIR, Pos::new(2.2, 1.1), Pos::new(0.0, 0.0), 0);
+        let sand = Packet::new(SAND, Pos::new(4.6, 3.3), Pos::new(0.0, 0.0), 0);
+        g.cache(&[air, sand]);
+        let stepped = g.pass(0);
+        assert_eq!(stepped.len(), 2);
+        assert_eq!(g.packets().len(), 2);
+        for p in stepped {
+            assert!((p.velocity.y - g.physics.gravity).abs() < 1e-5 && p.velocity.x.abs() < 1e-5, "{p:?}");
+            assert_eq!(p.phase, 1);
         }
     }
 
