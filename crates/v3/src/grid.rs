@@ -40,6 +40,13 @@ impl Packet {
         Packet { mass, position, velocity, intention: position + velocity, colour, phase: 0 }
     }
 
+    /// The packet after an impulse: by Momentum, its velocity changes by the impulse over its mass,
+    /// held to max speed.
+    pub fn launched(&self, impulse: Pos) -> Packet {
+        let v = self.velocity + impulse * (1.0 / self.mass.max(1) as f32);
+        Packet { phase: self.phase, ..Packet::new(self.mass, self.position, v, self.colour) }
+    }
+
     /// The name of the packet's matter: air or sand, by mass.
     pub fn matter(&self) -> &'static str {
         match self.mass {
@@ -58,8 +65,8 @@ pub struct Feedback {
     pub phase: u32,
     /// This cell's weight at the packet's intention: its share of the three cells weighing in.
     pub weight: f32,
-    /// The impulse this cell gives the packet.
-    pub impulse: Pos,
+    /// The change in the packet's velocity this cell's field gives it: its share of gravity.
+    pub pull: Pos,
 }
 
 /// A place on the lattice.
@@ -76,7 +83,9 @@ pub struct Cell {
     pub feedback: Vec<Feedback>,
 }
 
-/// A feature of the environment, coupled to cells: each cell holds a value of it.
+/// A feature of the environment, coupled to cells: each cell holds a value of it, and its reach is
+/// one cell spacing (neighbouring cells' fields overlap), full at the cell and fading to nothing at
+/// its neighbours. A field, not the cell, is what gives feedback.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Field {
     pub name: &'static str,
@@ -84,15 +93,10 @@ pub struct Field {
     pub meaning: &'static str,
 }
 
-/// The gravity field: each cell's height. Its slope informs the direction of down.
-pub const GRAVITY: usize = 0;
 /// The distance field: 0 at a source cell, counting up by 1 per cell away.
-pub const DISTANCE: usize = 1;
+pub const DISTANCE: usize = 0;
 
-pub const FIELDS: [Field; 2] = [
-    Field { name: "gravity", meaning: "height; down is down its slope" },
-    Field { name: "distance", meaning: "cells from the source" },
-];
+pub const FIELDS: [Field; 1] = [Field { name: "distance", meaning: "cells from the source" }];
 
 /// Space, constants and boundaries.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,7 +110,8 @@ pub struct Physics {
     pub capacity: usize,
     /// The outer boundary, a rectangle.
     pub boundary: (Pos, Pos),
-    /// Gravity's impulse per unit of mass, per phase.
+    /// Gravity: a constant bias on everything as it moves, the same whatever its mass; the change in
+    /// velocity per phase, straight down.
     pub gravity: f32,
 }
 
@@ -120,7 +125,7 @@ impl Physics {
             density: 1.0,
             capacity: crate::packet::CAPACITY,
             boundary: (Pos::new(-0.5, -0.5), max),
-            gravity: 0.05,
+            gravity: 0.12,
         }
     }
 }
@@ -133,10 +138,8 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// Every cell at phase 0, with no packets; the gravity field holds each cell's height, the
-    /// distance field nothing yet (infinite).
+    /// Every cell at phase 0, with no packets; the distance field holds nothing yet (infinite).
     pub fn new(physics: Physics) -> Grid {
-        let top = (physics.rows - 1) as f32 * ROW;
         let mut cells = Vec::new();
         for row in 0..physics.rows as i64 {
             for column in 0..physics.columns as i64 {
@@ -146,7 +149,7 @@ impl Grid {
                     column,
                     position,
                     phase: 0,
-                    fields: vec![top - position.y, f32::INFINITY],
+                    fields: vec![f32::INFINITY],
                     cached: Vec::new(),
                     feedback: Vec::new(),
                 });
@@ -285,9 +288,9 @@ impl Grid {
     }
 
     /// Give feedback, for gravity: each cell reads the packets cached by itself and its
-    /// neighbours, and for each packet intending into it (it is among the intention's 3 nearest
-    /// cells) publishes its share of gravity's impulse: toward down (down the gravity field's
-    /// slope), scaled by the packet's mass and by this cell's weight at the intention.
+    /// neighbours, and for each packet intending into its field (it is among the intention's 3
+    /// nearest cells) publishes its share of gravity, by this cell's weight at the intention. The
+    /// shares sum to gravity: a constant bias, straight down, whatever the packet's mass.
     pub fn give_feedback(&mut self) {
         let mut all = Vec::with_capacity(self.cells.len());
         for i in 0..self.cells.len() {
@@ -297,11 +300,8 @@ impl Grid {
             for p in seen.iter().flat_map(|&j| self.cells[j].cached.iter()) {
                 let (n, w) = self.weights(p.intention);
                 let Some(k) = n.iter().position(|&c| c == i) else { continue };
-                let slope = self.slope(n, GRAVITY);
-                let len = slope.length();
-                let down = if len > 0.0 { slope * (-1.0 / len) } else { Pos::new(0.0, 1.0) };
-                let impulse = down * (self.physics.gravity * p.mass as f32 * w[k]);
-                out.push(Feedback { position: p.position, phase: p.phase, weight: w[k], impulse });
+                let pull = Pos::new(0.0, self.physics.gravity * w[k]);
+                out.push(Feedback { position: p.position, phase: p.phase, weight: w[k], pull });
             }
             all.push(out);
         }
@@ -311,19 +311,18 @@ impl Grid {
     }
 
     /// Step a packet, as the cell caching it does: read the feedback for it (keyed by its position
-    /// and phase) from its intention's 3 nearest cells; the impulses change its velocity by impulse
-    /// over mass (Momentum), held to max speed; it moves by that velocity and intends to move by it
-    /// again next phase.
+    /// and phase) from its intention's 3 nearest cells, and add the pulls to its velocity, held to
+    /// max speed; it moves by that velocity and intends to move by it again next phase.
     pub fn step_packet(&self, p: &Packet) -> Packet {
-        let mut impulse = Pos::new(0.0, 0.0);
+        let mut pull = Pos::new(0.0, 0.0);
         for i in self.nearest(p.intention) {
             for f in &self.cells[i].feedback {
                 if f.position == p.position && f.phase == p.phase {
-                    impulse = impulse + f.impulse;
+                    pull = pull + f.pull;
                 }
             }
         }
-        let velocity = p.velocity + impulse * (1.0 / p.mass.max(1) as f32);
+        let velocity = p.velocity + pull;
         let moved = Packet::new(p.mass, p.position + velocity, velocity, p.colour);
         Packet { phase: p.phase + 1, ..moved }
     }
@@ -378,6 +377,7 @@ mod tests {
         // Down the slope of the distance field is toward the source.
         let p = Pos::new(6.2, 4.4);
         let (_, slope) = g.sample(DISTANCE, p);
+        assert!(slope.length() > 0.0);
         let toward = g.cells[source].position - p;
         assert!(slope.dot(toward) < 0.0);
     }
@@ -420,13 +420,21 @@ mod tests {
     }
 
     #[test]
+    fn resolve_an_impulse_moves_air_twice_as_much_as_sand() {
+        let kick = Pos::new(0.4, 0.0);
+        let air = Packet::new(AIR, Pos::new(1.0, 1.0), Pos::new(0.0, 0.0), 0).launched(kick);
+        let sand = Packet::new(SAND, Pos::new(1.0, 2.0), Pos::new(0.0, 0.0), 0).launched(kick);
+        assert!((air.velocity.x - 2.0 * sand.velocity.x).abs() < 1e-6);
+    }
+
+    #[test]
     fn conservation_feedback_shares_sum_to_gravity() {
         let mut g = grid();
         let p = Packet::new(SAND, Pos::new(3.3, 2.1), Pos::new(0.2, 0.1), 0);
         g.cache(&[p]);
         g.give_feedback();
-        let total = g.cells.iter().flat_map(|c| &c.feedback).fold(Pos::new(0.0, 0.0), |s, f| s + f.impulse);
-        let expected = g.physics.gravity * SAND as f32;
+        let total = g.cells.iter().flat_map(|c| &c.feedback).fold(Pos::new(0.0, 0.0), |s, f| s + f.pull);
+        let expected = g.physics.gravity;
         assert!(total.x.abs() < 1e-5 && (total.y - expected).abs() < 1e-5, "{total:?}");
         assert_eq!(g.cells.iter().filter(|c| !c.feedback.is_empty()).count(), 3);
     }
