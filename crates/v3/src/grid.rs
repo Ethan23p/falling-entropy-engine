@@ -65,8 +65,37 @@ pub struct Feedback {
     pub phase: u32,
     /// This cell's weight at the packet's intention: its share of the three cells weighing in.
     pub weight: f32,
-    /// The change in the packet's velocity this cell's field gives it: its share of gravity.
+    /// The change in the packet's velocity this cell's gravity field gives it: its share of
+    /// gravity.
     pub pull: Pos,
+    /// The impulse this cell's boundary field gives a packet intending out across the cell's
+    /// surface: its share of turning the packet back along the surface's normal (zero otherwise).
+    pub impulse: Pos,
+    /// The cell's hard surface, if the cell is at a boundary: a point the packet must not pass,
+    /// whatever other feedback the packet receives.
+    pub constraint: Option<Surface>,
+}
+
+/// A hard surface: the line through `point` across `normal`, the unit direction of the boundary
+/// field's gradient, pointing inward. Packets keep to the side the normal points to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    pub point: Pos,
+    pub normal: Pos,
+}
+
+impl Surface {
+    /// How far `p` is inside the surface (negative: past it).
+    pub fn depth(&self, p: Pos) -> f32 {
+        (p - self.point).dot(self.normal)
+    }
+}
+
+/// A linear gradient field: the value rises along `slope` (per cell spacing), the same across the
+/// field's whole reach; a packet travels down it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Linear {
+    pub slope: Pos,
 }
 
 /// A place on the lattice.
@@ -81,6 +110,15 @@ pub struct Cell {
     pub fields: Vec<f32>,
     pub cached: Vec<Packet>,
     pub feedback: Vec<Feedback>,
+    /// The gravity field: a linear gradient, the same on every cell, rising upward.
+    pub gravity: Linear,
+    /// The boundary field, generated where the cell has no neighbour: a linear gradient rising
+    /// inward, which becomes a hard surface at the cell's edge facing the missing neighbours.
+    pub boundary: Option<Surface>,
+    /// General energy the cell holds (what packets deflecting off its surface give it).
+    pub energy: f32,
+    /// The energy this phase's feedback takes in, added to `energy` as the phase passes.
+    pub taking: f32,
 }
 
 /// A feature of the environment, coupled to cells: each cell holds a value of it, and its reach is
@@ -110,9 +148,12 @@ pub struct Physics {
     pub capacity: usize,
     /// The outer boundary, a rectangle.
     pub boundary: (Pos, Pos),
-    /// Gravity: a constant bias on everything as it moves, the same whatever its mass; the change in
-    /// velocity per phase, straight down.
+    /// Gravity: the strength of the gravity field, the change in a packet's velocity per phase as
+    /// it travels down the field, whatever its mass.
     pub gravity: f32,
+    /// How much of a packet's speed into a surface it keeps as it deflects: 1 is an equal impulse
+    /// back, a little less hands the rest of that energy to the surface's cell.
+    pub restitution: f32,
 }
 
 impl Physics {
@@ -126,6 +167,7 @@ impl Physics {
             capacity: crate::packet::CAPACITY,
             boundary: (Pos::new(-0.5, -0.5), max),
             gravity: 0.12,
+            restitution: 0.9,
         }
     }
 }
@@ -135,6 +177,8 @@ impl Physics {
 pub struct Grid {
     pub physics: Physics,
     pub cells: Vec<Cell>,
+    /// Packets destroyed because the cell whose region held them was full: shown loudly.
+    pub destroyed: usize,
 }
 
 impl Grid {
@@ -152,10 +196,40 @@ impl Grid {
                     fields: vec![f32::INFINITY],
                     cached: Vec::new(),
                     feedback: Vec::new(),
+                    gravity: Linear { slope: Pos::new(0.0, -physics.gravity) },
+                    boundary: None,
+                    energy: 0.0,
+                    taking: 0.0,
                 });
             }
         }
-        Grid { physics, cells }
+        let mut grid = Grid { physics, cells, destroyed: 0 };
+        for i in 0..grid.cells.len() {
+            grid.cells[i].boundary = grid.boundary_field(i);
+        }
+        grid
+    }
+
+    /// The boundary field cell `i` generates from the neighbours it lacks: none with every
+    /// neighbour present; otherwise a linear gradient rising inward (away from the missing
+    /// neighbours), which becomes a hard surface at the cell's edge facing them, half a spacing
+    /// out. Neighbouring boundary cells' surfaces meet edge to edge.
+    pub fn boundary_field(&self, i: usize) -> Option<Surface> {
+        let c = &self.cells[i];
+        let away = around(c.row, c.column)
+            .into_iter()
+            .filter(|&(r, col)| self.at(r, col).is_none())
+            .fold(Pos::new(0.0, 0.0), |s, (r, col)| s + (c.position - spot(r, col)));
+        let len = away.length();
+        (len > 1e-6).then(|| {
+            let normal = away * (1.0 / len);
+            Surface { point: c.position - normal * 0.5, normal }
+        })
+    }
+
+    /// Total general energy every cell holds.
+    pub fn energy(&self) -> f32 {
+        self.cells.iter().map(|c| c.energy).sum()
     }
 
     /// The cell at row `r`, column `c`, if it's on the lattice.
@@ -180,17 +254,16 @@ impl Grid {
         self.nearest(p)[0]
     }
 
-    /// Each of the 3 nearest cells' weight at `p`, by closeness: barycentric in the triangle
-    /// holding `p`, summing to 1 (held to the triangle off the lattice's edge).
+    /// Each of the 3 nearest cells' weight at `p`: each cell's radial field sampled at `p` (1 at
+    /// the cell's centre, fading to 0 one spacing out), shared so the three sum to 1. Beyond every
+    /// field's reach, the nearest cell weighs it all.
     pub fn weights(&self, p: Pos) -> ([usize; 3], [f32; 3]) {
         let n = self.nearest(p);
-        let [a, b, c] = n.map(|i| self.cells[i].position);
-        let (v0, v1, v2) = (b - a, c - a, p - a);
-        let det = v0.x * v1.y - v1.x * v0.y;
-        let wb = (v2.x * v1.y - v1.x * v2.y) / det;
-        let wc = (v0.x * v2.y - v2.x * v0.y) / det;
-        let w = [1.0 - wb - wc, wb, wc].map(|w: f32| w.max(0.0));
+        let w = n.map(|i| (1.0 - self.cells[i].position.distance(p)).max(0.0));
         let sum: f32 = w.iter().sum();
+        if sum <= 1e-6 {
+            return (n, [1.0, 0.0, 0.0]);
+        }
         (n, w.map(|x| x / sum))
     }
 
@@ -214,6 +287,9 @@ impl Grid {
         let (e1, e2) = (b - a, c - a);
         let (d1, d2) = (vb - va, vc - va);
         let det = e1.x * e2.y - e2.x * e1.y;
+        if det.abs() < 1e-6 {
+            return Pos::new(0.0, 0.0);
+        }
         Pos::new((d1 * e2.y - d2 * e1.y) / det, (e1.x * d2 - e2.x * d1) / det)
     }
 
@@ -287,43 +363,83 @@ impl Grid {
         self.cells.iter().flat_map(|c| c.cached.iter().copied()).collect()
     }
 
-    /// Give feedback, for gravity: each cell reads the packets cached by itself and its
-    /// neighbours, and for each packet intending into its field (it is among the intention's 3
-    /// nearest cells) publishes its share of gravity, by this cell's weight at the intention. The
-    /// shares sum to gravity: a constant bias, straight down, whatever the packet's mass.
+    /// Give feedback: each cell reads the packets cached within two rings of itself (a packet moves at
+    /// most one cell spacing a phase, so that holds every packet that can intend into it), and for each
+    /// packet intending into its fields (the cell is among the intention's 3 nearest) publishes:
+    /// - its share of gravity: down the cell's gravity field, by the cell's weight at the intention
+    ///   (its radial field there), so the three shares sum to gravity whatever the packet's mass;
+    /// - at a boundary, the cell's hard surface, and if the packet intends out across the surfaces
+    ///   of its nearest cells, the cell's share (by weight among those cells) of an equal or
+    ///   near-equal impulse back along the normal. The energy that impulse doesn't return, the cell
+    ///   takes in (each of the three can work out every share from what's published).
     pub fn give_feedback(&mut self) {
+        let e = self.physics.restitution;
         let mut all = Vec::with_capacity(self.cells.len());
-        for i in 0..self.cells.len() {
+        let mut taking = vec![0.0; self.cells.len()];
+        for (i, take) in taking.iter_mut().enumerate() {
             let mut out = Vec::new();
+            // A packet moves at most one cell spacing a phase, so its intention's nearest cells lie
+            // within two rings of the cell caching it: read every packet cached that close.
             let mut seen: Vec<usize> = vec![i];
-            seen.extend(self.neighbours(i));
+            for j in self.neighbours(i) {
+                for m in std::iter::once(j).chain(self.neighbours(j)) {
+                    if !seen.contains(&m) {
+                        seen.push(m);
+                    }
+                }
+            }
             for p in seen.iter().flat_map(|&j| self.cells[j].cached.iter()) {
                 let (n, w) = self.weights(p.intention);
                 let Some(k) = n.iter().position(|&c| c == i) else { continue };
-                let pull = Pos::new(0.0, self.physics.gravity * w[k]);
-                out.push(Feedback { position: p.position, phase: p.phase, weight: w[k], pull });
+                let pull = self.cells[i].gravity.slope * -w[k];
+                // Which of the nearest cells' surfaces the packet intends out across.
+                let crossing = n.map(|j| {
+                    self.cells[j].boundary.filter(|s| s.depth(p.intention) < 0.0 && p.velocity.dot(s.normal) < 0.0)
+                });
+                let crossed: Vec<usize> = (0..3).filter(|&m| crossing[m].is_some()).collect();
+                let mut impulse = Pos::new(0.0, 0.0);
+                if let Some(s) = crossing[k] {
+                    let total: f32 = crossed.iter().map(|&m| w[m]).sum();
+                    let share = if total > 1e-6 { w[k] / total } else { 1.0 / crossed.len() as f32 };
+                    let into = p.velocity.dot(s.normal);
+                    impulse = s.normal * (-(1.0 + e) * into * share);
+                    *take += share * 0.5 * p.mass as f32 * (1.0 - e * e) * into * into;
+                }
+                let constraint = self.cells[i].boundary;
+                out.push(Feedback { position: p.position, phase: p.phase, weight: w[k], pull, impulse, constraint });
             }
             all.push(out);
         }
-        for (c, f) in self.cells.iter_mut().zip(all) {
+        for ((c, f), t) in self.cells.iter_mut().zip(all).zip(taking) {
             c.feedback = f;
+            c.taking = t;
         }
     }
 
     /// Step a packet, as the cell caching it does: read the feedback for it (keyed by its position
-    /// and phase) from its intention's 3 nearest cells, and add the pulls to its velocity, held to
-    /// max speed; it moves by that velocity and intends to move by it again next phase.
+    /// and phase) from its intention's 3 nearest cells, and add the pulls and impulses to its
+    /// velocity, held to max speed. It moves by that velocity, kept inside every hard surface it was
+    /// given, and intends to move by it again next phase.
     pub fn step_packet(&self, p: &Packet) -> Packet {
-        let mut pull = Pos::new(0.0, 0.0);
+        let mut change = Pos::new(0.0, 0.0);
+        let mut surfaces = Vec::new();
         for i in self.nearest(p.intention) {
             for f in &self.cells[i].feedback {
                 if f.position == p.position && f.phase == p.phase {
-                    pull = pull + f.pull;
+                    change = change + f.pull + f.impulse;
+                    surfaces.extend(f.constraint);
                 }
             }
         }
-        let velocity = p.velocity + pull;
-        let moved = Packet::new(p.mass, p.position + velocity, velocity, p.colour);
+        let held = Packet::new(p.mass, p.position, p.velocity + change, p.colour).velocity;
+        let mut at = p.position + held;
+        for s in &surfaces {
+            let depth = s.depth(at);
+            if depth < 0.0 {
+                at = at - s.normal * depth;
+            }
+        }
+        let moved = Packet::new(p.mass, at, held, p.colour);
         Packet { phase: p.phase + 1, ..moved }
     }
 
@@ -335,9 +451,10 @@ impl Grid {
         let stepped: Vec<Packet> = self.packets().iter().map(|p| self.step_packet(p)).collect();
         for c in &mut self.cells {
             c.phase += 1;
+            c.energy += c.taking;
         }
         self.mutate_distance(source);
-        self.cache(&stepped);
+        self.destroyed += self.cache(&stepped).len();
         self.give_feedback();
         stepped
     }
@@ -355,14 +472,15 @@ mod tests {
     fn evaluate_weights_sum_to_one_at_the_nearest_three() {
         let g = grid();
         for k in 0..200 {
-            // Inside the lattice, where a triangle holds every point.
-            let p = Pos::new(1.0 + (k % 20) as f32 * 0.29, 0.2 + (k / 20) as f32 * 0.47);
+            let p = Pos::new(-0.4 + (k % 20) as f32 * 0.42, -0.3 + (k / 20) as f32 * 0.6);
             let (n, w) = g.weights(p);
-            assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
-            // The weights put the point back where it is: barycentric.
-            let back = n.iter().zip(w).fold(Pos::new(0.0, 0.0), |s, (&i, w)| s + g.cells[i].position * w);
-            assert!(back.distance(p) < 1e-3, "{p:?} -> {back:?}");
+            assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{p:?} {w:?}");
+            // The nearest cell weighs most.
+            assert!(w[0] >= w[1] && w[0] >= w[2], "{p:?} {n:?} {w:?}");
         }
+        // At a cell's centre, that cell's field alone.
+        let c = g.cells[g.at(3, 3).unwrap()].position;
+        assert!((g.weights(c).1[0] - 1.0).abs() < 1e-5);
     }
 
     #[test]
@@ -437,5 +555,114 @@ mod tests {
         let expected = g.physics.gravity;
         assert!(total.x.abs() < 1e-5 && (total.y - expected).abs() < 1e-5, "{total:?}");
         assert_eq!(g.cells.iter().filter(|c| !c.feedback.is_empty()).count(), 3);
+    }
+
+    #[test]
+    fn conservation_a_fast_packet_hears_from_all_three_nearest_cells() {
+        // At max speed a packet's intention can lie two rings from the cell caching it; every one of
+        // the intention's nearest cells must still read it and give its share.
+        let mut ps = Vec::new();
+        for k in 0..12 {
+            let a = k as f32 / 12.0 * std::f32::consts::TAU;
+            ps.push(Packet::new(SAND, Pos::new(3.4, 2.9), Pos::new(a.cos(), a.sin()) * 0.99, 0));
+        }
+        for p in ps {
+            let mut one = grid();
+            one.cache(&[p]);
+            one.give_feedback();
+            let p = one.packets()[0];
+            let heard: f32 = one
+                .nearest(p.intention)
+                .iter()
+                .flat_map(|&i| &one.cells[i].feedback)
+                .filter(|f| f.position == p.position && f.phase == p.phase)
+                .map(|f| f.weight)
+                .sum();
+            assert!((heard - 1.0).abs() < 1e-4, "{p:?} heard {heard}");
+        }
+    }
+
+    fn kinetic(ps: &[Packet]) -> f32 {
+        ps.iter().map(|p| 0.5 * p.mass as f32 * p.velocity.dot(p.velocity)).sum()
+    }
+
+    #[test]
+    fn evaluate_boundary_fields_line_the_edge() {
+        let g = grid();
+        for (i, c) in g.cells.iter().enumerate() {
+            let edge = g.neighbours(i).len() < 6;
+            assert_eq!(c.boundary.is_some(), edge, "r{} c{}", c.row, c.column);
+            if let Some(s) = c.boundary {
+                // The normal points inward, toward the lattice's middle.
+                let middle = Pos::new(3.5, 3.0 * ROW);
+                assert!(s.normal.dot(middle - c.position) > 0.0, "r{} c{} {s:?}", c.row, c.column);
+                assert!((s.normal.length() - 1.0).abs() < 1e-5);
+            }
+        }
+        // The floor's normal points straight up.
+        let floor = g.cells[g.at(6, 3).unwrap()].boundary.unwrap();
+        assert!(floor.normal.x.abs() < 1e-5 && floor.normal.y < 0.0);
+    }
+
+    #[test]
+    fn resolve_no_packet_passes_a_hard_surface() {
+        let mut g = grid();
+        let packets: Vec<Packet> = (0..60)
+            .map(|k| {
+                let p = Pos::new(1.0 + (k % 10) as f32 * 0.55, 0.8 + (k / 10) as f32 * 0.5);
+                let v = Pos::new(((k * 37) % 11) as f32 * 0.08 - 0.4, ((k * 53) % 7) as f32 * 0.1 - 0.3);
+                Packet::new(SAND, p, v, 0)
+            })
+            .collect();
+        g.cache(&packets);
+        for t in 0..300 {
+            g.pass(0);
+            assert_eq!(g.packets().len() + g.destroyed, packets.len(), "after pass {t}");
+            for p in g.packets() {
+                let s = g.cells[g.region(p.position)].boundary;
+                if let Some(s) = s {
+                    assert!(s.depth(p.position) > -1e-4, "{p:?} past {s:?}");
+                }
+            }
+        }
+        // Everything left has come down to the floor's row of cells.
+        let floor = g.physics.rows as i64 - 1;
+        let low = g.packets().iter().filter(|p| g.cells[g.region(p.position)].row >= floor - 1).count();
+        assert!(low > g.packets().len() * 9 / 10, "{low} of {} near the floor", g.packets().len());
+    }
+
+    #[test]
+    fn resolve_deflection_leaves_at_the_angle_it_arrived() {
+        let mut physics = Physics::new(8, 7);
+        physics.gravity = 0.0;
+        let mut g = Grid::new(physics);
+        let floor = g.cells[g.at(6, 3).unwrap()].boundary.unwrap();
+        let start = Pos::new(3.0, floor.point.y - 0.3);
+        let v = Pos::new(0.3, 0.4);
+        g.cache(&[Packet::new(SAND, start, v, 0)]);
+        g.pass(0);
+        let after = g.packets()[0];
+        assert!((after.velocity.x - v.x).abs() < 1e-5, "{after:?}");
+        let e = g.physics.restitution;
+        assert!((after.velocity.y + v.y * e).abs() < 1e-4, "{after:?}");
+        assert!(floor.depth(after.position) >= -1e-5);
+    }
+
+    #[test]
+    fn conservation_deflection_hands_lost_energy_to_the_surface() {
+        let mut physics = Physics::new(8, 7);
+        physics.gravity = 0.0;
+        let mut g = Grid::new(physics);
+        let packets: Vec<Packet> = (0..12)
+            .map(|k| Packet::new(SAND, Pos::new(1.2 + k as f32 * 0.45, 4.6), Pos::new(0.05 * k as f32 - 0.3, 0.7), 0))
+            .collect();
+        g.cache(&packets);
+        let before = kinetic(&g.packets());
+        for _ in 0..12 {
+            g.pass(0);
+        }
+        let after = kinetic(&g.packets()) + g.energy();
+        assert!(g.energy() > 0.0);
+        assert!((before - after).abs() < 1e-3 * before, "kinetic {before} -> {after} with the cells' energy");
     }
 }
