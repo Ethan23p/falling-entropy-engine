@@ -109,7 +109,6 @@ impl Game {
     fn arrange(&mut self, frame: &Frame) {
         self.screen = frame.screen();
         if self.tuner.current.zoo() {
-            self.zoo.fit(self.screen);
             self.zoo_areas = Some(self.zoo.areas(self.screen));
         }
     }
