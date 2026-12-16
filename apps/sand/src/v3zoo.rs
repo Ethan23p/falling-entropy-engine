@@ -17,7 +17,7 @@ use engine::glam::Vec2;
 use engine::{Input, Pointer, Screen, Shapes, rgba};
 use v3::Pos;
 use v3::colour::PALETTE;
-use v3::grid::{AIR, DISTANCE, FIELDS, GRAVITY, Grid, MAX_SPEED, Packet, Physics, SAND};
+use v3::grid::{AIR, DISTANCE, FIELDS, Grid, MAX_SPEED, Packet, Physics, SAND};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -82,56 +82,56 @@ const TREE: &[Entry] = &[
         1,
         "phase",
         "phase",
-        "The badge on every cell. Move the phase slider: at each phase, every cell gives feedback, steps its packets, then caches.",
+        "The badge on every cell, looping through three phases. At each phase every cell gives feedback, steps its packets, then caches.",
     ),
     e(
         Item::CellFields,
         1,
         "fields",
         "fields",
-        "The cell's value of each field: gravity (its height) and distance (cells from the source). Tap a cell to make it the distance field's source.",
+        "The cell's field: a disc reaching one cell spacing, full at the cell and fading to nothing at its neighbours, holding the cell's value (distance from the source). Tap a cell to make it the source.",
     ),
     e(
         Item::CellCached,
         1,
         "cached packets",
         "cached",
-        "The packets whose position lies in the cell's hexagon, at full colour; every other packet dimmed.",
+        "The cell's hexagon (its region) and its field (the larger disc). Packets in the hexagon are cached by the cell; packets in the field but outside the hexagon get feedback from it, cached by a neighbour.",
     ),
     e(
         Item::CellFeedback,
         1,
         "published feedback",
         "feedback",
-        "For each packet intending into the cell, the cell's share of gravity's impulse: its weight at the intention, times mass, toward down. Arrows drawn 8 times longer.",
+        "Each packet intending into the cell's field, lettered for the demonstration: its intention (ghost) and the feedback the cell gives it, its share of gravity by its weight there. Arrows drawn 8 times longer.",
     ),
     e(
         Item::Packet,
         0,
         "Packet",
         "Packet",
-        "A loose package of data, with a location independent of any cell. The selected packet loops across the lattice; the hexagon caching it is tinted, handing off as it goes. Tap a packet to pick it.",
+        "A loose package of data, with a location independent of any cell. Move the phase slider: over three phases the packets fall under gravity, and the hexagon caching the picked packet hands it off as it goes. Tap a packet to pick it.",
     ),
     e(
         Item::PacketMass,
         1,
         "mass",
         "mass",
-        "Air is 1, sand is 2, drawn by size. The arrows are gravity's impulse, which scales with mass, so each changes velocity alike (impulse over mass). Drawn 8 times longer.",
+        "Air is 1, sand is 2. Both are launched by the same impulse: by Momentum, velocity changes by impulse over mass, so air goes twice as fast. Gravity pulls both down alike.",
     ),
     e(
         Item::PacketPosition,
         1,
         "sub-cell position",
         "position",
-        "The packet in the triangle holding it, a line to each corner cell, thick by that cell's weight (the weights sum to 1). Drag the packet and the weights shift.",
+        "Relative: the packet in the triangle holding it, a line to each corner cell, thick by that cell's weight (the weights sum to 1). Global: the crosshair, read off the axes. Drag the packet.",
     ),
     e(
         Item::PacketVelocity,
         1,
         "velocity",
         "velocity",
-        "Magnitude and direction, per phase. The ring is max speed: one cell spacing per phase.",
+        "Magnitude is the arrow's length, weight and colour; direction is where it points. The arrow sweeps through both. The ring is max speed: one cell spacing per phase.",
     ),
     e(
         Item::PacketIntention,
@@ -140,7 +140,13 @@ const TREE: &[Entry] = &[
         "intention",
         "A ghost where the packet intends to be next phase, with the intention's 3 nearest cells lit: the cells that give it feedback.",
     ),
-    e(Item::PacketColour, 1, "colour", "colour", "The packet's colour, ringed in the palette's cycle."),
+    e(
+        Item::PacketColour,
+        1,
+        "colour",
+        "colour",
+        "Each packet in turn: its colour as a swatch, with the palette's cycle attached.",
+    ),
     e(
         Item::PacketPhase,
         1,
@@ -160,7 +166,7 @@ const TREE: &[Entry] = &[
         0,
         "Field",
         "Field",
-        "The distance field: 0 at the source cell, counting up by 1 per cell away, spreading one cell per phase (move the phase slider). Shading is the value; one arrow per triangle points down its slope. Tap a cell to move the source.",
+        "Every cell's field as a disc, overlapping its neighbours'. The distance field: 0 at the source cell, counting up by 1 per cell away, spreading one cell per phase (move the phase slider). Brightness is the value; one arrow per triangle points down its slope. Tap a cell to move the source.",
     ),
     e(
         Item::Physics,
@@ -187,10 +193,18 @@ const TREE: &[Entry] = &[
 ];
 
 const ENTITIES: [Item; 5] = [Item::Cell, Item::Packet, Item::Vacuum, Item::Field, Item::Physics];
-/// Feedback and gravity impulses are drawn this many times longer than they are.
+/// Feedback is drawn this many times longer than it is.
 const IMPULSE_SCALE: f32 = 8.0;
 /// How many phases of the update cycle the slider holds.
 const PHASES: usize = 3;
+/// The colour of fields.
+const FIELD: u32 = 0x4a86d8;
+/// The colour of an intention's guiding line.
+const INTENT: u32 = 0xb48cff;
+/// The palette's colours by name.
+const COLOUR_NAMES: [&str; 5] = ["amber", "green", "teal", "violet", "rose"];
+/// Seconds per phase of the looping exhibits.
+const LOOP_PHASE: f32 = 1.2;
 
 /// The instance whose data the panel holds: a cell, or a packet by the zoo's own count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,6 +391,41 @@ fn hex_outline(shapes: &mut Shapes, c: Vec2, scale: f32, width: f32, color: [f32
     }
 }
 
+/// A field: a disc reaching `reach` pixels, full at the cell and fading to nothing at its edge,
+/// patterned with a ring of dots marking its reach.
+fn field_disc(shapes: &mut Shapes, c: Vec2, reach: f32, color: u32, alpha: f32, s: Screen) {
+    shapes.circle(c, reach * 0.5, rgba(color, alpha)).soft(reach);
+    for k in 0..18 {
+        let at = c + Vec2::from_angle(k as f32 * std::f32::consts::TAU / 18.0) * reach * 0.96;
+        shapes.circle(at, s.em(0.05), rgba(color, (alpha * 1.6).min(0.9)));
+    }
+}
+
+/// An arrow whose shaft tapers from `width` at `from` to a third of it at the head.
+fn tapered(shapes: &mut Shapes, from: Vec2, to: Vec2, width: f32, color: [f32; 4]) {
+    let d = to - from;
+    if d.length() < width {
+        return;
+    }
+    let n = 10;
+    for k in 0..n {
+        let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+        let w = width * (1.0 - 0.66 * t0);
+        overlay::line(shapes, from + d * t0, from + d * t1, w, color);
+    }
+    let dir = d.normalize();
+    let head = (d.length() * 0.3).min(width * 4.0);
+    for side in [-1.0f32, 1.0] {
+        let back = Vec2::from_angle(side * 2.6).rotate(dir);
+        overlay::line(shapes, to, to + back * head, width * 0.4, color);
+    }
+}
+
+/// A packet's letter, for the demonstration only: packets have no identity.
+fn letter(k: usize) -> String {
+    ((b'A' + (k % 26) as u8) as char).to_string()
+}
+
 /// `text` broken into lines no wider than `width`.
 fn wrap(shapes: &Shapes, text: &str, size: f32, width: f32) -> Vec<String> {
     let mut lines = vec![String::new()];
@@ -402,14 +451,6 @@ impl Zoo3 {
     }
 
     /// The grid caches the zoo's packets again, and gives feedback for them.
-    fn recache(&mut self) {
-        for p in &mut self.packets {
-            p.intention = p.position + p.velocity;
-        }
-        self.grid.cache(&self.packets);
-        self.grid.give_feedback();
-    }
-
     fn cell_name(&self, i: usize) -> String {
         let c = &self.grid.cells[i];
         format!("r{} c{}", c.row, c.column)
@@ -421,16 +462,33 @@ impl Zoo3 {
 
     pub fn advance(&mut self, dt: f32) {
         self.time += dt;
-        if self.on(Item::Packet) && !self.moving {
-            let j = self.packet;
-            // A figure eight around where the packet started, starting there.
-            let t = (self.time - self.loop_start) * 0.5;
-            let (lo, hi) = self.grid.physics.boundary;
-            let home = self.frames[self.scrub].1[j].position;
-            let p = home + Pos::new(t.sin() * 0.7, (t * 2.0).sin() * 0.3);
-            self.packets[j].position = Pos::new(p.x.clamp(lo.x + 0.2, hi.x - 0.2), p.y.clamp(lo.y + 0.2, hi.y - 0.2));
-            self.recache();
+        let t = self.time - self.loop_start;
+        // Phase loops through the recorded phases; colour visits each packet in turn.
+        if self.on(Item::CellPhase) {
+            let k = (t / LOOP_PHASE) as usize % (PHASES + 1);
+            if k != self.scrub {
+                self.scrub = k;
+                self.show();
+            }
         }
+        if self.on(Item::PacketColour) {
+            let j = (t / 1.6) as usize % self.packets.len();
+            self.packet = j;
+            self.instance = Instance::Packet(j);
+        }
+    }
+
+    /// Whether the phase slider is hidden: the exhibits that animate on their own.
+    fn slider_hidden(&self) -> bool {
+        matches!(self.selected, Item::CellPhase | Item::PacketMass | Item::PacketVelocity)
+    }
+
+    /// The velocity Velocity's arrow shows: sweeping between little and much, turning all the while.
+    fn swept_velocity(&self) -> Pos {
+        let t = self.time - self.loop_start;
+        let magnitude = MAX_SPEED * (0.55 + 0.4 * (t * 1.3).sin());
+        let angle = t * 0.7;
+        Pos::new(angle.cos(), angle.sin()) * magnitude
     }
 
     pub fn areas(&self, s: Screen) -> Areas {
@@ -456,7 +514,7 @@ impl Zoo3 {
     }
 
     pub fn tap(&mut self, p: Vec2, a: &Areas) {
-        if a.scrub.contains(p) {
+        if a.scrub.contains(p) && !self.slider_hidden() {
             self.scrub_to(p.x, a);
             return;
         }
@@ -505,7 +563,7 @@ impl Zoo3 {
     pub fn drag(&mut self, input: Input, a: &Areas) {
         match input {
             Input::DragStart(p) if a.panel.contains(p) => self.dragging = Some(p.y),
-            Input::DragStart(p) if a.scrub.contains(p) => {
+            Input::DragStart(p) if a.scrub.contains(p) && !self.slider_hidden() => {
                 self.scrubbing = true;
                 self.scrub_to(p.x, a);
             }
@@ -591,8 +649,18 @@ impl Zoo3 {
         if self.selected == Item::Packet && item != Item::Packet {
             self.show();
         }
-        if item == Item::Packet && self.selected != Item::Packet {
+        if item != self.selected {
             self.loop_start = self.time;
+        }
+        // Leaving Phase's loop returns to the slider's start.
+        if self.selected == Item::CellPhase && item != Item::CellPhase {
+            self.scrub = 0;
+            self.show();
+        }
+        // Field opens at the last phase, where the distance field has spread farthest.
+        if item == Item::Field && self.selected != Item::Field && self.scrub == 0 {
+            self.scrub = PHASES;
+            self.show();
         }
         self.selected = item;
         self.instance = match entity_of(item) {
@@ -623,8 +691,12 @@ impl Zoo3 {
         self.draw_cells(shapes, a, s);
         self.draw_packets(shapes, a, s);
         self.draw_packet_exhibit(shapes, a, s);
+        self.draw_mass(shapes, a, s);
+        self.draw_phase_steps(shapes, a, s);
         self.hits.borrow_mut().clear();
-        self.draw_scrubber(shapes, a, s);
+        if !self.slider_hidden() {
+            self.draw_scrubber(shapes, a, s);
+        }
         let size = self.strip_size(shapes, a);
         self.draw_menu(shapes, a, s, size);
         self.draw_panel(shapes, a, s, size);
@@ -639,12 +711,7 @@ impl Zoo3 {
             let c = to_screen(a, cell.position);
             let mut fill = overlay::mix(BACKDROP, SURFACE, 0.55);
             if self.on(Item::Field) {
-                let v = cell.fields[DISTANCE];
-                fill = if v.is_finite() {
-                    overlay::mix(0x4a86d8, 0x161a22, (v / 6.0).min(1.0))
-                } else {
-                    overlay::mix(BACKDROP, SURFACE, 0.3)
-                };
+                fill = overlay::mix(BACKDROP, SURFACE, 0.3);
             }
             if (self.on(Item::Cell) || self.on(Item::CellCached)) && i == self.cell {
                 fill = overlay::mix(SURFACE, overlay::pulse(self.time), 0.35);
@@ -754,6 +821,12 @@ impl Zoo3 {
             return;
         }
         let g = &self.grid;
+        // Every cell's field: a disc reaching one cell spacing, bright by its value.
+        for cell in &g.cells {
+            let v = cell.fields[DISTANCE];
+            let strength = if v.is_finite() { (1.0 - v / 5.0).max(0.12) } else { 0.05 };
+            field_disc(shapes, to_screen(a, cell.position), a.scale, FIELD, 0.75 * strength, s);
+        }
         for t in g.triangles() {
             let slope = g.slope(t, DISTANCE);
             if slope.length() < 1e-4 {
@@ -767,11 +840,80 @@ impl Zoo3 {
         for cell in &g.cells {
             let v = cell.fields[DISTANCE];
             let text = if v.is_finite() { format!("{v:.0}") } else { "·".into() };
-            shapes.text(to_screen(a, cell.position), s.em(0.75), &text, rgba(INK, 0.9));
+            shapes.text(to_screen(a, cell.position), s.em(0.85), &text, rgba(INK, 0.95));
         }
         let c = to_screen(a, g.cells[self.source].position);
         let l = overlay::pulse(self.time);
         shapes.circle(c, a.scale * 0.3, rgba(l, 0.0)).outline(s.em(0.1), rgba(l, 0.9));
+    }
+
+    /// Phase's loop: which step of the update cycle the cells are on, over the view.
+    fn draw_phase_steps(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
+        if !self.on(Item::CellPhase) {
+            return;
+        }
+        let t = (self.time - self.loop_start) / LOOP_PHASE;
+        let step = ((t.fract() * 3.0) as usize).min(2);
+        let lit = overlay::pulse(self.time);
+        let size = s.em(0.8);
+        let label = if self.scrub == 0 { "start".to_string() } else { format!("phase {}", self.scrub) };
+        let mut x = a.view.min.x + size;
+        let y = a.view.min.y + size;
+        x += overlay::chip(shapes, Vec2::new(x, y), &label, size, INK, Some(lit)) + size * 0.8;
+        for (k, name) in ["give feedback", "step packets", "cache"].iter().enumerate() {
+            let on = k == step && self.scrub > 0;
+            let ink = if on { INK } else { MUTED };
+            x += overlay::chip(shapes, Vec2::new(x, y), name, size * 0.85, ink, on.then_some(lit)) + size * 0.4;
+        }
+    }
+
+    /// Mass: an air and a sand packet launched by the same impulse, over three phases, looping.
+    fn draw_mass(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
+        if !self.on(Item::PacketMass) {
+            return;
+        }
+        let g = &self.grid;
+        let kick = Pos::new(0.8, 0.0);
+        let lit = overlay::pulse(self.time);
+        let t = ((self.time - self.loop_start) / LOOP_PHASE) % (PHASES as f32 + 1.5);
+        let t = t.min(PHASES as f32);
+        for (mass, y, colour) in [(AIR, 0.6, PALETTE[2]), (SAND, 2.0, PALETTE[0])] {
+            let launched = Packet::new(mass, Pos::new(0.1, y), Pos::new(0.0, 0.0), colour).launched(kick);
+            // Each phase: gravity's pull, then the move, as a cell steps a packet.
+            let mut at = vec![launched.position];
+            let (mut p, mut v) = (launched.position, launched.velocity);
+            for _ in 0..PHASES {
+                v = v + Pos::new(0.0, g.physics.gravity);
+                p = p + v;
+                at.push(p);
+            }
+            for w in at.windows(2) {
+                overlay::line(shapes, to_screen(a, w[0]), to_screen(a, w[1]), s.em(0.04), rgba(colour, 0.5));
+            }
+            for q in &at {
+                shapes.circle(to_screen(a, *q), s.em(0.12), rgba(colour, 0.6));
+            }
+            let k = (t as usize).min(PHASES - 1);
+            let f = t - k as f32;
+            let now = at[k] + (at[k + 1] - at[k]) * f;
+            let r = (0.07 + 0.045 * mass as f32) * a.scale;
+            let c = to_screen(a, now);
+            shapes.circle(c, r, rgba(colour, 1.0)).outline(s.em(0.06), rgba(lit, 1.0));
+            shapes.text(c, r * 1.1, &mass.to_string(), rgba(BACKDROP, 1.0));
+            let start = to_screen(a, at[0]);
+            overlay::arrow(
+                shapes,
+                start - Vec2::new(a.scale * 0.6, 0.0),
+                start - Vec2::new(r, 0.0),
+                s.em(0.1),
+                rgba(0xff8a2a, 1.0),
+            );
+            let speed = launched.velocity.length();
+            let text = format!("{}, mass {mass}: {speed:.1} per phase", launched.matter());
+            shapes.text(start + Vec2::new(a.scale * 0.9, -a.scale * 0.4), s.em(0.75), &text, rgba(INK, 1.0));
+        }
+        let at = to_screen(a, Pos::new(-0.2, 1.3));
+        shapes.text(at, s.em(0.7), "same impulse", rgba(0xff8a2a, 1.0));
     }
 
     /// Each cell as a point; badges, values and feedback where their property is selected.
@@ -810,25 +952,31 @@ impl Zoo3 {
         let sel = &g.cells[self.cell];
         let c = to_screen(a, sel.position);
         if self.on(Item::CellFields) {
-            let gravity = format!("gravity {:.2}", sel.fields[GRAVITY]);
+            field_disc(shapes, c, a.scale, FIELD, 0.55, s);
             let d = sel.fields[DISTANCE];
             let distance = if d.is_finite() { format!("distance {d:.0}") } else { "distance ·".into() };
             let size = s.em(0.75);
-            let at = c + Vec2::new(a.scale * 0.2, -size * 0.9);
-            overlay::chip(shapes, at, &gravity, size, INK, Some(lit));
-            overlay::chip(shapes, at + Vec2::new(0.0, size * 1.7), &distance, size, INK, Some(lit));
+            overlay::chip(shapes, c + Vec2::new(a.scale * 0.2, -size * 0.9), &distance, size, INK, Some(lit));
             let src = to_screen(a, g.cells[self.source].position);
             shapes.circle(src, a.scale * 0.3, rgba(NOTE_INK, 0.0)).outline(s.em(0.06), rgba(NOTE_INK, 0.8));
         }
+        if self.on(Item::CellCached) {
+            field_disc(shapes, c, a.scale, FIELD, 0.5, s);
+            hex_outline(shapes, c, a.scale, s.em(0.1), rgba(lit, 1.0));
+        }
         if self.on(Item::CellFeedback) {
-            for f in &sel.feedback {
+            field_disc(shapes, c, a.scale, FIELD, 0.35, s);
+            for (k, f) in sel.feedback.iter().enumerate() {
                 let from = to_screen(a, f.position);
-                overlay::line(shapes, c, from, s.em(0.04), rgba(lit, 0.5));
-                let to = to_screen(a, f.position + f.impulse * IMPULSE_SCALE);
-                overlay::arrow(shapes, from, to, s.em(0.08), rgba(0xff8a2a, 1.0));
-                let label = format!("{:.2}", f.weight);
-                let side = if from.x >= c.x { 1.0 } else { -1.0 };
-                overlay::badge(shapes, to + Vec2::new(side * s.em(1.2), 0.0), &label, s.em(0.6), Some(lit));
+                let Some(p) = self.packets.iter().find(|p| p.position == f.position) else { continue };
+                let ghost = to_screen(a, p.intention);
+                overlay::line(shapes, from, ghost, s.em(0.04), rgba(INTENT, 0.8));
+                let r = self.radius(a, p);
+                shapes.circle(ghost, r, rgba(p.colour, 0.2)).outline(s.em(0.05), rgba(p.colour, 0.8));
+                overlay::line(shapes, c, ghost, s.em(0.03), rgba(lit, 0.45));
+                let to = to_screen(a, p.intention + f.pull * IMPULSE_SCALE);
+                overlay::arrow(shapes, ghost, to, s.em(0.08), rgba(0xff8a2a, 1.0));
+                overlay::badge(shapes, from + Vec2::new(-r * 1.4, -r * 1.4), &letter(k), s.em(0.75), Some(lit));
             }
         }
         if self.on(Item::PhysicsConstants) {
@@ -847,24 +995,33 @@ impl Zoo3 {
     }
 
     fn draw_packets(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
+        if self.on(Item::PacketMass) {
+            return;
+        }
         let g = &self.grid;
         let lit = overlay::pulse(self.time);
-        let in_cell = &g.cells[self.cell].cached;
+        let sel = &g.cells[self.cell];
         for (j, p) in self.packets.iter().enumerate() {
             let c = to_screen(a, p.position);
             let r = self.radius(a, p);
-            let dim = (self.on(Item::CellCached) && !in_cell.contains(p))
-                || (self.entity() == Item::Packet && j != self.packet && !self.on(Item::PacketMass));
-            let alpha = if dim { 0.25 } else { 0.95 };
+            // Cached: in the hexagon. In the field: the cell is among the packet's 3 nearest.
+            let cached = sel.cached.contains(p);
+            let in_field = g.nearest(p.position).contains(&self.cell);
+            let fed = sel.feedback.iter().any(|f| f.position == p.position);
+            let dim = match self.selected {
+                Item::CellCached => !in_field,
+                Item::CellFeedback => !fed,
+                Item::Packet => false,
+                _ => self.entity() == Item::Packet && j != self.packet,
+            };
+            let alpha = if dim { 0.22 } else { 0.95 };
             let disc = shapes.circle(c, r, rgba(p.colour, alpha));
-            if self.entity() == Item::Packet && j == self.packet {
+            if (self.entity() == Item::Packet && j == self.packet) || (self.on(Item::CellCached) && cached) {
                 disc.outline(s.em(0.08), rgba(lit, 1.0));
-            }
-            if self.on(Item::PacketMass) {
-                shapes.text(c, r * 1.1, &p.mass.to_string(), rgba(BACKDROP, 1.0));
-                let total = p.mass as f32 * g.physics.gravity;
-                let to = to_screen(a, p.position + Pos::new(0.0, total * IMPULSE_SCALE));
-                overlay::arrow(shapes, c + Vec2::new(0.0, r), to + Vec2::new(0.0, r), s.em(0.07), rgba(0xff8a2a, 1.0));
+            } else if self.on(Item::CellCached) && in_field {
+                disc.outline(s.em(0.07), rgba(FIELD, 1.0));
+            } else if self.on(Item::Packet) {
+                disc.outline(s.em(0.05), rgba(INK, 0.7));
             }
         }
     }
@@ -891,49 +1048,82 @@ impl Zoo3 {
                     overlay::badge(shapes, at, &format!("{:.2}", w[k]), s.em(0.7), Some(lit));
                 }
                 shapes.circle(c, self.radius(a, p), rgba(p.colour, 1.0)).outline(s.em(0.08), rgba(lit, 1.0));
+                // Global: a crosshair through the packet, read off axes along the boundary.
+                let (lo, hi) = g.physics.boundary;
+                let ink = rgba(NOTE_INK, 0.85);
+                let (left, right) =
+                    (to_screen(a, Pos::new(lo.x, p.position.y)), to_screen(a, Pos::new(hi.x, p.position.y)));
+                let (top, bottom) =
+                    (to_screen(a, Pos::new(p.position.x, lo.y)), to_screen(a, Pos::new(p.position.x, hi.y)));
+                overlay::line(shapes, left, right, s.em(0.03), ink);
+                overlay::line(shapes, top, bottom, s.em(0.03), ink);
+                for x in 0..=(hi.x as i32) {
+                    let at = to_screen(a, Pos::new(x as f32, lo.y));
+                    overlay::line(shapes, at, at - Vec2::new(0.0, s.em(0.4)), s.em(0.04), rgba(MUTED, 0.9));
+                    shapes.text(at - Vec2::new(0.0, s.em(0.9)), s.em(0.6), &x.to_string(), rgba(MUTED, 1.0));
+                }
+                for y in 0..=(hi.y as i32) {
+                    let at = to_screen(a, Pos::new(lo.x, y as f32));
+                    overlay::line(shapes, at, at - Vec2::new(s.em(0.4), 0.0), s.em(0.04), rgba(MUTED, 0.9));
+                    shapes.text(at - Vec2::new(s.em(0.9), 0.0), s.em(0.6), &y.to_string(), rgba(MUTED, 1.0));
+                }
+                let size = s.em(0.7);
+                let xs = format!("x {:.2}", p.position.x);
+                let w = shapes.text_width(size, &xs) + size * 0.9;
+                overlay::chip(shapes, top - Vec2::new(w * 0.5, s.em(1.8)), &xs, size, INK, Some(NOTE_INK));
+                let ys = format!("y {:.2}", p.position.y);
+                let w = shapes.text_width(size, &ys) + size * 0.9;
+                overlay::chip(shapes, left - Vec2::new(w + s.em(1.4), 0.0), &ys, size, INK, Some(NOTE_INK));
             }
             Item::PacketVelocity => {
                 let ring = MAX_SPEED * a.scale;
                 shapes.circle(c, ring, rgba(NOTE_INK, 0.06)).outline(s.em(0.05), rgba(NOTE_INK, 0.7));
                 shapes.text(c + Vec2::new(0.0, -ring - s.em(0.6)), s.em(0.65), "max speed", rgba(NOTE_INK, 1.0));
-                overlay::arrow(shapes, c, to_screen(a, p.position + p.velocity), s.em(0.1), rgba(lit, 1.0));
+                let v = self.swept_velocity();
+                let share = v.length() / MAX_SPEED;
+                let colour = overlay::mix(0x6aa9ff, 0xff8a2a, share);
+                tapered(shapes, c, to_screen(a, p.position + v), s.em(0.08) + s.em(0.22) * share, rgba(colour, 1.0));
             }
             Item::PacketIntention => {
                 let ghost = to_screen(a, p.intention);
-                overlay::line(shapes, c, ghost, s.em(0.04), rgba(MUTED, 0.7));
+                overlay::line(shapes, c, ghost, s.em(0.06), rgba(INTENT, 0.95));
                 shapes.circle(ghost, self.radius(a, p), rgba(p.colour, 0.25)).outline(s.em(0.06), rgba(p.colour, 0.9));
             }
             Item::PacketColour => {
-                // The palette's cycle, top left of the view, the packet's colour ringed.
-                let size = s.em(1.0);
-                let mut x = a.view.min.x + size * 1.2;
-                let y = a.view.min.y + size * 1.2;
+                // The packet's colour as a swatch beside it, with the palette's cycle attached.
+                let size = s.em(0.9);
+                let r = self.radius(a, p);
+                shapes.circle(c, r * 1.5, rgba(lit, 0.0)).outline(s.em(0.08), rgba(lit, 1.0));
+                let side = if c.x > a.view.center().x { -1.0 } else { 1.0 };
+                let swatch = c + Vec2::new(side * (r * 1.5 + size * 1.6), -size * 1.6);
+                overlay::line(shapes, c, swatch, s.em(0.04), rgba(lit, 0.7));
+                shapes
+                    .rounded_rect(swatch, Vec2::splat(size * 2.0), size * 0.3, rgba(p.colour, 1.0))
+                    .outline(s.em(0.08), rgba(INK, 0.9));
+                let name = v3::colour::hue(p.colour).map_or("other", |k| COLOUR_NAMES[k]);
+                shapes.text(swatch + Vec2::new(0.0, size * 1.5), size * 0.8, name, rgba(INK, 1.0));
+                // The cycle: each colour taken over by the next, the packet's ringed.
+                let step = size * 1.3;
+                let n = PALETTE.len() as f32;
+                let x0 = swatch.x - step * (n - 1.0) * 0.5;
+                let y = swatch.y + size * 2.7;
                 for (k, &colour) in PALETTE.iter().enumerate() {
-                    let at = Vec2::new(x, y);
-                    let swatch = shapes.circle(at, size * 0.5, rgba(colour, 1.0));
+                    let at = Vec2::new(x0 + k as f32 * step, y);
+                    let dot = shapes.circle(at, size * 0.4, rgba(colour, 1.0));
                     if colour == p.colour {
-                        swatch.outline(s.em(0.1), rgba(lit, 1.0));
-                        overlay::line(shapes, at + Vec2::new(0.0, size * 0.6), c, s.em(0.04), rgba(lit, 0.5));
+                        dot.outline(s.em(0.08), rgba(lit, 1.0));
                     }
-                    let next = Vec2::new(x + size * 1.6, y);
                     if k + 1 < PALETTE.len() {
+                        let next = at + Vec2::new(step, 0.0);
                         overlay::arrow(
                             shapes,
-                            at + Vec2::new(size * 0.6, 0.0),
-                            next - Vec2::new(size * 0.6, 0.0),
-                            s.em(0.05),
+                            at + Vec2::new(size * 0.45, 0.0),
+                            next - Vec2::new(size * 0.45, 0.0),
+                            s.em(0.04),
                             rgba(MUTED, 0.8),
                         );
                     }
-                    x = next.x;
                 }
-                // The last colour is taken over by the first: the cycle's return, beneath the row.
-                let (first, last) = (a.view.min.x + size * 1.2, x - size * 1.6);
-                let low = y + size * 0.95;
-                let ink = rgba(MUTED, 0.8);
-                overlay::line(shapes, Vec2::new(last, y + size * 0.6), Vec2::new(last, low), s.em(0.05), ink);
-                overlay::line(shapes, Vec2::new(last, low), Vec2::new(first, low), s.em(0.05), ink);
-                overlay::arrow(shapes, Vec2::new(first, low), Vec2::new(first, y + size * 0.6), s.em(0.05), ink);
             }
             Item::PacketPhase => {
                 let at = c + Vec2::new(self.radius(a, p) * 1.3, -self.radius(a, p) * 1.3);
@@ -1031,8 +1221,9 @@ impl Zoo3 {
             Item::Packet => {
                 let p = &self.packets[self.packet];
                 let (n, w) = g.weights(p.position);
-                let speed = p.velocity.length();
-                let angle = p.velocity.y.atan2(p.velocity.x).to_degrees();
+                let v = if self.on(Item::PacketVelocity) { self.swept_velocity() } else { p.velocity };
+                let speed = v.length();
+                let angle = v.y.atan2(v.x).to_degrees();
                 vec![
                     (Item::PacketMass, "mass", vec![p.mass.to_string(), p.matter().into()]),
                     (
@@ -1061,7 +1252,14 @@ impl Zoo3 {
                             .chain(g.nearest(p.intention).iter().map(|&i| self.cell_name(i)))
                             .collect(),
                     ),
-                    (Item::PacketColour, "colour", vec![format!("#{:06x}", p.colour)]),
+                    (
+                        Item::PacketColour,
+                        "colour",
+                        vec![
+                            v3::colour::hue(p.colour)
+                                .map_or("other".into(), |k| format!("{}, {} of 5", COLOUR_NAMES[k], k + 1)),
+                        ],
+                    ),
                     (Item::PacketPhase, "phase", vec![p.phase.to_string()]),
                 ]
             }
@@ -1089,7 +1287,7 @@ impl Zoo3 {
                     (
                         Item::PhysicsConstants,
                         "constants",
-                        vec![format!("capacity {}", ph.capacity), format!("gravity {:.2}", ph.gravity)],
+                        vec![format!("capacity {}", ph.capacity), format!("gravity {:.2} down per phase", ph.gravity)],
                     ),
                     (
                         Item::PhysicsBoundaries,
@@ -1111,18 +1309,31 @@ impl Zoo3 {
                     (
                         Item::CellFields,
                         "fields",
-                        vec![
-                            format!("gravity {:.2}", c.fields[GRAVITY]),
-                            if d.is_finite() { format!("distance {d:.0}") } else { "distance ·".into() },
-                        ],
+                        vec![if d.is_finite() { format!("distance {d:.0}") } else { "distance ·".into() }],
                     ),
                     (Item::CellCached, "cached packets", c.cached.iter().map(|p| self.packet_name(p)).collect()),
+                    (
+                        Item::CellCached,
+                        "in its field only",
+                        self.packets
+                            .iter()
+                            .filter(|p| !c.cached.contains(p) && g.nearest(p.position).contains(&self.cell))
+                            .map(|p| self.packet_name(p))
+                            .collect(),
+                    ),
                     (
                         Item::CellFeedback,
                         "published feedback",
                         c.feedback
                             .iter()
-                            .map(|f| format!("weight {:.2}: {:.3} down", f.weight, f.impulse.length()))
+                            .enumerate()
+                            .flat_map(|(k, f)| {
+                                let to = self.packets.iter().find(|p| p.position == f.position);
+                                let mut chips = vec![format!("{} to {}", self.cell_name(self.cell), letter(k))];
+                                chips.extend(to.map(|p| format!("intends {}", pt(p.intention))));
+                                chips.push(format!("feedback {:.3} down", f.pull.length()));
+                                chips
+                            })
                             .collect(),
                     ),
                 ]
