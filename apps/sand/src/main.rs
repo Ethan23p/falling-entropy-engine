@@ -1,8 +1,9 @@
-//! Falling Entropy Engine: the v3 model's play field, a lattice of nodes holding headless packets
-//! (`v3game`, on the GPU in `v3packets` or by the CPU reference), and the zoo of the model's
-//! entities (`v3zoo`).
+//! Falling Entropy Engine: the grid play field (`v3grid`: the grid and sub-cell model running a
+//! scene), the earlier packet play field, a lattice of nodes holding headless packets (`v3game`, on
+//! the GPU in `v3packets` or by the CPU reference), and the zoo of the grid model's entities
+//! (`v3zoo`).
 //!
-//! The config panel picks the view, the play field and its packets, and the rules of colour
+//! The config panel picks the view, the grid scene, the packet play field and its packets, and the rules of colour
 //! meetings; Debug shows the readout of what's running.
 //!
 //! Native: `cargo run -p sand [-- --demo]`; the harness: `cargo run -p sand -- strip ...`. Web: `trunk serve` from this folder, with `?demo` to
@@ -12,6 +13,7 @@
 mod harness;
 mod overlay;
 mod v3game;
+mod v3grid;
 mod v3packets;
 mod v3zoo;
 mod view;
@@ -22,12 +24,15 @@ use engine::{App, Frame, Gpu, Input, Schema, Screen, Shapes, Tunable, Tuner, wgp
 
 static LEVEL_NAMES: LazyLock<Vec<&'static str>> =
     LazyLock::new(|| v3game::level_names().into_iter().map(|n| &*n.leak()).collect());
+static SCENE_NAMES: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| v3::scene::Scene::ALL.iter().map(|s| s.name()).collect());
 static DENSITY_NAMES: LazyLock<Vec<&'static str>> =
     LazyLock::new(|| v3game::density_names().into_iter().map(|n| &*n.leak()).collect());
 
 #[derive(Clone)]
 pub struct Config {
     pub view: usize,
+    pub scene: usize,
     pub version: usize,
     pub v3_field: usize,
     pub v3_level: usize,
@@ -42,6 +47,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             view: 0,
+            scene: 0,
             version: 0,
             v3_field: 1,
             v3_level: 3,
@@ -57,7 +63,17 @@ impl Default for Config {
 impl Config {
     /// Whether the view shows the zoo: the conceptual model's entities, from `v3`'s own data.
     pub fn zoo(&self) -> bool {
-        self.view == 1
+        self.view == 2
+    }
+
+    /// Whether the view shows the grid play field (the grid model running a scene).
+    pub fn grid(&self) -> bool {
+        self.view == 0
+    }
+
+    /// The scene the grid play field runs.
+    pub fn scene(&self) -> v3::scene::Scene {
+        v3::scene::Scene::ALL[self.scene.min(v3::scene::Scene::ALL.len() - 1)]
     }
 
     /// Whether the CPU reference runs the play field instead of the GPU.
@@ -70,13 +86,11 @@ impl Tunable for Config {
     const KEY: &'static str = "sand";
 
     fn schema(s: &mut Schema<Self>) {
-        s.group("View").choice("view", "View", &["Play field", "Zoo"], |c| &mut c.view).choice(
-            "version",
-            "Play field runs on (rebuilds)",
-            &["GPU", "CPU reference"],
-            |c| &mut c.version,
-        );
-        s.group("Play field")
+        s.group("View")
+            .choice("view", "View", &["Grid play field", "Packet play field (v3.07)", "Zoo"], |c| &mut c.view)
+            .choice("scene", "Grid scene (restarts)", &SCENE_NAMES, |c| &mut c.scene)
+            .choice("version", "Packet play field runs on (rebuilds)", &["GPU", "CPU reference"], |c| &mut c.version);
+        s.group("Packet play field")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
             .steps("v3_density", "Density: nodes per unit of space (rebuilds)", &DENSITY_NAMES, |c| &mut c.v3_density)
             .steps("v3_level", "Packets (rebuilds)", &LEVEL_NAMES, |c| &mut c.v3_level)
@@ -92,7 +106,9 @@ struct Game {
     /// The zoo and where it sits.
     zoo: v3zoo::Zoo3,
     zoo_areas: Option<v3zoo::Areas>,
-    /// The play field.
+    /// The grid play field.
+    grid: v3grid::GridGame,
+    /// The packet play field.
     game: v3game::Game3,
     screen: Screen,
 }
@@ -103,6 +119,7 @@ impl Game {
             tuner,
             zoo: v3zoo::Zoo3::default(),
             zoo_areas: None,
+            grid: v3grid::GridGame::default(),
             game: v3game::Game3::default(),
             screen: Screen::new(engine::glam::Vec2::new(800.0, 600.0), 1.0),
         }
@@ -127,7 +144,10 @@ impl App for Game {
             }
             return;
         }
+        let grid = self.tuner.current.grid();
         match input {
+            Input::Pointer(p) if grid => self.grid.pointer(p),
+            Input::Secondary(_) if grid => self.grid.cancel(),
             Input::Pointer(p) => self.game.pointer(p),
             Input::Secondary(_) => self.game.cancel(),
             _ => {}
@@ -135,8 +155,11 @@ impl App for Game {
     }
 
     fn update(&mut self, dt: f32) {
-        if self.tuner.current.zoo() {
+        let c = &self.tuner.current;
+        if c.zoo() {
             self.zoo.advance(dt);
+        } else if c.grid() {
+            self.grid.advance(c.scene(), dt);
         }
     }
 
@@ -145,6 +168,10 @@ impl App for Game {
         if self.tuner.current.zoo() {
             let a = self.zoo_areas.unwrap_or_else(|| self.zoo.areas(self.screen));
             self.zoo.draw(shapes, &a, self.screen);
+            return;
+        }
+        if self.tuner.current.grid() {
+            self.grid.draw(shapes, self.screen, self.tuner.current.debug);
             return;
         }
         self.game.draw(shapes, self.screen, self.tuner.current.debug);
@@ -159,8 +186,8 @@ impl App for Game {
     ) -> bool {
         self.arrange(frame);
         let c = &self.tuner.current;
-        if c.zoo() {
-            // The zoo draws only shapes.
+        if c.zoo() || c.grid() {
+            // The zoo and the grid play field draw only shapes.
             return false;
         }
         let setup = v3game::Setup {
@@ -212,7 +239,7 @@ fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     let demo = std::env::args().any(|a| a == "--demo");
     if demo {
-        tuner.current.view = 1;
+        tuner.current.view = 2;
     }
     engine::run(Game::new(tuner));
 }
