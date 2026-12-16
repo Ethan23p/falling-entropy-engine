@@ -5,9 +5,11 @@
 //! The config panel picks the view, the play field and its packets, and the rules of colour
 //! meetings; Debug shows the readout of what's running.
 //!
-//! Native: `cargo run -p sand [-- --demo]`. Web: `trunk serve` from this folder, with `?demo` to
+//! Native: `cargo run -p sand [-- --demo]`; the harness: `cargo run -p sand -- strip ...`. Web: `trunk serve` from this folder, with `?demo` to
 //! start in the zoo.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod harness;
 mod overlay;
 mod v3game;
 mod v3packets;
@@ -197,6 +199,13 @@ impl App for Game {
 const PHOSPHOR_SAND: &str = "phosphor/";
 
 fn main() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().is_some_and(|a| a == "strip") {
+            std::process::exit(harness::main(&args));
+        }
+    }
     let mut tuner: Tuner<Config> = Tuner::new();
     #[cfg(target_arch = "wasm32")]
     let demo = web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|q| q.contains("demo"));
