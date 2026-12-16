@@ -73,10 +73,20 @@ impl Scene {
         }
     }
 
+    /// The scene's physics, as shipped.
+    pub fn physics(self) -> Physics {
+        let (columns, rows) = self.size();
+        Physics::new(columns, rows)
+    }
+
     /// The scene at its start: the lattice with its packets cached.
     pub fn grid(self) -> Grid {
-        let (columns, rows) = self.size();
-        let mut grid = Grid::new(Physics::new(columns, rows));
+        self.grid_in(self.physics())
+    }
+
+    /// The scene at its start under the given physics (e.g. another gravity).
+    pub fn grid_in(self, physics: Physics) -> Grid {
+        let mut grid = Grid::new(physics);
         grid.destroyed += grid.cache(&self.packets()).len();
         grid.give_feedback();
         grid
@@ -122,7 +132,9 @@ impl Scene {
         }
     }
 
-    /// The scene's numbers for one snapshot.
+    /// The scene's numbers for one snapshot: packets alive and destroyed, how many are past a hard
+    /// surface, their mean height above the floor's row, how many are on the floor's row, the fastest
+    /// speed, kinetic energy, and the cells' energy.
     pub fn measure(self, g: &Grid) -> Vec<(&'static str, f32)> {
         let ps = g.packets();
         let floor = (g.physics.rows - 1) as f32 * ROW;
@@ -134,12 +146,12 @@ impl Scene {
         vec![
             ("packets", ps.len() as f32),
             ("destroyed", g.destroyed as f32),
-            ("past a surface", past(g) as f32),
-            ("mean height", height),
-            ("on the floor", on_floor),
+            ("past", past(g) as f32),
+            ("height", height),
+            ("floor", on_floor),
             ("fastest", speed),
             ("kinetic", kinetic),
-            ("cells' energy", g.energy()),
+            ("energy", g.energy()),
         ]
     }
 
@@ -152,20 +164,17 @@ impl Scene {
                 series.iter().all(|(_, m)| get(m, "packets") + get(m, "destroyed") == placed),
                 format!("every packet is alive or counted destroyed ({placed} placed)"),
             ),
-            (
-                series.iter().all(|(_, m)| get(m, "past a surface") == 0.0),
-                "no packet is past a hard surface".to_string(),
-            ),
+            (series.iter().all(|(_, m)| get(m, "past") == 0.0), "no packet is past a hard surface".to_string()),
         ];
         match self {
             Scene::Falling => {
-                let h: Vec<f32> = series.iter().map(|(_, m)| get(m, "mean height")).collect();
+                let h: Vec<f32> = series.iter().map(|(_, m)| get(m, "height")).collect();
                 let drops: Vec<f32> = h.windows(2).map(|w| w[0] - w[1]).collect();
                 out.push((
                     drops.len() > 2 && drops[1] > drops[0],
                     format!("sand speeds up as it falls (first drops {:.2}, {:.2})", drops[0], drops[1]),
                 ));
-                let last = series.last().map(|(_, m)| (get(m, "on the floor"), get(m, "packets")));
+                let last = series.last().map(|(_, m)| (get(m, "floor"), get(m, "packets")));
                 let (floor, alive) = last.unwrap_or_default();
                 out.push((floor == alive, format!("{floor} of {alive} on the floor's row at the end")));
             }
