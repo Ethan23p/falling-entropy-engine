@@ -5,7 +5,7 @@
 //! looks like, the run's physics and its checks): what to look at after a model change. Each frame
 //! has three panels side by side:
 //! 1. Cells: packets in their colours over the lattice; each boundary cell's hard surface, brighter
-//!    as the cell takes in energy.
+//!    as the cell's surface takes momentum.
 //! 2. Motion: each packet black (at rest) through red and yellow to white (max speed), with its
 //!    velocity.
 //! 3. Exposure: every phase so far laid over each other: the packets' paths.
@@ -24,8 +24,8 @@ usage:
       --note WORDS      a few words on what this run is for, shown in the header
       --at 0,4,8        capture at these phases (default: the scene's own)
       --when TRIGGERS   also capture when each first holds, comma-separated metric tests
-                        like kinetic<1, floor>=288 (metrics: packets, destroyed, past, height,
-                        floor, fastest, kinetic, energy)
+                        like fastest<0.2, down>=288 (metrics: packets, destroyed, past, height,
+                        down, fastest, momentum, taken, drift)
       --until PHASES    run at most this long (default: the last --at, or 400 with --when)
       --set NAME=VALUE  physics for this run (repeatable): gravity, capacity
       --cell PX         pixels per cell spacing (default 14)
@@ -124,7 +124,7 @@ fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
     Ok(p)
 }
 
-/// A metric test, as `--when` takes it: `kinetic<1`.
+/// A metric test, as `--when` takes it: `fastest<0.2`.
 struct Trigger {
     metric: String,
     op: &'static str,
@@ -237,8 +237,12 @@ fn strip(args: &[String]) -> Result<bool, String> {
             (Style::Note, a.note.clone()),
             (Style::Detail, {
                 let mut d = format!(
-                    "{}×{} cells · gravity {} · capacity {} · bounciness 1 / mass",
-                    p.columns, p.rows, p.gravity, p.capacity
+                    "{}×{} cells · gravity {} · capacity {} · spend {}",
+                    p.columns,
+                    p.rows,
+                    p.gravity,
+                    p.capacity,
+                    v3::grid::SPEND
                 );
                 if !a.set.is_empty() {
                     let set: Vec<String> = a.set.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -316,15 +320,15 @@ impl Draw {
     }
 
     /// The lattice: a faint dot per cell, and each boundary cell's hard surface, brighter as the
-    /// cell takes in energy.
+    /// cell's surface takes momentum.
     fn lattice(&self, g: &Grid) -> RgbaImage {
         let mut im = RgbaImage::from_pixel(self.w, self.h, rgba(FIELD));
-        let most = g.cells.iter().map(|c| c.energy).fold(1e-6, f32::max);
+        let most = g.cells.iter().map(|c| c.taken).fold(1e-6, f32::max);
         for c in &g.cells {
             disc(&mut im, self.at(c.position), 1.0, DOT, 1.0);
             if let Some(s) = c.boundary {
                 let along = Pos::new(-s.normal.y, s.normal.x) * 0.5;
-                let lit = 0.35 + 0.65 * (c.energy / most);
+                let lit = 0.35 + 0.65 * (c.taken / most);
                 let col = [(120.0 + 135.0 * lit) as u8, (120.0 + 80.0 * lit) as u8, (60.0 + 140.0 * (1.0 - lit)) as u8];
                 line(&mut im, self.at(s.point - along), self.at(s.point + along), col);
             }
