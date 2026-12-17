@@ -55,6 +55,12 @@ pub const BURN: f32 = 0.1;
 pub const SCATTER: f32 = 0.5;
 pub const SCATTER_AT: f32 = 0.5;
 
+/// Contentment: a packet whose move this phase would be shorter than `STILL × mass²` stays put,
+/// holding its momentum, so heavier matter needs a bigger push to get moving (pushes add up until
+/// it breaks loose) and the constant small nudges of a pile don't wear it flat. Sand (mass 2) needs
+/// a move of 0.16 cell spacings, water 0.04, air 0.01: water stays restless, sand piles.
+pub const STILL: f32 = 0.04;
+
 /// The share of deflected or propagated momentum a packet of this mass keeps.
 pub fn keep(mass: f32) -> f32 {
     (1.0 - BURN * mass).max(0.0)
@@ -230,6 +236,8 @@ pub struct Physics {
     pub burn: f32,
     pub turn: f32,
     pub scatter: f32,
+    /// How far a packet must be pushed in a phase to get moving, per mass squared ([`STILL`]).
+    pub still: f32,
 }
 
 impl Physics {
@@ -251,6 +259,7 @@ impl Physics {
             burn: BURN,
             turn: TURN,
             scatter: SCATTER,
+            still: STILL,
         }
     }
 }
@@ -624,6 +633,9 @@ impl Grid {
                 }
             }
         }
+        if (end - q.position).length() < self.physics.still * q.mass.max(MASS_FLOOR).powi(2) {
+            return q.position;
+        }
         end
     }
 
@@ -875,6 +887,10 @@ impl Grid {
                     into_surfaces[k] = into_surfaces[k] + s.normal * depth;
                 }
             }
+        }
+        // Too small a move to get it going: it stays put, content, and keeps what it holds.
+        if (at - p.position).length() < self.physics.still * mass * mass {
+            at = p.position;
         }
         // Burn on the momentum it spent intending, whether the move went ahead or was held back.
         let drag = travel * (self.physics.burn * mass).min(1.0);
