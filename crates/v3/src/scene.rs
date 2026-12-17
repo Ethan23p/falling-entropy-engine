@@ -177,12 +177,12 @@ impl Scene {
                 }
                 out
             }
-            // A pool of water five packets deep across the floor, packed where there's room.
+            // A pool of water two packets deep across the floor, packed where there's room.
             Scene::Pool => {
                 let mut g = Grid::new(self.physics());
                 let (lo, hi) = g.physics.boundary;
                 let mut out = Vec::new();
-                for r in 0..5 {
+                for r in 0..2 {
                     let y = hi.y - 0.3 - r as f32 * 0.5;
                     let mut x = lo.x + 0.3 + if r % 2 == 1 { 0.27 } else { 0.0 };
                     let mut k = 0u64;
@@ -207,7 +207,7 @@ impl Scene {
     pub fn feed(self, g: &mut Grid, phase: u32) {
         let (from, to) = match self {
             Scene::Pour => (0, 240),
-            Scene::Pool => (20, 180),
+            Scene::Pool => (20, 260),
             _ => return,
         };
         if phase < from || phase >= to || !phase.is_multiple_of(3) {
@@ -271,7 +271,7 @@ impl Scene {
                 "Pour: sand poured from the top middle onto the floor, a packet every third phase for 240 phases."
             }
             Scene::Pool => {
-                "Sand into pool: a pool of water five packets deep; from phase 20 sand is poured onto it from the \
+                "Sand into pool: a pool of water two packets deep; from phase 20 sand is poured onto it from the \
                  top middle, a packet every third phase."
             }
         }
@@ -319,7 +319,7 @@ impl Scene {
             Scene::Collision => &[0, 2, 4, 5, 6, 8, 12, 20, 40],
             Scene::Pour => &[0, 20, 60, 120, 180, 240, 300, 440],
             Scene::Silo => &[0, 10, 30, 60, 120, 240, 440],
-            Scene::Pool => &[0, 20, 30, 40, 60, 100, 180, 260, 440],
+            Scene::Pool => &[0, 20, 40, 60, 100, 160, 260, 340, 440],
         }
     }
 
