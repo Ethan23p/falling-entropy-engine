@@ -42,11 +42,12 @@ pub const RADIUS: f32 = 0.25;
 /// light matter turns cheaply and stays restless.
 pub const TURN: f32 = 0.05;
 
-/// Burn, per unit mass: momentum burned into a packet's free energy. Each phase burns `BURN × mass`
-/// of the momentum the packet spent intending, moved or held back (so falling speeds up until that
-/// matches gravity's grant, and a jammed packet settles for a little momentum), and a halt keeps
-/// `1 - BURN × mass` ([`keep`]): off a surface that much comes back; between packets it is their
-/// restitution. Light matter carries momentum on; heavy matter burns it.
+/// Burn: momentum burned into a packet's free energy. Each phase burns `BURN / (1 + BURN)` of the
+/// momentum the packet spent intending, moved or held back, whatever its mass (so falling speeds
+/// up until that matches gravity's grant, and a jammed packet settles for a little momentum); a
+/// halt keeps `1 / (1 + BURN × mass)` ([`Physics::keep`]): off a surface that much comes back;
+/// between packets it is their restitution. Light matter carries momentum on; heavy matter burns
+/// it where it lands.
 pub const BURN: f32 = 0.1;
 /// Scatter: momentum propagated into a packet spreads in a cone instead of going straight on, the
 /// stronger the wider: it swings up to `SCATTER` radians either way (which way, by the hash of the
@@ -253,6 +254,13 @@ impl Physics {
     /// keep. Light matter burns little; the heaviest burns nearly all, never more.
     pub fn burns(&self, mass: f32) -> f32 {
         1.0 - self.keep(mass)
+    }
+
+    /// The share of what a packet spends intending that burns as it moves: the same for every mass
+    /// (`burn / (1 + burn)`), so heavy matter carries its momentum to where it lands, and mass
+    /// tells only at halts.
+    pub fn moving(&self) -> f32 {
+        self.burn / (1.0 + self.burn)
     }
 
     /// How far a packet of this mass must be pushed in a phase to get moving: `still × mass²`, up to
@@ -904,11 +912,15 @@ impl Grid {
             }
         }
         // Too small a move to get it going: it stays put, content, and keeps what it holds.
-        if (at - p.position).length() < self.physics.still_at(mass) {
+        let approved = at - p.position;
+        if approved.length() < self.physics.still_at(mass) {
             at = p.position;
         }
-        // Burn on the momentum it spent intending, whether the move went ahead or was held back.
-        let drag = travel * self.physics.burns(1.0);
+        // Burn on the momentum it spent intending, the same share whatever its mass, moved or held
+        // back by a constraint; but a move it was content to let go (too small to get it going)
+        // burns by mass, so heavy matter at rest settles where light matter stays restless.
+        let content = approved - (at - p.position);
+        let drag = (travel - content) * self.physics.moving() + content * self.physics.burns(mass);
         let mut velocity = held - drag;
         let burned = drag * mass;
         let mut energy = drag.length() * mass;
@@ -1112,6 +1124,8 @@ mod tests {
     #[test]
     fn resolve_gravity_changes_air_and_sand_velocity_alike() {
         let mut g = grid();
+        // Gravity alone: contentment off, so sand isn't content to let its first small move go.
+        g.physics.still = 0.0;
         let air = Packet::new(AIR, Pos::new(2.2, 1.1), Pos::new(0.0, 0.0), 0);
         let sand = Packet::new(SAND, Pos::new(4.6, 3.3), Pos::new(0.0, 0.0), 0);
         g.cache(&[air, sand]);
@@ -1119,9 +1133,12 @@ mod tests {
         assert_eq!(stepped.len(), 2);
         assert_eq!(g.packets().len(), 2);
         for p in stepped {
-            // Gravity grants both the same; each moves by it, and moving burns BURN × mass of it.
+            // Gravity grants both the same; each moves by it, and moving burns the same share of it.
             let g0 = g.physics.gravity;
-            assert!((p.velocity.y - (1.0 - BURN * p.mass) * g0).abs() < 1e-5 && p.velocity.x.abs() < 1e-5, "{p:?}");
+            assert!(
+                (p.velocity.y - (1.0 - BURN / (1.0 + BURN)) * g0).abs() < 1e-5 && p.velocity.x.abs() < 1e-5,
+                "{p:?}"
+            );
             assert_eq!(p.phase, 1);
         }
     }
