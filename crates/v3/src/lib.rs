@@ -22,6 +22,7 @@ pub mod play;
 mod pos;
 pub mod render;
 pub mod scene;
+pub mod toy;
 
 pub use capability::{Capability, Entity, Moment, Op, trace};
 pub use packet::heading;
