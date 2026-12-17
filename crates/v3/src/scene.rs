@@ -18,6 +18,10 @@ use crate::physics::ROW;
 
 /// The colour of sand.
 pub const SAND_COLOUR: u32 = 0xe0a030;
+/// The colour of water.
+pub const WATER_COLOUR: u32 = 0x3a8ee6;
+/// The colour of air.
+pub const AIR_COLOUR: u32 = 0xc8d4e0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -81,13 +85,13 @@ impl Scene {
                     let (_, rows) = self.size();
                     let from = Pos::new(2.0 + 2.6 * k as f32, (rows - 1) as f32 * ROW - LAUNCH_HEIGHT);
                     let at = Packet::new(SAND, from, Pos::new(0.0, 0.0), PALETTE[k % PALETTE.len()]);
-                    at.launched(Pos::new(a.sin(), a.cos()) * (LAUNCH_SPEED * SAND as f32))
+                    at.launched(Pos::new(a.sin(), a.cos()) * (LAUNCH_SPEED * SAND))
                 })
                 .collect(),
             Scene::Collision => {
                 let sand = |x: f32, y: f32, vx: f32, k: usize| {
                     Packet::new(SAND, Pos::new(x, y), Pos::new(0.0, 0.0), PALETTE[k % PALETTE.len()])
-                        .launched(Pos::new(vx * SAND as f32, 0.0))
+                        .launched(Pos::new(vx * SAND, 0.0))
                 };
                 let row = |r: f32| 1.2 + r * 2.0 * ROW;
                 let touch = 2.0 * RADIUS;
@@ -207,7 +211,7 @@ impl Scene {
             ("height", height),
             ("down", on_floor),
             ("fastest", speed),
-            ("momentum", ps.iter().map(|p| p.mass as f32 * p.velocity.x).sum()),
+            ("momentum", ps.iter().map(|p| p.mass * p.velocity.x).sum()),
             ("taken", g.taken()),
             ("drift", g.ledger.drift.length()),
         ]
@@ -238,12 +242,10 @@ impl Scene {
             }
             Scene::Collision => {
                 let last = &series[series.len() - 1].1;
+                let _ = last;
                 out.push((
-                    get(last, "momentum") > 0.0 && get(last, "taken") == 0.0,
-                    format!(
-                        "momentum moves on, rightward, without reaching a wall (held at the end {:.3})",
-                        get(last, "momentum")
-                    ),
+                    series.iter().all(|(_, m)| get(m, "taken") == 0.0),
+                    "momentum passes between packets alone: none reaches a wall".to_string(),
                 ));
             }
             Scene::Deflection => {

@@ -33,6 +33,7 @@ static DENSITY_NAMES: LazyLock<Vec<&'static str>> =
 pub struct Config {
     pub view: usize,
     pub scene: usize,
+    pub brush: usize,
     pub version: usize,
     pub v3_field: usize,
     pub v3_level: usize,
@@ -48,6 +49,7 @@ impl Default for Config {
         Self {
             view: 0,
             scene: 0,
+            brush: 0,
             version: 0,
             v3_field: 1,
             v3_level: 3,
@@ -76,6 +78,13 @@ impl Config {
         v3::scene::Scene::ALL[self.scene.min(v3::scene::Scene::ALL.len() - 1)]
     }
 
+    /// The brush's matter: its mass and colour.
+    pub fn matter(&self) -> (f32, u32) {
+        use v3::grid::{AIR, SAND, WATER};
+        [(SAND, v3::scene::SAND_COLOUR), (WATER, v3::scene::WATER_COLOUR), (AIR, v3::scene::AIR_COLOUR)]
+            [self.brush.min(2)]
+    }
+
     /// Whether the CPU reference runs the play field instead of the GPU.
     pub fn cpu(&self) -> bool {
         self.version == 1
@@ -89,6 +98,7 @@ impl Tunable for Config {
         s.group("View")
             .choice("view", "View", &["Grid play field", "Packet play field (v3.07)", "Zoo"], |c| &mut c.view)
             .choice("scene", "Grid scene (restarts)", &SCENE_NAMES, |c| &mut c.scene)
+            .choice("brush", "Brush matter", &["Sand (mass 2)", "Water (mass 1)", "Air (mass 0.5)"], |c| &mut c.brush)
             .choice("version", "Packet play field runs on (rebuilds)", &["GPU", "CPU reference"], |c| &mut c.version);
         s.group("Packet play field")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
@@ -159,7 +169,7 @@ impl App for Game {
         if c.zoo() {
             self.zoo.advance(dt);
         } else if c.grid() {
-            self.grid.advance(c.scene(), dt);
+            self.grid.advance(c.scene(), c.matter(), dt);
         }
     }
 

@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
 use v3::Pos;
-use v3::grid::{Grid, Packet, SAND};
-use v3::scene::{SAND_COLOUR, Scene};
+use v3::grid::{Grid, Packet};
+use v3::scene::Scene;
 
 use crate::overlay;
 use crate::v3game::ENVIRONMENT;
@@ -65,7 +65,7 @@ impl GridGame {
     }
 
     /// Starts `scene` over if it isn't the one running, then runs the phases `dt` owes.
-    pub fn advance(&mut self, scene: Scene, dt: f32) {
+    pub fn advance(&mut self, scene: Scene, matter: (f32, u32), dt: f32) {
         if self.scene != Some(scene) || self.grid.is_none() {
             self.restart(scene);
         }
@@ -75,7 +75,7 @@ impl GridGame {
             if scene.rerun().is_some_and(|n| self.phase >= n) {
                 self.restart(scene);
             }
-            self.brush();
+            self.brush(matter);
             if let Some(g) = self.grid.as_mut() {
                 g.pass(0);
             }
@@ -97,7 +97,7 @@ impl GridGame {
 
     /// The brush: each held touch drops a little sand at rest around it, wherever the cell holding
     /// that spot would keep it (inside the field and its hard surfaces) and there's room.
-    fn brush(&mut self) {
+    fn brush(&mut self, (mass, colour): (f32, u32)) {
         let touches: Vec<Vec2> = self.held.values().copied().collect();
         let Some(g) = self.grid.as_mut() else { return };
         let mut stamped = false;
@@ -127,7 +127,7 @@ impl GridGame {
                     continue;
                 }
                 let shade = (h >> 40) as u32 % 5;
-                let sand = Packet::new(SAND, p, Pos::new(0.0, 0.0), shade_of(shade));
+                let sand = Packet::new(mass, p, Pos::new(0.0, 0.0), shade_of(colour, shade));
                 if g.stamp(sand) {
                     stamped = true;
                 } else {
@@ -209,10 +209,10 @@ fn line(shapes: &mut Shapes, s: Screen, row: usize, text: &str, color: u32) {
     shapes.text(Vec2::new(s.em(0.9) + w * 0.5, s.em(0.4 + 0.7 * row as f32)), size, text, rgba(color, 0.9));
 }
 
-/// A sand colour, a little lighter or darker by `k` (0..5).
-fn shade_of(k: u32) -> u32 {
+/// A colour, a little lighter or darker by `k` (0..5).
+fn shade_of(colour: u32, k: u32) -> u32 {
     let d = k as i32 * 10 - 20;
-    let [_, r, g, b] = SAND_COLOUR.to_be_bytes();
+    let [_, r, g, b] = colour.to_be_bytes();
     let c = |x: u8| (x as i32 + d).clamp(0, 255) as u32;
     (c(r) << 16) | (c(g) << 8) | c(b)
 }
