@@ -9,8 +9,14 @@
 //! 2. Motion: each packet black (at rest) through red and yellow to white (max speed), with its
 //!    velocity.
 //! 3. Exposure: every phase so far laid over each other: the packets' paths.
+//!
+//! Every run also refreshes `viewer.html` beside the strips: one page of every strip there, a frame
+//! at a time cropped out of its strip (`viewer`).
 
 use std::path::PathBuf;
+
+mod viewer;
+mod watch;
 
 use image::{Rgba, RgbaImage};
 use v3::Pos;
@@ -30,10 +36,29 @@ usage:
       --set NAME=VALUE  physics for this run (repeatable): gravity, capacity
       --cell PX         pixels per cell spacing (default 14)
       --tag NAME        written as <scene>-<tag>.png, to keep runs side by side
-      --out DIR         where strips go (default target/strips)";
+      --out DIR         where strips go (default target/strips)
+      --stall SECONDS   stop with an error if a scene makes no progress this long (default 30)
+      --limit SECONDS   stop with an error if the whole run takes longer (default 600)
+
+  While it runs, it says on stderr which scene and phase it's on every few seconds. It ends with
+  exit 0 (every check passed), 1 (a check failed), 2 (bad arguments or a write failed), 3 (stalled or
+  over the limit) or 4 (a scene panicked).";
 
 pub fn main(args: &[String]) -> i32 {
-    match strip(&args[1..]) {
+    let (stall, limit) = match watch::limits(&args[1..]) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}\n\n{USAGE}");
+            return 2;
+        }
+    };
+    watch::start(stall, limit);
+    let run = std::panic::catch_unwind(|| strip(&args[1..]));
+    let Ok(run) = run else {
+        eprintln!("strip: {} panicked (the message is above); stopping", watch::now());
+        return 4;
+    };
+    match run {
         Ok(true) => 0,
         Ok(false) => 1,
         Err(e) => {
@@ -97,6 +122,7 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
             "--cell" => a.cell = value()?.parse().map_err(|_| "bad --cell")?,
             "--tag" => a.tag = Some(value()?),
             "--out" => a.out = PathBuf::from(value()?),
+            "--stall" | "--limit" => _ = value()?,
             "all" => a.scenes.extend(Scene::ALL),
             name if !name.starts_with("--") => {
                 let known: Vec<String> = Scene::ALL.into_iter().map(slug).collect();
@@ -197,6 +223,7 @@ fn strip(args: &[String]) -> Result<bool, String> {
         let mut captures = Vec::new();
         let mut phase = 0;
         loop {
+            watch::beat(scene.name(), phase);
             for p in g.packets() {
                 draw.mark(&mut exposure, &g, p.position, p.colour);
             }
@@ -273,15 +300,28 @@ fn strip(args: &[String]) -> Result<bool, String> {
             None => slug(scene),
         };
         let png = a.out.join(format!("{name}.png"));
-        compose(&font, &header, &captures).save(&png).map_err(|e| e.to_string())?;
+        watch::beat(scene.name(), phase + 1);
+        let (strip, rects) = compose(&font, &header, &captures);
+        strip.save(&png).map_err(|e| e.to_string())?;
         let mut txt: String = header.iter().map(|(_, t)| format!("{t}\n")).collect();
+        let mut labels = Vec::new();
         for c in &captures {
             let label = c.trigger.as_deref().map(|t| format!(" [{t}]")).unwrap_or_default();
-            txt += &format!("phase {:>5}{label}  {}\n", c.phase, metrics_line(&c.metrics));
+            labels.push(format!("phase {:>5}{label}  {}", c.phase, metrics_line(&c.metrics)));
         }
+        txt += &labels.iter().map(|l| format!("{l}\n")).collect::<String>();
         std::fs::write(png.with_extension("txt"), &txt).map_err(|e| e.to_string())?;
+        // Where each frame sits in the strip, for the viewer: `x y width height panels gap<tab>label`, the
+        // frame being `panels` panels side by side, `gap` apart, so a tall screen can stack them.
+        let frames: String = rects
+            .iter()
+            .zip(&labels)
+            .map(|([x, y, w, h], l)| format!("{x} {y} {w} {h} 3 {PANEL_GAP}\t{l}\n"))
+            .collect();
+        std::fs::write(png.with_extension("frames"), frames).map_err(|e| e.to_string())?;
         println!("wrote {}\n{txt}", png.display());
     }
+    println!("wrote {}", viewer::write(&a.out)?.display());
     for (name, ok, text) in &table {
         println!("{} {name:<13} {text}", pass(*ok));
     }
@@ -462,8 +502,9 @@ fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {
     lines
 }
 
-/// The header patch on top, then each capture as a caption band over its frame.
-fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> RgbaImage {
+/// The header patch on top, then each capture as a caption band over its frame. Also returns
+/// where each frame landed, as x, y, width, height.
+fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> (RgbaImage, Vec<[u32; 4]>) {
     let frame_w = captures.iter().map(|c| c.image.width()).max().unwrap_or(0);
     let width = (frame_w + 2 * PAD).max(720);
     let text_w = (width - 2 * PAD) as f32;
@@ -483,6 +524,7 @@ fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> Rgb
     }
 
     let mut y = header_h + GAP;
+    let mut rects = Vec::new();
     for c in captures {
         fill(&mut img, 0, y, width, BAND_HEIGHT, BAND);
         let base = (y + BAND_HEIGHT) as f32 - 10.0;
@@ -495,10 +537,12 @@ fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> Rgb
         let right = font.width(&metrics, 15.0);
         font.draw(&mut img, (width as f32 - PAD as f32 - right).max(x), base, 15.0, &metrics, GRAY);
         y += BAND_HEIGHT;
-        image::imageops::replace(&mut img, &c.image, ((width - c.image.width()) / 2) as i64, y as i64);
+        let x = (width - c.image.width()) / 2;
+        image::imageops::replace(&mut img, &c.image, x as i64, y as i64);
+        rects.push([x, y, c.image.width(), c.image.height()]);
         y += c.image.height() + GAP;
     }
-    img
+    (img, rects)
 }
 
 fn rgba(c: [u8; 3]) -> Rgba<u8> {
