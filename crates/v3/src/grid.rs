@@ -52,6 +52,14 @@ impl Packet {
         Packet { phase: self.phase, ..Packet::new(self.mass, self.position, v, self.colour) }
     }
 
+    /// Bounciness, from the packet's mass: how much of its speed into a surface it keeps as it
+    /// deflects (1 returns it all; less hands the rest of that energy to the surface's cell). Light
+    /// matter redirects its momentum, heavy matter is content to give it up: 1 / mass, so air keeps
+    /// all of it and sand half. Mass 0 (the fastest things) keeps all of it.
+    pub fn bounciness(&self) -> f32 {
+        1.0 / self.mass.max(1) as f32
+    }
+
     /// The name of the packet's matter: air or sand, by mass.
     pub fn matter(&self) -> &'static str {
         match self.mass {
@@ -156,9 +164,6 @@ pub struct Physics {
     /// Gravity: the strength of the gravity field, the change in a packet's velocity per phase as
     /// it travels down the field, whatever its mass.
     pub gravity: f32,
-    /// How much of a packet's speed into a surface it keeps as it deflects: 1 is an equal impulse
-    /// back, a little less hands the rest of that energy to the surface's cell.
-    pub restitution: f32,
 }
 
 impl Physics {
@@ -172,7 +177,6 @@ impl Physics {
             capacity: crate::packet::CAPACITY,
             boundary: (Pos::new(-0.5, -0.5), max),
             gravity: 0.12,
-            restitution: 0.9,
         }
     }
 }
@@ -377,10 +381,9 @@ impl Grid {
     ///   of its nearest cells, the cell's share (by weight among those cells) of the normal force:
     ///   inside the rest dead zone ([`REST_ZONE`]) an impulse that returns exactly what the packet
     ///   pushes in (equilibrium: it keeps pressing down, ready to fall), beyond it one that turns
-    ///   the packet's speed into the surface back by the restitution. The energy the deflection doesn't return, the cell takes in (each of
+    ///   the packet's speed into the surface back by the bounciness. The energy the deflection doesn't return, the cell takes in (each of
     ///   the three can work out every share from what's published).
     pub fn give_feedback(&mut self) {
-        let e = self.physics.restitution;
         let mut all = Vec::with_capacity(self.cells.len());
         let mut taking = vec![0.0; self.cells.len()];
         for (i, take) in taking.iter_mut().enumerate() {
@@ -413,7 +416,8 @@ impl Grid {
                     // what it pushes in, no work is done and no energy changes hands, and gravity's
                     // pull leaves it pointing into the surface, ready to fall. Beyond the dead zone
                     // the packet arrived for real: its speed into the surface turns back by the
-                    // restitution, and the energy that loses goes to the surface's cell.
+                    // bounciness, and the energy that loses goes to the surface's cell.
+                    let e = p.bounciness();
                     let into = p.velocity.dot(s.normal);
                     let pressing = (self.cells[i].gravity.slope * -1.0).dot(s.normal).min(0.0);
                     let resting = into >= REST_ZONE * pressing;
@@ -742,7 +746,7 @@ mod tests {
         g.pass(0);
         let after = g.packets()[0];
         assert!((after.velocity.x - v.x).abs() < 1e-5, "{after:?}");
-        let e = g.physics.restitution;
+        let e = after.bounciness();
         assert!((after.velocity.y + v.y * e).abs() < 1e-4, "{after:?}");
         assert!(floor.depth(after.position) >= -1e-5);
     }

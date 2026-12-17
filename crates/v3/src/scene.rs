@@ -117,7 +117,7 @@ impl Scene {
                 "every packet comes to the floor's row and rests there, pressing down, handing the floor nothing more",
             ],
             Scene::Deflection => &[
-                "each packet leaves the floor at the angle it arrived at (a little steeper: restitution)",
+                "each packet leaves the floor at the angle it arrived at (steeper by its bounciness, 1 / mass)",
                 "along the surface, velocity is kept",
                 "no packet crosses a boundary; the energy lost goes to the floor's cells",
             ],
@@ -230,14 +230,14 @@ pub fn deflections() -> Vec<Deflected> {
         .map(|(launch, degrees)| {
             let mut g = Grid::new(Physics::new(columns, rows));
             g.cache(&[launch]);
-            let (e, gravity) = (g.physics.restitution, g.physics.gravity);
+            let (e, gravity) = (launch.bounciness(), g.physics.gravity);
             let mut before = launch;
             for _ in 0..60 {
                 g.pass(0);
                 let a = g.packets()[0];
                 if before.velocity.y > 0.0 && a.velocity.y < 0.0 {
                     let v = before.velocity;
-                    // The normal force turns the speed into the floor back by the restitution; then
+                    // The normal force turns the speed into the floor back by the bounciness; then
                     // gravity pulls, as every phase.
                     let back = Pos::new(v.x, -v.y * e + gravity);
                     return Deflected {
