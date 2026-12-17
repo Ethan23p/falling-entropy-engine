@@ -114,10 +114,10 @@ impl Scene {
             Scene::Falling => &[
                 "sand falls, faster as it goes",
                 "no packet crosses a boundary",
-                "every packet comes to the floor's row",
+                "every packet comes to the floor's row and rests there, pressing down, handing the floor nothing more",
             ],
             Scene::Deflection => &[
-                "each packet leaves the floor at the angle it arrived at (a little steeper: restitution)",
+                "each packet leaves the floor at the angle it arrived at (steeper: restitution, and the normal force cancels one phase of pull)",
                 "along the surface, velocity is kept",
                 "no packet crosses a boundary; the energy lost goes to the floor's cells",
             ],
@@ -211,7 +211,7 @@ pub fn past(g: &Grid) -> usize {
 
 /// One Deflection launch, followed alone (packets have no identity, so the observer gives each its
 /// own lattice): its angle from straight down, the angle it arrived at the floor and left at (from
-/// the floor's normal), and the angle a reflection by the restitution predicts.
+/// the floor's normal), and the angle the normal force predicts.
 pub struct Deflected {
     pub launch: f32,
     pub arrive: f32,
@@ -237,7 +237,9 @@ pub fn deflections() -> Vec<Deflected> {
                 let a = g.packets()[0];
                 if before.velocity.y > 0.0 && a.velocity.y < 0.0 {
                     let v = before.velocity;
-                    let back = Pos::new(v.x, -v.y * e + gravity);
+                    // The normal force cancels one phase of gravity's pull into the floor and turns
+                    // the rest back by the restitution; then gravity pulls, as every phase.
+                    let back = Pos::new(v.x, -(v.y - gravity) * e + gravity);
                     return Deflected {
                         launch: degrees,
                         arrive: angle(v),
@@ -298,6 +300,22 @@ mod tests {
             g.energy()
         );
         assert!(landed.is_some(), "the sand came down to the floor");
+    }
+
+    #[test]
+    fn measure_settled_sand_hands_the_floor_nothing_more() {
+        // Once sand rests, the floor's normal force holds it in equilibrium: no work, so the
+        // cells' energy stops growing.
+        let mut g = Scene::Falling.grid();
+        let mut at = Vec::new();
+        for t in 1..=2000 {
+            g.pass(0);
+            if t == 500 || t == 2000 {
+                at.push(g.energy());
+            }
+        }
+        println!("cells' energy: phase 500 {:.2}, phase 2000 {:.2}", at[0], at[1]);
+        assert!(at[1] - at[0] < 0.01 * at[0].max(1.0), "{at:?}");
     }
 
     #[test]
