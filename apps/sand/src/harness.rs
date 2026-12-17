@@ -27,7 +27,7 @@ usage:
                         like kinetic<1, floor>=288 (metrics: packets, destroyed, past, height,
                         floor, fastest, kinetic, energy)
       --until PHASES    run at most this long (default: the last --at, or 400 with --when)
-      --set NAME=VALUE  physics for this run (repeatable): gravity, restitution, capacity
+      --set NAME=VALUE  physics for this run (repeatable): gravity, capacity
       --cell PX         pixels per cell spacing (default 14)
       --tag NAME        written as <scene>-<tag>.png, to keep runs side by side
       --out DIR         where strips go (default target/strips)";
@@ -117,7 +117,6 @@ fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
     for (k, v) in set {
         match k.as_str() {
             "gravity" => p.gravity = *v,
-            "restitution" => p.restitution = *v,
             "capacity" => p.capacity = *v as usize,
             other => return Err(format!("no physics value `{other}`")),
         }
@@ -238,8 +237,8 @@ fn strip(args: &[String]) -> Result<bool, String> {
             (Style::Note, a.note.clone()),
             (Style::Detail, {
                 let mut d = format!(
-                    "{}×{} cells · gravity {} · restitution {} · capacity {}",
-                    p.columns, p.rows, p.gravity, p.restitution, p.capacity
+                    "{}×{} cells · gravity {} · capacity {} · bounciness 1 / mass",
+                    p.columns, p.rows, p.gravity, p.capacity
                 );
                 if !a.set.is_empty() {
                     let set: Vec<String> = a.set.iter().map(|(k, v)| format!("{k}={v}")).collect();
