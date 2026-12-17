@@ -369,9 +369,11 @@ impl Grid {
     /// - its share of gravity: down the cell's gravity field, by the cell's weight at the intention
     ///   (its radial field there), so the three shares sum to gravity whatever the packet's mass;
     /// - at a boundary, the cell's hard surface, and if the packet intends out across the surfaces
-    ///   of its nearest cells, the cell's share (by weight among those cells) of an equal or
-    ///   near-equal impulse back along the normal. The energy that impulse doesn't return, the cell
-    ///   takes in (each of the three can work out every share from what's published).
+    ///   of its nearest cells, the cell's share (by weight among those cells) of the normal force:
+    ///   an impulse along the normal that cancels gravity's pull into the surface (equilibrium: a
+    ///   resting packet keeps pressing down, ready to fall) and turns the speed it arrived with back
+    ///   by the restitution. The energy the deflection doesn't return, the cell takes in (each of
+    ///   the three can work out every share from what's published).
     pub fn give_feedback(&mut self) {
         let e = self.physics.restitution;
         let mut all = Vec::with_capacity(self.cells.len());
@@ -401,9 +403,17 @@ impl Grid {
                 if let Some(s) = crossing[k] {
                     let total: f32 = crossed.iter().map(|&m| w[m]).sum();
                     let share = if total > 1e-6 { w[k] / total } else { 1.0 / crossed.len() as f32 };
+                    // Normal force: the surface pushes back on the packet's speed into it. The part
+                    // that is gravity's pull, a packet resting against the surface pressing with one
+                    // phase of pull, it cancels outright: an equilibrium, no work done, no energy
+                    // handed over, and the packet keeps pointing down, ready to fall. The rest, the
+                    // speed the packet arrived with, deflects by the restitution, and the energy
+                    // that loses goes to the surface's cell.
                     let into = p.velocity.dot(s.normal);
-                    impulse = s.normal * (-(1.0 + e) * into * share);
-                    *take += share * 0.5 * p.mass as f32 * (1.0 - e * e) * into * into;
+                    let pressing = (self.cells[i].gravity.slope * -1.0).dot(s.normal).min(0.0);
+                    let arrival = (into - pressing).min(0.0);
+                    impulse = s.normal * ((-e * arrival - into) * share);
+                    *take += share * 0.5 * p.mass as f32 * (1.0 - e * e) * arrival * arrival;
                 }
                 let constraint = self.cells[i].boundary;
                 out.push(Feedback { position: p.position, phase: p.phase, weight: w[k], pull, impulse, constraint });
@@ -600,6 +610,48 @@ mod tests {
         for q in b {
             assert_eq!((q.position, q.velocity), (a.position, a.velocity));
         }
+    }
+
+    /// A sand packet at rest on the floor of `grid()`, below the given column.
+    fn resting(g: &mut Grid, x: f32) -> Packet {
+        let floor = g.cells[g.at(6, 3).unwrap()].boundary.unwrap();
+        let p = Packet::new(SAND, Pos::new(x, floor.point.y), Pos::new(0.0, 0.0), 0);
+        g.cache(&[p]);
+        g.give_feedback();
+        p
+    }
+
+    #[test]
+    fn resolve_resting_sand_presses_down_and_takes_no_energy() {
+        // Normal force: gravity pulls a resting packet into the floor and the floor pushes back as
+        // much. The packet stays put, keeps pointing down (one phase of pull), and nothing is
+        // handed to the floor.
+        let mut g = grid();
+        let p = resting(&mut g, 3.4);
+        for _ in 0..200 {
+            g.pass(0);
+        }
+        let q = g.packets()[0];
+        assert!((q.position - p.position).length() < 1e-4, "{q:?}");
+        assert!(q.velocity.x.abs() < 1e-6 && (q.velocity.y - g.physics.gravity).abs() < 1e-5, "{q:?}");
+        assert!(g.energy() < 1e-6, "the floor took {}", g.energy());
+    }
+
+    #[test]
+    fn resolve_resting_sand_falls_when_the_floor_gives_way() {
+        let mut g = grid();
+        let p = resting(&mut g, 3.4);
+        for _ in 0..20 {
+            g.pass(0);
+        }
+        for c in &mut g.cells {
+            c.boundary = None;
+        }
+        g.give_feedback();
+        g.pass(0);
+        let q = g.packets()[0];
+        // Already pointing down, it falls on the very next phase, gathering pace.
+        assert!(q.position.y > p.position.y + 0.1, "{q:?}");
     }
 
     fn kinetic(ps: &[Packet]) -> f32 {
