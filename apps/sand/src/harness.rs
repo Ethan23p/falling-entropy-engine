@@ -251,6 +251,7 @@ fn strip(args: &[String]) -> Result<bool, String> {
             if phase >= until || (times_done && fired.iter().all(Option::is_some)) {
                 break;
             }
+            scene.feed(&mut g, phase);
             g.pass(0);
             phase += 1;
         }
@@ -264,12 +265,12 @@ fn strip(args: &[String]) -> Result<bool, String> {
             (Style::Note, a.note.clone()),
             (Style::Detail, {
                 let mut d = format!(
-                    "{}×{} cells · gravity {} · capacity {} · spend {}",
+                    "{}×{} cells · gravity {} · capacity {} · drag {}",
                     p.columns,
                     p.rows,
                     p.gravity,
                     p.capacity,
-                    v3::grid::SPEND
+                    v3::grid::DRAG
                 );
                 if !a.set.is_empty() {
                     let set: Vec<String> = a.set.iter().map(|(k, v)| format!("{k}={v}")).collect();

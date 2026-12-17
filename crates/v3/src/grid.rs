@@ -22,6 +22,18 @@ pub const AIR: f32 = 0.5;
 pub const SAND: f32 = 2.0;
 /// The mass of water.
 pub const WATER: f32 = 1.0;
+/// The mass of slate: static matter. With no end to its mass, no momentum moves it: whatever presses
+/// into it comes back deflected, as off a surface (the same split by mass as between any two
+/// packets, at its limit).
+pub const SLATE: f32 = f32::INFINITY;
+/// How close slate packets may sit to each other: closer than touching, so a wall of them has no
+/// gaps a packet can slip through.
+pub const SLATE_SPACING: f32 = 0.3;
+
+/// Whether a packet of this mass is static (slate): nothing moves it.
+pub fn is_static(mass: f32) -> bool {
+    mass.is_infinite()
+}
 
 /// A packet's radius, in cell spacings: packets closer than twice this touch.
 pub const RADIUS: f32 = 0.25;
@@ -32,9 +44,18 @@ pub const RADIUS: f32 = 0.25;
 /// light matter turns cheaply and stays restless.
 pub const TURN: f32 = 0.05;
 
-/// Spend: the share of the momentum it holds a packet spends to intend each phase (slightly less
-/// than all of it); it keeps the rest.
-pub const SPEND: f32 = 0.9;
+/// Drag: moving costs this share of the momentum that moved the packet, burned into its energy (the
+/// vacuum treated as air). Falling speeds up until drag burns gravity's grant: gravity / DRAG.
+pub const DRAG: f32 = 0.15;
+/// Burn per unit mass when momentum deflects or propagates: a packet keeps `1 - BURN × mass` of
+/// what comes back to it or is handed to it ([`keep`]). Light matter carries momentum on; heavy
+/// matter burns it.
+pub const BURN: f32 = 0.05;
+
+/// The share of deflected or propagated momentum a packet of this mass keeps.
+pub fn keep(mass: f32) -> f32 {
+    (1.0 - BURN * mass).max(0.0)
+}
 /// Max speed: a packet moves at most one cell spacing per phase.
 pub const MAX_SPEED: f32 = 1.0;
 
@@ -52,7 +73,8 @@ pub struct Packet {
     /// The direction the packet last spent its momentum in (unit length; zero before it ever
     /// held any): the joystick. Turning it costs momentum ([`TURN`]).
     pub heading: Pos,
-    /// Free energy the packet holds: what turning has cost it so far.
+    /// Free energy the packet holds: the momentum it has burned so far (turning, drag, deflecting
+    /// and propagating).
     pub energy: f32,
     pub colour: u32,
     pub phase: u32,
@@ -93,6 +115,8 @@ impl Packet {
             "water"
         } else if self.mass == SAND {
             "sand"
+        } else if is_static(self.mass) {
+            "slate"
         } else {
             "matter"
         }
@@ -217,20 +241,23 @@ pub struct Grid {
     pub cells: Vec<Cell>,
     /// Packets destroyed because the cell whose region held them was full: shown loudly.
     pub destroyed: usize,
+    /// Packets placed from outside since the start (a brush, a scene's pour).
+    pub stamped: usize,
     /// The energy ledger: what entered and left the system, and what nothing explains.
     pub ledger: Ledger,
 }
 
 /// The momentum books, kept by the observer over passes (momentum, per its direction). Gravity
-/// grants momentum; the brush brings it in with the packets it places; movement spends it (it's
-/// gone); surfaces take what they deflect (twice what's spent into them: it comes back pointing
-/// the other way); destroyed packets carry theirs off; and the packets hold the rest. Transfers
-/// between packets only change holder.
+/// grants momentum; the brush brings it in with the packets it places; drag and halts burn some
+/// into packets' energy; surfaces take what they deflect (what's refused into them, and what comes
+/// back pointing the other way); destroyed packets carry theirs off; and the packets hold the rest.
+/// What propagates between packets only changes holder (less its burn).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ledger {
     pub granted: Pos,
     pub added: Pos,
-    pub expended: Pos,
+    /// Burned into packets' energy by drag and by halts (deflecting into packets, propagating).
+    pub burned: Pos,
     pub surfaces: Pos,
     /// Spent turning packets' headings (it became their free energy).
     pub turned: Pos,
@@ -242,15 +269,7 @@ pub struct Ledger {
 impl Default for Ledger {
     fn default() -> Ledger {
         let zero = Pos::new(0.0, 0.0);
-        Ledger {
-            granted: zero,
-            added: zero,
-            expended: zero,
-            surfaces: zero,
-            turned: zero,
-            destroyed: zero,
-            drift: zero,
-        }
+        Ledger { granted: zero, added: zero, burned: zero, surfaces: zero, turned: zero, destroyed: zero, drift: zero }
     }
 }
 
@@ -283,10 +302,10 @@ pub fn turn(held: Pos, heading: Pos, mass: f32) -> (Pos, Pos, f32) {
     }
 }
 
-/// What spending momentum `v` (per unit mass) moves a packet by this phase: [`SPEND`] of it, at
-/// most max speed.
+/// Where momentum `v` (per unit mass) moves a packet this phase: all of it, at most max speed (what
+/// it holds past that stays held).
 pub fn spend(v: Pos) -> Pos {
-    let d = v * SPEND;
+    let d = v;
     let len = d.length();
     if len > MAX_SPEED { d * (MAX_SPEED / len) } else { d }
 }
@@ -312,7 +331,7 @@ impl Grid {
                 });
             }
         }
-        let mut grid = Grid { physics, cells, destroyed: 0, ledger: Ledger::default() };
+        let mut grid = Grid { physics, cells, destroyed: 0, stamped: 0, ledger: Ledger::default() };
         for i in 0..grid.cells.len() {
             grid.cells[i].boundary = grid.boundary_field(i);
         }
@@ -338,7 +357,7 @@ impl Grid {
 
     /// The momentum every packet holds.
     pub fn momentum(&self) -> Pos {
-        self.packets().iter().fold(Pos::new(0.0, 0.0), |s, p| s + p.velocity * p.mass)
+        self.packets().iter().filter(|p| !is_static(p.mass)).fold(Pos::new(0.0, 0.0), |s, p| s + p.velocity * p.mass)
     }
 
     /// The free energy every packet holds (what turning has cost them).
@@ -360,7 +379,7 @@ impl Grid {
     /// kept phase by phase; this is the long way round, for a look).
     pub fn balance(&self) -> Pos {
         let l = self.ledger;
-        l.granted + l.added - l.expended - l.surfaces - l.turned - l.destroyed - self.momentum()
+        l.granted + l.added - l.burned - l.surfaces - l.turned - l.destroyed - self.momentum()
     }
 
     /// Place a packet from outside the system (a brush), into the cell whose region holds it, if
@@ -371,9 +390,33 @@ impl Grid {
             return false;
         }
         let p = Packet { phase: self.cells[home].phase, ..p };
-        self.ledger.added = self.ledger.added + p.velocity * p.mass;
+        if !is_static(p.mass) {
+            self.ledger.added = self.ledger.added + p.velocity * p.mass;
+        }
         self.cells[home].cached.push(p);
+        self.stamped += 1;
         true
+    }
+
+    /// Whether there's room for a packet at `p`: inside the field and the hard surface of the cell
+    /// whose region holds it, and touching no packet.
+    pub fn room(&self, p: Pos) -> bool {
+        self.room_for(p, 0.0)
+    }
+
+    /// Whether there's room at `p` for a packet of this mass: as [`Grid::room`], but slate may sit
+    /// as close as [`SLATE_SPACING`] to other slate.
+    pub fn room_for(&self, p: Pos, mass: f32) -> bool {
+        let (lo, hi) = self.physics.boundary;
+        if p.x <= lo.x || p.y <= lo.y || p.x >= hi.x || p.y >= hi.y {
+            return false;
+        }
+        let home = self.nearest(p)[0];
+        if self.cells[home].boundary.is_some_and(|s| s.depth(p) < 0.0) {
+            return false;
+        }
+        let apart = |q: &Packet| if is_static(mass) && is_static(q.mass) { SLATE_SPACING } else { 2.0 * RADIUS };
+        !self.within(home, 1).iter().any(|&j| self.cells[j].cached.iter().any(|q| q.position.distance(p) < apart(q)))
     }
 
     /// The cell at row `r`, column `c`, if it's on the lattice.
@@ -512,6 +555,9 @@ impl Grid {
     /// packets around it are now (it can't end closer into one than it is, nor closer than
     /// touching) and kept inside the surfaces of its intention's nearest cells.
     fn foreseen(&self, q: &Packet, near: &[Packet]) -> Pos {
+        if is_static(q.mass) {
+            return q.position;
+        }
         let mut end = q.position + spend(q.velocity + Pos::new(0.0, self.physics.gravity));
         for r in near.iter().filter(|r| !same(q, r)) {
             let apart = q.position - r.position;
@@ -620,13 +666,28 @@ impl Grid {
 
     /// Step a packet, as the cell caching it does: read the feedback for it (keyed by its position
     /// and phase) from its intention's 3 nearest cells, and take gravity's grant into the momentum
-    /// it holds; swinging its heading to where that points costs momentum ([`turn`]). It spends [`SPEND`] of that to intend, and moves as far as its hard constraints
-    /// allow (never closer into a packet than it is, nor closer than touching where that one is
-    /// foreseen to end; never past a surface); approved movement spends that momentum. What a
-    /// constraint refuses (only ever along the constraint's normal: movement along a surface goes
-    /// ahead) comes back deflected from a surface, pointing away from it, and is transferred to a
-    /// packet, pushing it on.
+    /// it holds; swinging its heading to where that points costs momentum ([`turn`]). It intends to
+    /// move by all it holds (at most max speed), and moves as far as its hard constraints allow
+    /// (never closer into a packet than it is, nor closer than touching where that one is foreseen
+    /// to end; never past a surface); drag burns [`DRAG`] of the momentum that moved it. A halt
+    /// refuses, along the constraint's normal only (movement along it goes ahead), all the packet
+    /// holds past what moved: off a surface it comes back deflected, pointing away; against a packet
+    /// it splits by mass like an elastic collision, part deflected back, part propagated into that
+    /// packet. Each side keeps [`keep`] of its share; the rest burns into the packet's energy.
     fn step(&self, p: &Packet) -> Stepped {
+        let zero = Pos::new(0.0, 0.0);
+        if is_static(p.mass) {
+            // Slate: nothing moves it, and it takes nothing up.
+            let packet = Packet { phase: p.phase + 1, velocity: zero, intention: p.position, ..*p };
+            return Stepped {
+                packet,
+                granted: zero,
+                turned: zero,
+                burned: zero,
+                taken: Vec::new(),
+                transfers: Vec::new(),
+            };
+        }
         let mut held = p.velocity;
         let mut surfaces = Vec::new();
         let mut touching: Vec<(Pos, Pos, f32)> = Vec::new();
@@ -649,10 +710,12 @@ impl Grid {
         let granted = (held - p.velocity) * mass;
         // Turning the joystick to where the momentum now points costs momentum, by mass.
         let (turned, heading, cost) = turn(held, p.heading, mass);
-        let burned = (held - turned) * mass;
+        let turn_burn = (held - turned) * mass;
         let held = turned;
-        let spent = spend(held);
-        let mut at = p.position + spent;
+        let travel = spend(held);
+        // Past max speed a packet holds more than one phase's travel: a halt refuses all of it.
+        let whole = if travel.length() > 1e-9 { held.length() / travel.length() } else { 1.0 };
+        let mut at = p.position + travel;
         // The constraints, each a half-plane the packet keeps to; what each holds back is what it
         // refuses. Taken in turn a few times over, so they settle together.
         let mut into_packets = vec![Pos::new(0.0, 0.0); touching.len()];
@@ -679,27 +742,56 @@ impl Grid {
                 }
             }
         }
-        // What's left after spending stays held; what the surfaces refused comes back pointing
-        // away from them; what the packets refused goes to them.
-        let mut velocity = held - spent;
+        let moved = at - p.position;
+        // Drag on the momentum that moved it.
+        let drag = moved * DRAG;
+        let mut velocity = held - drag;
+        let mut burned = drag * mass;
+        let mut energy = drag.length() * mass;
         let mut taken = Vec::new();
+        let keep_p = keep(mass);
         for (k, &(i, _)) in surfaces.iter().enumerate() {
-            velocity = velocity - into_surfaces[k];
-            taken.push((i, into_surfaces[k] * (2.0 * mass)));
+            let refused = into_surfaces[k] * whole;
+            if refused.length() < 1e-9 {
+                continue;
+            }
+            let back = refused * -keep_p;
+            velocity = velocity - refused + back;
+            taken.push((i, (refused - back) * mass));
+            energy += refused.length() * (1.0 - keep_p) * mass;
         }
-        let transfers = touching
-            .iter()
-            .zip(&into_packets)
-            .filter(|(_, r)| r.length() > 1e-9)
-            .map(|(&(q, _, mq), &r)| (q, r * (mass / mq.max(MASS_FLOOR))))
-            .collect();
+        let mut transfers = Vec::new();
+        for (k, &(q, _, mq)) in touching.iter().enumerate() {
+            let refused = into_packets[k] * whole;
+            if refused.length() < 1e-9 {
+                continue;
+            }
+            if is_static(mq) {
+                // Into slate: the split at its limit, all of it comes back (less the burn), and the
+                // slate's cell takes the change, as a surface's does.
+                let back = refused * -keep_p;
+                velocity = velocity - refused + back;
+                taken.push((self.nearest(q)[0], (refused - back) * mass));
+                energy += refused.length() * (1.0 - keep_p) * mass;
+                continue;
+            }
+            let mq = mq.max(MASS_FLOOR);
+            // Per unit of this packet's mass: what comes back, and what goes on.
+            let back = refused * ((mass - mq) / (mass + mq));
+            let on = refused * (2.0 * mq / (mass + mq));
+            let (kept_back, kept_on) = (back * keep_p, on * keep(mq));
+            velocity = velocity - refused + kept_back;
+            transfers.push((q, kept_on * (mass / mq)));
+            burned = burned + (refused - kept_back - kept_on) * mass;
+            energy += ((back - kept_back).length() + (on - kept_on).length()) * mass;
+        }
         let packet = Packet {
             phase: p.phase + 1,
             heading,
-            energy: p.energy + cost * mass,
+            energy: p.energy + cost * mass + energy,
             ..Packet::new(p.mass, at, velocity, p.colour)
         };
-        Stepped { packet, moved: (at - p.position) * mass, granted, burned, taken, transfers }
+        Stepped { packet, granted, turned: turn_burn, burned, taken, transfers }
     }
 
     /// One phase of the update cycle, for every cell: give feedback, step packets (each takes up
@@ -712,7 +804,7 @@ impl Grid {
         let before = self.momentum();
         let zero = Pos::new(0.0, 0.0);
         // This phase's books, summed here first (small numbers keep their precision), then added.
-        let (mut granted, mut expended, mut surfaces, mut destroyed, mut turned) = (zero, zero, zero, zero, zero);
+        let (mut granted, mut burned, mut surfaces, mut destroyed, mut turned) = (zero, zero, zero, zero, zero);
         let mut steps = Vec::new();
         for c in &self.cells {
             for p in &c.cached {
@@ -744,8 +836,8 @@ impl Grid {
             q.velocity = q.velocity + got;
             q.intention = q.position + spend(q.velocity);
             granted = granted + s.granted;
-            turned = turned + s.burned;
-            expended = expended + s.moved;
+            turned = turned + s.turned;
+            burned = burned + s.burned;
             for &(i, t) in &s.taken {
                 taken[i] += t.length();
                 surfaces = surfaces + t;
@@ -760,16 +852,18 @@ impl Grid {
         let dropped = self.cache(&stepped);
         self.destroyed += dropped.len();
         for p in &dropped {
-            destroyed = destroyed + p.velocity * p.mass;
+            if !is_static(p.mass) {
+                destroyed = destroyed + p.velocity * p.mass;
+            }
         }
         let l = &mut self.ledger;
         l.granted = l.granted + granted;
-        l.expended = l.expended + expended;
+        l.burned = l.burned + burned;
         l.surfaces = l.surfaces + surfaces;
         l.turned = l.turned + turned;
         l.destroyed = l.destroyed + destroyed;
         let after = self.momentum();
-        self.ledger.drift = self.ledger.drift + (granted - expended - surfaces - destroyed - turned) - (after - before);
+        self.ledger.drift = self.ledger.drift + (granted - burned - surfaces - destroyed - turned) - (after - before);
         self.give_feedback();
         stepped
     }
@@ -778,13 +872,13 @@ impl Grid {
 /// A packet's position, exactly, as a lookup key.
 type Key = (u32, u32);
 
-/// One packet's step: the packet after it, the momentum its movement spent and gravity granted,
-/// what each surface took (by cell), and what it transferred to each packet it pressed into
-/// (keyed by that packet's position; momentum per unit of the receiver's mass).
+/// One packet's step: the packet after it, the momentum gravity granted, turning burned and drag and
+/// halts burned, what each surface took (by cell), and what it propagated to each packet it pressed
+/// into (keyed by that packet's position; momentum per unit of the receiver's mass).
 struct Stepped {
     packet: Packet,
-    moved: Pos,
     granted: Pos,
+    turned: Pos,
     burned: Pos,
     taken: Vec<(usize, Pos)>,
     transfers: Vec<(Pos, Pos)>,
@@ -868,9 +962,9 @@ mod tests {
         assert_eq!(stepped.len(), 2);
         assert_eq!(g.packets().len(), 2);
         for p in stepped {
-            // Gravity grants both the same; each spends SPEND of it on moving and holds the rest.
+            // Gravity grants both the same; each moves by it, and drag burns DRAG of it.
             let g0 = g.physics.gravity;
-            assert!((p.velocity.y - (1.0 - SPEND) * g0).abs() < 1e-5 && p.velocity.x.abs() < 1e-5, "{p:?}");
+            assert!((p.velocity.y - (1.0 - DRAG) * g0).abs() < 1e-5 && p.velocity.x.abs() < 1e-5, "{p:?}");
             assert_eq!(p.phase, 1);
         }
     }
