@@ -3,11 +3,16 @@
 use v3::toy::{Column, GRAVITY, RADIUS};
 
 fn panel(title: &str, start: &[(f32, f32)], phases: u32, view: f32, ox: f32) -> String {
-    let mut c = Column::thrown(20.0, start);
-    let thrown: f32 = start.iter().map(|a| a.1).sum();
+    draw(title, Column::thrown(20.0, start), phases, (0.0, view), ox, "height")
+}
+
+/// Draws a run: positions between `view.0` and `view.1` over the phases, and momentum held.
+fn draw(title: &str, mut c: Column, phases: u32, view: (f32, f32), ox: f32, along: &str) -> String {
+    let start: Vec<f32> = c.packets.iter().map(|p| p.height).collect();
+    let thrown: f32 = c.held();
     let (w, h, top) = (520.0, 300.0, 70.0);
     let x = |t: u32| ox + 40.0 + t as f32 * w / phases as f32;
-    let y = |height: f32| top + h - height / view * h;
+    let y = |height: f32| top + h - (height - view.0) / (view.1 - view.0) * h;
     let mut paths = vec![String::new(); start.len()];
     let mut down = vec![String::new(); start.len()];
     // Momentum held, up drawn up, squashed past a few g so a throw fits.
@@ -26,23 +31,29 @@ fn panel(title: &str, start: &[(f32, f32)], phases: u32, view: f32, ox: f32) -> 
             down[k] += &format!("{}{:.1},{:.1}", if t == 1 { "M" } else { " L" }, x(t), my(m));
         }
     }
-    let colours = ["#d97706", "#2563eb", "#16a34a", "#db2777", "#7c3aed"];
+    let colours = ["#d97706", "#2563eb", "#16a34a", "#db2777", "#7c3aed", "#0891b2"];
     let mut s =
         format!("<text x='{}' y='30' font-size='18' font-family='sans-serif' fill='#e2e8f0'>{title}</text>", ox + 40.0);
     s += &format!(
-        "<text x='{}' y='52' font-size='12' font-family='sans-serif' fill='#94a3b8'>height over phases · below: momentum held (up is up)</text>",
+        "<text x='{}' y='52' font-size='12' font-family='sans-serif' fill='#94a3b8'>{along} over phases · below: momentum held (drawn the way it points)</text>",
         ox + 40.0
     );
     s += &format!("<rect x='{}' y='{top}' width='{w}' height='{h}' fill='#0f172a' stroke='#334155'/>", ox + 40.0);
+    let wall = if view.0 <= 0.0 { 0.0 } else { view.0 };
     s += &format!(
-        "<line x1='{}' y1='{}' x2='{}' y2='{}' stroke='#e2e8f0' stroke-width='3'/>",
+        "<line x1='{}' y1='{}' x2='{}' y2='{}' stroke='{}' stroke-width='3'/>",
         ox + 40.0,
-        y(0.0),
+        y(wall),
         ox + 40.0 + w,
-        y(0.0)
+        y(wall),
+        if view.0 <= 0.0 { "#e2e8f0" } else { "#334155" }
     );
     for (k, p) in paths.iter().enumerate() {
-        s += &format!("<path d='{p}' fill='none' stroke='{}' stroke-width='{}'/>", colours[k], RADIUS * 2.0 / view * h);
+        s += &format!(
+            "<path d='{p}' fill='none' stroke='{}' stroke-width='{}'/>",
+            colours[k],
+            RADIUS * 2.0 / (view.1 - view.0) * h
+        );
     }
     s += &format!(
         "<rect x='{}' y='{}' width='{w}' height='120' fill='#0f172a' stroke='#334155'/>",
@@ -64,7 +75,7 @@ fn panel(title: &str, start: &[(f32, f32)], phases: u32, view: f32, ox: f32) -> 
     }
     let rest: Vec<String> = c.packets.iter().map(|p| format!("{:.2}", p.height)).collect();
     s += &format!(
-        "<text x='{}' y='{}' font-size='12' font-family='sans-serif' fill='#e2e8f0'>after {phases} phases: resting at heights {}</text><text x='{}' y='{}' font-size='12' font-family='sans-serif' fill='#e2e8f0'>granted {:.2} + thrown {:.2} = moved {:.2} + boundary {:.2} + held {:.2}</text>",
+        "<text x='{}' y='{}' font-size='12' font-family='sans-serif' fill='#e2e8f0'>after {phases} phases: resting at {}</text><text x='{}' y='{}' font-size='12' font-family='sans-serif' fill='#e2e8f0'>granted {:.2} + thrown {:.2} = moved {:.2} + boundary {:.2} + held {:.2}</text>",
         ox + 40.0,
         top + h + 178.0,
         rest.join(", "),
@@ -79,8 +90,34 @@ fn panel(title: &str, start: &[(f32, f32)], phases: u32, view: f32, ox: f32) -> 
     s
 }
 
+fn strip(out: &str) {
+    let mut s = String::from(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='1790' height='600'><rect width='1790' height='600' fill='#111827'/>",
+    );
+    let row = |n: usize, from: f32| (0..n).map(|k| (from + 2.0 * RADIUS * k as f32, 0.0)).collect::<Vec<_>>();
+    let mut at = row(5, 8.0);
+    at.push((11.5, 2.0));
+    s += &draw("cradle: one thrown into a row of five", Column::strip(20.0, &at), 30, (6.0, 12.0), 0.0, "position");
+    let mut at = row(3, 9.5);
+    at.insert(0, (8.0, -2.0));
+    at.push((12.0, 2.0));
+    s += &draw("both ends thrown in: the pulses cancel", Column::strip(20.0, &at), 30, (6.0, 12.0), 590.0, "position");
+    let mut c = Column::strip(
+        20.0,
+        &row(5, 4.0).iter().enumerate().map(|(k, a)| (a.0 + 1.5 * k as f32, 0.0)).collect::<Vec<_>>(),
+    );
+    c.push[4] = GRAVITY;
+    s += &draw("steady push on the right end, toward the left wall", c, 300, (0.0, 20.0), 1180.0, "position");
+    s += "</svg>";
+    std::fs::write(out, s).unwrap();
+    println!("wrote {out}");
+}
+
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| "toy_column.svg".into());
+    if std::env::args().nth(2).as_deref() == Some("strip") {
+        return strip(&out);
+    }
     let mut s = String::from(
         "<svg xmlns='http://www.w3.org/2000/svg' width='2370' height='600'><rect width='2370' height='600' fill='#111827'/>",
     );
