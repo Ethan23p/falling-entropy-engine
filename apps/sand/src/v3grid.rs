@@ -96,7 +96,7 @@ impl GridGame {
     }
 
     /// The brush: each held touch drops a little sand at rest around it, wherever the cell holding
-    /// that spot would keep it (inside the field and its hard surfaces).
+    /// that spot would keep it (inside the field and its hard surfaces) and there's room.
     fn brush(&mut self) {
         let touches: Vec<Vec2> = self.held.values().copied().collect();
         let Some(g) = self.grid.as_mut() else { return };
@@ -116,6 +116,14 @@ impl GridGame {
                 }
                 let home = g.nearest(p)[0];
                 if g.cells[home].boundary.is_some_and(|s| s.depth(p) < 0.0) {
+                    continue;
+                }
+                // Only where there's room: never inside another packet.
+                let crowded = g
+                    .within(home, 1)
+                    .iter()
+                    .any(|&j| g.cells[j].cached.iter().any(|q| q.position.distance(p) < 2.0 * v3::grid::RADIUS));
+                if crowded {
                     continue;
                 }
                 let shade = (h >> 40) as u32 % 5;

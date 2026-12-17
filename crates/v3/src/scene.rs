@@ -49,9 +49,9 @@ impl Scene {
     /// How many phases the scene runs before it starts over (none: it runs on).
     pub fn rerun(self) -> Option<u32> {
         match self {
-            Scene::Falling => None,
-            Scene::Deflection => Some(60),
-            Scene::Collision => Some(60),
+            Scene::Falling => Some(300),
+            Scene::Deflection => Some(30),
+            Scene::Collision => Some(30),
         }
     }
 

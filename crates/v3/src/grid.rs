@@ -6,6 +6,8 @@
 //! a packet), and as triangles between cell centres for feedback (which 3 cells weigh in). A
 //! packet's 3 nearest cells are the corners of the triangle holding it.
 
+use std::collections::HashMap;
+
 use crate::Pos;
 use crate::lattice::{around, nearest3, spot};
 use crate::physics::ROW;
@@ -464,29 +466,34 @@ impl Grid {
     /// - at a boundary, the cell's hard surface;
     /// - the packets it could touch, with where each is foreseen to end: hard constraints too.
     pub fn give_feedback(&mut self) {
+        // Each packet's foreseen end, as any cell can work it out from the packets cached within
+        // three rings of the packet's own cell (published state; worked out once here).
+        let ends: Vec<Vec<Pos>> = (0..self.cells.len())
+            .map(|j| {
+                if self.cells[j].cached.is_empty() {
+                    return Vec::new();
+                }
+                let near = self.cached_within(j, 3);
+                self.cells[j].cached.iter().map(|q| self.foreseen(q, &near)).collect()
+            })
+            .collect();
+        let reach = 2.0 * RADIUS + 2.0 * MAX_SPEED;
         let mut all = Vec::with_capacity(self.cells.len());
         for i in 0..self.cells.len() {
             let mut out = Vec::new();
-            let mut seen: Vec<usize> = vec![i];
-            for _ in 0..3 {
-                for j in seen.clone() {
-                    for m in self.neighbours(j) {
-                        if !seen.contains(&m) {
-                            seen.push(m);
-                        }
-                    }
-                }
-            }
-            let near: Vec<Packet> = seen.iter().flat_map(|&j| self.cells[j].cached.iter().copied()).collect();
-            for p in &near {
+            let around = self.within(i, 3);
+            let near: Vec<(Packet, Pos)> = around
+                .iter()
+                .flat_map(|&j| self.cells[j].cached.iter().copied().zip(ends[j].iter().copied()))
+                .collect();
+            for (p, _) in &near {
                 let (n, w) = self.weights(p.intention);
                 let Some(k) = n.iter().position(|&c| c == i) else { continue };
                 let pull = self.cells[i].gravity.slope * -w[k];
-                let reach = 2.0 * RADIUS + 2.0 * MAX_SPEED;
                 let touching = near
                     .iter()
-                    .filter(|q| !same(p, q) && (q.position - p.position).length() <= reach)
-                    .map(|q| (q.position, self.foreseen(q, &near), q.mass))
+                    .filter(|(q, _)| !same(p, q) && (q.position - p.position).length() <= reach)
+                    .map(|(q, end)| (q.position, *end, q.mass))
                     .collect();
                 out.push(Feedback {
                     position: p.position,
@@ -502,6 +509,27 @@ impl Grid {
         for (c, f) in self.cells.iter_mut().zip(all) {
             c.feedback = f;
         }
+    }
+
+    /// The cells within `rings` rings of cell `i` (itself included).
+    pub fn within(&self, i: usize, rings: i64) -> Vec<usize> {
+        let c = &self.cells[i];
+        let mut out = Vec::new();
+        for r in c.row - rings..=c.row + rings {
+            for col in c.column - rings - 1..=c.column + rings + 1 {
+                if let Some(j) = self.at(r, col)
+                    && self.cells[j].position.distance(c.position) <= rings as f32 + 0.01
+                {
+                    out.push(j);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every packet cached within `rings` rings of cell `i`.
+    fn cached_within(&self, i: usize, rings: i64) -> Vec<Packet> {
+        self.within(i, rings).iter().flat_map(|&j| self.cells[j].cached.iter().copied()).collect()
     }
 
     /// Step a packet, as the cell caching it does (see [`Grid::pass`] for the transfers it takes up
@@ -603,24 +631,24 @@ impl Grid {
         }
         let mut stepped = Vec::with_capacity(steps.len());
         let mut taken = vec![0.0; self.cells.len()];
+        // Transfers by the state they're aimed at; each sending state counted once (packets in the
+        // same state are one as far as anyone can tell).
+        let key = |p: Pos| (p.x.to_bits(), p.y.to_bits());
+        let mut aimed: HashMap<Key, Vec<(Key, Pos)>> = HashMap::new();
+        for (from, o) in &steps {
+            for &(to, r) in &o.transfers {
+                let list = aimed.entry(key(to)).or_default();
+                if !list.iter().any(|(f, _)| *f == key(from.position)) {
+                    list.push((key(from.position), r));
+                }
+            }
+        }
         for (p, s) in &steps {
             let mut q = s.packet;
-            // Transfers aimed at this packet's state (once per state, as feedback is).
             let mut got = zero;
-            let mut seen: Vec<Pos> = Vec::new();
-            for (from, o) in &steps {
-                if same(from, p) || seen.contains(&from.position) {
-                    continue;
-                }
-                let mut hit = false;
-                for &(to, r) in &o.transfers {
-                    if to == p.position {
-                        got = got + r;
-                        hit = true;
-                    }
-                }
-                if hit {
-                    seen.push(from.position);
+            for &(f, r) in aimed.get(&key(p.position)).into_iter().flatten() {
+                if f != key(p.position) {
+                    got = got + r;
                 }
             }
             q.velocity = q.velocity + got;
@@ -654,6 +682,9 @@ impl Grid {
         stepped
     }
 }
+
+/// A packet's position, exactly, as a lookup key.
+type Key = (u32, u32);
 
 /// One packet's step: the packet after it, the momentum its movement spent and gravity granted,
 /// what each surface took (by cell), and what it transferred to each packet it pressed into
