@@ -12,6 +12,9 @@
 //! - **Pour:** sand poured onto the floor, a packet every other phase: it piles.
 //! - **Sand into pool:** sand poured onto a pool of water: the water carries the momentum of
 //!   each landing away, and the heavier sand works its way down.
+//! - **Billiards:** water packets flying about a box with no gravity and no losses (no drag,
+//!   burn, turning cost or scatter): billiard balls in space. With pure redirection their motion
+//!   keeps up and no momentum cancels.
 //! - **Silo:** a slate silo full of sand, held up in the middle of the field, with a leak in its
 //!   bottom: the sand drains through it and piles on the floor.
 
@@ -38,11 +41,12 @@ pub enum Scene {
     Pour,
     Pool,
     Silo,
+    Billiards,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 6] =
-        [Scene::Falling, Scene::Deflection, Scene::Collision, Scene::Pour, Scene::Pool, Scene::Silo];
+    pub const ALL: [Scene; 7] =
+        [Scene::Falling, Scene::Deflection, Scene::Collision, Scene::Pour, Scene::Pool, Scene::Silo, Scene::Billiards];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -52,6 +56,7 @@ impl Scene {
             Scene::Pour => "Pour",
             Scene::Pool => "Sand into pool",
             Scene::Silo => "Silo",
+            Scene::Billiards => "Billiards",
         }
     }
 
@@ -64,6 +69,7 @@ impl Scene {
             Scene::Pour => (32, 12),
             Scene::Pool => (12, 18),
             Scene::Silo => (32, 14),
+            Scene::Billiards => (16, 10),
         }
     }
 
@@ -73,7 +79,7 @@ impl Scene {
             Scene::Falling => Some(300),
             Scene::Deflection => Some(90),
             Scene::Collision => Some(60),
-            Scene::Pour | Scene::Pool | Scene::Silo => Some(450),
+            Scene::Pour | Scene::Pool | Scene::Silo | Scene::Billiards => Some(450),
         }
     }
 
@@ -135,6 +141,21 @@ impl Scene {
                 ]
             }
             Scene::Pour => Vec::new(),
+            // A loose grid of water packets, each flying off in its own direction.
+            Scene::Billiards => {
+                let mut out = Vec::new();
+                for r in 0..5 {
+                    for c in 0..8 {
+                        let k = (r * 8 + c) as u64;
+                        let h = splitmix(0xb111_0000 + k);
+                        let a = (h & 0xffff) as f32 / 65536.0 * std::f32::consts::TAU;
+                        let speed = 0.3 + ((h >> 16) & 0xffff) as f32 / 65536.0 * 0.4;
+                        let at = Pos::new(1.5 + c as f32 * 1.7, 1.0 + r as f32 * 1.5);
+                        out.push(Packet::new(WATER, at, Pos::new(a.cos(), a.sin()) * speed, water_shade(h >> 32)));
+                    }
+                }
+                out
+            }
             // Slate walls (closer than touching, so no gaps), a leak in the bottom's middle, and
             // sand packed inside where there's room.
             Scene::Silo => {
@@ -231,6 +252,13 @@ impl Scene {
             // Gravity off, so contact alone moves momentum around.
             physics.gravity = 0.0;
         }
+        if self == Scene::Billiards {
+            // Space: no gravity and no losses.
+            physics.gravity = 0.0;
+            physics.burn = 0.0;
+            physics.turn = 0.0;
+            physics.scatter = 0.0;
+        }
         physics
     }
 
@@ -265,6 +293,10 @@ impl Scene {
                 "Collision: sand packets thrown into sand packets they touch, gravity off. Rows, top to \
                  bottom: head on; one into one at rest; glancing; one into a resting row of three."
             }
+            Scene::Billiards => {
+                "Billiards: forty water packets flying about a box in their own directions, no gravity and no \
+                 losses (no drag, burn, turning cost or scatter): billiard balls in space."
+            }
             Scene::Silo => {
                 "Silo: a slate silo full of sand, held up in the middle of the field, with a leak in the middle of \
                  its bottom; vacuum all around."
@@ -291,6 +323,10 @@ impl Scene {
                 "what each packet spends into the floor comes back pointing away from it: steep launches bounce, shallow ones slide",
                 "along the floor, movement goes ahead the way it was going",
                 "no packet crosses a boundary",
+            ],
+            Scene::Billiards => &[
+                "pure redirection: packets bounce off each other and the walls and keep moving",
+                "the motion (kinetic energy) holds steady and no momentum cancels",
             ],
             Scene::Silo => &[
                 "the slate holds still and holds the sand: none passes through a wall",
@@ -321,6 +357,7 @@ impl Scene {
             Scene::Collision => &[0, 2, 4, 5, 6, 8, 12, 20, 40],
             Scene::Pour => &[0, 20, 60, 120, 180, 240, 300, 440],
             Scene::Silo => &[0, 10, 30, 60, 120, 240, 440],
+            Scene::Billiards => &[0, 5, 10, 20, 40, 80, 160, 320, 440],
             Scene::Pool => &[0, 20, 40, 60, 100, 160, 260, 340, 440],
         }
     }
@@ -354,6 +391,10 @@ impl Scene {
             ("drift", g.ledger.drift.length()),
             ("cancelled", g.ledger.cancelled_last),
         ];
+        if self == Scene::Billiards {
+            let moving = || ps.iter().filter(|p| !is_static(p.mass));
+            out.push(("motion", moving().map(|p| 0.5 * p.mass * p.velocity.dot(p.velocity)).sum()));
+        }
         if self == Scene::Silo {
             let (left, right, _, bottom) = SILO;
             let moving = || ps.iter().filter(|p| !is_static(p.mass));
@@ -412,6 +453,16 @@ impl Scene {
                 let (h0, h1) = (get(&series[n - 2].1, "height"), get(&series[n - 1].1, "height"));
                 out.push(((h1 - h0).abs() < 0.02, format!("settled after the pour: mean height {h0:.3} then {h1:.3}")));
             }
+            Scene::Billiards => {
+                let start = get(&series[0].1, "motion");
+                let end = get(&series[series.len() - 1].1, "motion");
+                out.push((
+                    (end - start).abs() < 0.05 * start,
+                    format!("the motion holds: {start:.3} at the start, {end:.3} at the end"),
+                ));
+                let worst = series.iter().map(|(_, m)| get(m, "cancelled")).fold(0.0, f32::max);
+                out.push((worst < 1e-3, format!("no momentum cancels (at most {worst:.4} in a phase)")));
+            }
             Scene::Silo => {
                 let last = &series[series.len() - 1].1;
                 let out_n = get(last, "out");
@@ -429,12 +480,14 @@ impl Scene {
             Scene::Deflection => {
                 for d in deflections() {
                     out.push((
-                        d.leave.is_some_and(|l| l.x >= 0.0),
+                        d.leave.is_some_and(|l| l.x >= 0.0 || d.wall),
                         format!(
                             "launched {:>4.1}°: arrives at {:.2} per phase into the floor, leaves {}",
                             d.launch,
                             d.into,
-                            d.leave.map_or("never".to_string(), |l| if l.y < 0.0 {
+                            d.leave.map_or("never".to_string(), |l| if d.wall {
+                                format!("off the side wall too, at {:.2}, {:.2}", l.x, l.y)
+                            } else if l.y < 0.0 {
                                 format!("bouncing at {:.1}° from the normal", l.x.atan2(-l.y).to_degrees())
                             } else {
                                 format!("sliding at {:.2} along the floor", l.x)
@@ -473,6 +526,9 @@ pub struct Deflected {
     pub launch: f32,
     pub into: f32,
     pub leave: Option<Pos>,
+    /// Whether it met the side wall too (a corner, or the wall before the floor), which sends it
+    /// back the way it came.
+    pub wall: bool,
 }
 
 /// Follow every Deflection launch to its first phase against the floor.
@@ -490,11 +546,12 @@ pub fn deflections() -> Vec<Deflected> {
                 g.pass(0);
                 if g.taken() > 0.0 {
                     let a = g.packets()[0];
-                    return Deflected { launch: degrees, into: before.velocity.y, leave: Some(a.velocity) };
+                    let wall = a.position.x < 1.0 || a.position.x > columns as f32 - 2.0;
+                    return Deflected { launch: degrees, into: before.velocity.y, leave: Some(a.velocity), wall };
                 }
                 before = g.packets()[0];
             }
-            Deflected { launch: degrees, into: before.velocity.y, leave: None }
+            Deflected { launch: degrees, into: before.velocity.y, leave: None, wall: false }
         })
         .collect()
 }
@@ -593,7 +650,7 @@ mod tests {
         for d in deflections() {
             println!("launched {:>4.1}°: into the floor at {:.3}, leaves holding {:?}", d.launch, d.into, d.leave);
             let leave = d.leave.expect("every launch reaches the floor");
-            assert!(leave.x >= 0.0, "launch {}: keeps going the way it went along the floor", d.launch);
+            assert!(leave.x >= 0.0 || d.wall, "launch {}: keeps going the way it went along the floor", d.launch);
         }
         // Straight down lands on the floor and stays there (a throw past max speed meets the
         // floor with its own unspent momentum, which takes up what the floor sends back).
