@@ -61,6 +61,9 @@ pub const SCATTER_AT: f32 = 0.5;
 /// a move of 0.16 cell spacings, water 0.04, air 0.01: water stays restless, sand piles.
 pub const STILL: f32 = 0.04;
 
+/// The most push contentment asks of any packet, however heavy, in cell spacings.
+pub const STILL_MOST: f32 = 0.25;
+
 /// The share of deflected or propagated momentum a packet of this mass keeps.
 pub fn keep(mass: f32) -> f32 {
     (1.0 - BURN * mass).max(0.0)
@@ -243,7 +246,19 @@ pub struct Physics {
 impl Physics {
     /// The share of deflected or propagated momentum a packet of this mass keeps.
     pub fn keep(&self, mass: f32) -> f32 {
-        (1.0 - self.burn * mass).max(0.0)
+        1.0 / (1.0 + self.burn * mass)
+    }
+
+    /// The share of what a packet of this mass spends intending that burns: what a halt doesn't
+    /// keep. Light matter burns little; the heaviest burns nearly all, never more.
+    pub fn burns(&self, mass: f32) -> f32 {
+        1.0 - self.keep(mass)
+    }
+
+    /// How far a packet of this mass must be pushed in a phase to get moving: `still × mass²`, up to
+    /// `STILL_MOST` so the heaviest can still be moved.
+    pub fn still_at(&self, mass: f32) -> f32 {
+        (self.still * mass * mass).min(STILL_MOST)
     }
 
     /// A `columns` by `rows` lattice, its outer boundary half a spacing outside the outer cells.
@@ -633,7 +648,7 @@ impl Grid {
                 }
             }
         }
-        if (end - q.position).length() < self.physics.still * q.mass.max(MASS_FLOOR).powi(2) {
+        if (end - q.position).length() < self.physics.still_at(q.mass.max(MASS_FLOOR)) {
             return q.position;
         }
         end
@@ -889,11 +904,11 @@ impl Grid {
             }
         }
         // Too small a move to get it going: it stays put, content, and keeps what it holds.
-        if (at - p.position).length() < self.physics.still * mass * mass {
+        if (at - p.position).length() < self.physics.still_at(mass) {
             at = p.position;
         }
         // Burn on the momentum it spent intending, whether the move went ahead or was held back.
-        let drag = travel * (self.physics.burn * mass).min(1.0);
+        let drag = travel * self.physics.burns(1.0);
         let mut velocity = held - drag;
         let burned = drag * mass;
         let mut energy = drag.length() * mass;
