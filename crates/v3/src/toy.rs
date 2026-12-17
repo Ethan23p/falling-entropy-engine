@@ -16,6 +16,11 @@
 //! momentum of `m` moves a packet `m` cell spacings a phase. The column is a stack of cells, one per
 //! unit of height; the bottom cell holds the boundary (its surface at height 0). Each cell reads
 //! only published state: packets' positions, intentions and the transfers handed to them.
+//!
+//! **The strip:** the same line laid on its side ([`Column::strip`]): packets in a row between two
+//! walls, gravity across the row (held by the floor, so it adds nothing along it), and sideways
+//! pushes instead: a throw (starting momentum) or a steady push each phase ([`Column::push`]).
+//! There "height" is the distance from the left wall, and positive momentum points left.
 
 /// One phase of gravity's grant of momentum.
 pub const GRAVITY: f32 = 0.12;
@@ -61,6 +66,10 @@ pub struct Column {
     /// Momentum the boundaries reflected back, over all phases (already counted in `held` or spent).
     pub reflected: f32,
     pub phase: u32,
+    /// Gravity's grant each phase, along the line (0 on a strip).
+    pub gravity: f32,
+    /// A steady push on each packet each phase, along the line (positive: down, or left).
+    pub push: Vec<f32>,
 }
 
 impl Column {
@@ -79,6 +88,8 @@ impl Column {
             boundary: 0.0,
             reflected: 0.0,
             phase: 0,
+            gravity: GRAVITY,
+            push: vec![0.0; n],
         }
     }
 
@@ -99,6 +110,12 @@ impl Column {
         c
     }
 
+    /// A strip `length` long: packets in a row between two walls with these positions and starting
+    /// momenta (thrown; positive is left), and no gravity along it.
+    pub fn strip(length: f32, at: &[(f32, f32)]) -> Column {
+        Column { gravity: 0.0, ..Column::thrown(length, at) }
+    }
+
     /// One phase, for every cell alike (each packet's cell reads only published state):
     /// 1. gravity grants momentum, and the packet takes up what was transferred to it;
     /// 2. the packet spends [`SPEND`] of it to intend (down or up), and publishes its intention;
@@ -111,7 +128,9 @@ impl Column {
         let n = self.packets.len();
         let (low, high) = (RADIUS, self.height - RADIUS);
         // 1-2: take up, spend, intend (published).
-        let held: Vec<f32> = self.packets.iter().zip(&self.handed).map(|(p, &h)| p.momentum + GRAVITY + h).collect();
+        let held: Vec<f32> =
+            self.packets.iter().zip(&self.handed).map(|(p, &h)| p.momentum + self.gravity + h).collect();
+        let held: Vec<f32> = held.iter().zip(&self.push).map(|(m, f)| m + f).collect();
         let intention: Vec<f32> =
             self.packets.iter().zip(&held).map(|(p, &m)| (p.height - SPEND * m).clamp(low, high)).collect();
         // Where each packet is foreseen to end, read from published state: its intention, held by
@@ -122,7 +141,7 @@ impl Column {
         let foreseen_up: Vec<f32> = (0..n)
             .map(|k| intention[k].min(if k + 1 < n { self.packets[k + 1].height - 2.0 * RADIUS } else { high }))
             .collect();
-        self.granted += GRAVITY * n as f32;
+        self.granted += self.gravity * n as f32 + self.push.iter().sum::<f32>();
         // 3-4: feedback and the move.
         let mut handed = vec![0.0; n];
         for (k, p) in self.packets.iter_mut().enumerate() {
@@ -285,5 +304,35 @@ mod tests {
             let books = c.expended + c.boundary + c.held();
             assert!((c.granted + 4.0 - books).abs() < 1e-3, "granted {} + thrown 4 vs {books}", c.granted);
         }
+    }
+
+    fn row(n: usize, from: f32) -> Vec<(f32, f32)> {
+        (0..n).map(|k| (from + 2.0 * RADIUS * k as f32, 0.0)).collect()
+    }
+
+    #[test]
+    fn evaluate_toy_strip_cradle_passes_a_throw_through_the_row() {
+        let mut at = row(5, 8.0);
+        at.push((11.5, 2.0));
+        let mut c = Column::strip(20.0, &at);
+        run(&mut c, 60);
+        let h: Vec<f32> = c.packets.iter().map(|p| p.height).collect();
+        println!("cradle after 60 phases: {h:?}");
+        assert!(h[0] < 8.0 - 0.2, "the far end flies off");
+        assert!((h[5] - 10.5).abs() < 1e-3, "the thrown one stops where it struck");
+        let books = c.expended + c.boundary + c.held();
+        assert!((c.granted + 2.0 - books).abs() < 1e-3);
+    }
+
+    #[test]
+    fn evaluate_toy_strip_steady_push_packs_the_row_against_the_wall() {
+        let at: Vec<(f32, f32)> = (0..5).map(|k| (4.0 + 2.0 * k as f32, 0.0)).collect();
+        let mut c = Column::strip(20.0, &at);
+        c.push[4] = GRAVITY;
+        run(&mut c, 600);
+        for (k, p) in c.packets.iter().enumerate() {
+            assert!((p.height - (1.0 + 2.0 * k as f32) * RADIUS).abs() < 1e-3, "packet {k} at {}", p.height);
+        }
+        assert!((2.0 * c.last[0].to_boundary - GRAVITY).abs() < 1e-3, "the wall takes the push");
     }
 }
