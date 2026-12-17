@@ -424,11 +424,12 @@ impl Grid {
         let mut change = Pos::new(0.0, 0.0);
         let mut surfaces = Vec::new();
         for i in self.nearest(p.intention) {
-            for f in &self.cells[i].feedback {
-                if f.position == p.position && f.phase == p.phase {
-                    change = change + f.pull + f.impulse;
-                    surfaces.extend(f.constraint);
-                }
+            // Feedback depends only on the packet's state, so packets in the same state get the
+            // same feedback from a cell: take that cell's feedback for this state once, however
+            // many packets share it.
+            if let Some(f) = self.cells[i].feedback.iter().find(|f| f.position == p.position && f.phase == p.phase) {
+                change = change + f.pull + f.impulse;
+                surfaces.extend(f.constraint);
             }
         }
         let held = Packet::new(p.mass, p.position, p.velocity + change, p.colour).velocity;
@@ -579,6 +580,25 @@ mod tests {
                 .map(|f| f.weight)
                 .sum();
             assert!((heard - 1.0).abs() < 1e-4, "{p:?} heard {heard}");
+        }
+    }
+
+    #[test]
+    fn resolve_packets_in_the_same_state_move_as_one_would() {
+        // Packets carry no identity: two in exactly the same state must each move as a lone packet
+        // in that state, not take the feedback twice.
+        let p = Packet::new(SAND, Pos::new(3.3, 4.6), Pos::new(0.0, 0.7), 0);
+        let (mut one, mut two) = (grid(), grid());
+        one.cache(&[p]);
+        two.cache(&[p, p]);
+        for _ in 0..40 {
+            one.pass(0);
+            two.pass(0);
+        }
+        let (a, b) = (one.packets()[0], two.packets());
+        assert_eq!(b.len(), 2);
+        for q in b {
+            assert_eq!((q.position, q.velocity), (a.position, a.velocity));
         }
     }
 
