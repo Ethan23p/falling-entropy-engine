@@ -9,10 +9,15 @@
 //! - **Collision:** sand packets pressed against sand packets with gravity off: head on, one
 //!   into one at rest, glancing, and one into a resting row: what a packet spends into another is
 //!   transferred to it, so momentum passes along, conserved.
+//! - **Pour:** sand poured onto the floor, a packet every other phase: it piles.
+//! - **Sand into pool:** sand poured onto a pool of water: the water carries the momentum of
+//!   each landing away, and the heavier sand works its way down.
+//! - **Silo:** a slate silo full of sand, held up in the middle of the field, with a leak in its
+//!   bottom: the sand drains through it and piles on the floor.
 
 use crate::Pos;
 use crate::colour::PALETTE;
-use crate::grid::{Grid, Packet, Physics, RADIUS, SAND};
+use crate::grid::{Grid, Packet, Physics, RADIUS, SAND, SLATE, SLATE_SPACING, WATER, is_static};
 use crate::packet::splitmix;
 use crate::physics::ROW;
 
@@ -20,6 +25,8 @@ use crate::physics::ROW;
 pub const SAND_COLOUR: u32 = 0xe0a030;
 /// The colour of water.
 pub const WATER_COLOUR: u32 = 0x3a8ee6;
+/// The colour of slate.
+pub const SLATE_COLOUR: u32 = 0x5b6472;
 /// The colour of air.
 pub const AIR_COLOUR: u32 = 0xc8d4e0;
 
@@ -28,16 +35,23 @@ pub enum Scene {
     Falling,
     Deflection,
     Collision,
+    Pour,
+    Pool,
+    Silo,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 3] = [Scene::Falling, Scene::Deflection, Scene::Collision];
+    pub const ALL: [Scene; 6] =
+        [Scene::Falling, Scene::Deflection, Scene::Collision, Scene::Pour, Scene::Pool, Scene::Silo];
 
     pub fn name(self) -> &'static str {
         match self {
             Scene::Falling => "Falling sand",
             Scene::Deflection => "Deflection",
             Scene::Collision => "Collision",
+            Scene::Pour => "Pour",
+            Scene::Pool => "Sand into pool",
+            Scene::Silo => "Silo",
         }
     }
 
@@ -47,6 +61,8 @@ impl Scene {
             Scene::Falling => (48, 14),
             Scene::Deflection => (30, 12),
             Scene::Collision => (24, 10),
+            Scene::Pour | Scene::Pool => (32, 12),
+            Scene::Silo => (32, 14),
         }
     }
 
@@ -56,6 +72,7 @@ impl Scene {
             Scene::Falling => Some(300),
             Scene::Deflection => Some(90),
             Scene::Collision => Some(60),
+            Scene::Pour | Scene::Pool | Scene::Silo => Some(450),
         }
     }
 
@@ -116,6 +133,91 @@ impl Scene {
                     sand(10.0 + 3.0 * touch, row(3.0), 0.0, 4),
                 ]
             }
+            Scene::Pour => Vec::new(),
+            // Slate walls (closer than touching, so no gaps), a leak in the bottom's middle, and
+            // sand packed inside where there's room.
+            Scene::Silo => {
+                let mut g = Grid::new(self.physics());
+                let (left, right, top, bottom) = SILO;
+                let mid = (left + right) / 2.0;
+                let mut out = Vec::new();
+                let mut wall = |g: &mut Grid, at: Pos| {
+                    let p = Packet::new(SLATE, at, Pos::new(0.0, 0.0), SLATE_COLOUR);
+                    g.stamp(p);
+                    out.push(p);
+                };
+                let mut y = top;
+                while y <= bottom {
+                    wall(&mut g, Pos::new(left, y));
+                    wall(&mut g, Pos::new(right, y));
+                    y += SLATE_SPACING;
+                }
+                let mut x = left + SLATE_SPACING;
+                while x < right - 0.1 {
+                    if (x - mid).abs() > SILO_LEAK / 2.0 + RADIUS {
+                        wall(&mut g, Pos::new(x, bottom));
+                    }
+                    x += SLATE_SPACING;
+                }
+                let mut k = 0u64;
+                let mut y = bottom - 2.0 * RADIUS;
+                while y > top + RADIUS {
+                    let mut x = left + 2.0 * RADIUS;
+                    while x < right - 2.0 * RADIUS + 1e-3 {
+                        let at = Pos::new(x, y);
+                        if g.room(at) {
+                            let p = Packet::new(SAND, at, Pos::new(0.0, 0.0), sand_shade(splitmix(0x5110_0000 + k)));
+                            g.stamp(p);
+                            out.push(p);
+                        }
+                        x += 0.55;
+                        k += 1;
+                    }
+                    y -= 0.5;
+                }
+                out
+            }
+            // A pool of water five packets deep across the floor, packed where there's room.
+            Scene::Pool => {
+                let mut g = Grid::new(self.physics());
+                let (lo, hi) = g.physics.boundary;
+                let mut out = Vec::new();
+                for r in 0..5 {
+                    let y = hi.y - 0.3 - r as f32 * 0.5;
+                    let mut x = lo.x + 0.3 + if r % 2 == 1 { 0.27 } else { 0.0 };
+                    let mut k = 0u64;
+                    while x < hi.x - 0.3 {
+                        let at = Pos::new(x, y);
+                        if g.room(at) {
+                            let h = splitmix(0x9001_0000 + ((r as u64) << 16) + k);
+                            let p = Packet::new(WATER, at, Pos::new(0.0, 0.0), water_shade(h));
+                            g.stamp(p);
+                            out.push(p);
+                        }
+                        x += 0.55;
+                        k += 1;
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    /// What the scene pours in at this phase, wherever there's room (a scene's own brush).
+    pub fn feed(self, g: &mut Grid, phase: u32) {
+        let (from, to) = match self {
+            Scene::Pour => (0, 240),
+            Scene::Pool => (20, 180),
+            _ => return,
+        };
+        if phase < from || phase >= to || !phase.is_multiple_of(3) {
+            return;
+        }
+        let h = splitmix(0x7007_0000 + phase as u64);
+        let jitter = ((h & 0xffff) as f32 / 65536.0 - 0.5) * 0.6;
+        let at = Pos::new(g.physics.columns as f32 / 2.0 + jitter, 0.2);
+        if g.room(at) {
+            g.stamp(Packet::new(SAND, at, Pos::new(0.0, 0.0), sand_shade(h >> 16)));
         }
     }
 
@@ -161,6 +263,17 @@ impl Scene {
                 "Collision: sand packets thrown into sand packets they touch, gravity off. Rows, top to \
                  bottom: head on; one into one at rest; glancing; one into a resting row of three."
             }
+            Scene::Silo => {
+                "Silo: a slate silo full of sand, held up in the middle of the field, with a leak in the middle of \
+                 its bottom; vacuum all around."
+            }
+            Scene::Pour => {
+                "Pour: sand poured from the top middle onto the floor, a packet every third phase for 240 phases."
+            }
+            Scene::Pool => {
+                "Sand into pool: a pool of water five packets deep; from phase 20 sand is poured onto it from the \
+                 top middle, a packet every third phase."
+            }
         }
     }
 
@@ -168,7 +281,7 @@ impl Scene {
     pub fn expect(self) -> &'static [&'static str] {
         match self {
             Scene::Falling => &[
-                "sand falls at a steady pace (it spends what gravity grants it on moving)",
+                "sand speeds up as it falls, until drag burns what gravity grants each phase",
                 "no packet crosses a boundary",
                 "every packet comes down onto the floor or onto other sand and rests there, pressing down: what it spends into what holds it comes back, and balances gravity",
             ],
@@ -177,8 +290,21 @@ impl Scene {
                 "along the floor, movement goes ahead the way it was going",
                 "no packet crosses a boundary",
             ],
+            Scene::Silo => &[
+                "the slate holds still and holds the sand: none passes through a wall",
+                "sand drains through the leak in a stream and piles on the floor below",
+            ],
+            Scene::Pour => &[
+                "the sand piles under the pour and spreads (nothing yet gives it grip, so the pile may flatten)",
+                "the pile holds still once the pour stops",
+            ],
+            Scene::Pool => &[
+                "each landing's momentum spreads through the water: the surface moves",
+                "the heavier sand works its way down under the water",
+                "no packet crosses a boundary",
+            ],
             Scene::Collision => &[
-                "what a packet spends into another is transferred to it: the thrown one stops, the struck one goes on",
+                "what a packet presses into another propagates to it: the thrown one stops, the struck one goes on",
                 "glancing, only the part along the line between them passes over",
                 "momentum is conserved: the books close",
             ],
@@ -191,6 +317,9 @@ impl Scene {
             Scene::Falling => &[0, 4, 8, 12, 16, 40, 400, 800],
             Scene::Deflection => &[0, 2, 4, 6, 8, 12, 20, 40],
             Scene::Collision => &[0, 2, 4, 5, 6, 8, 12, 20, 40],
+            Scene::Pour => &[0, 20, 60, 120, 180, 240, 300, 440],
+            Scene::Silo => &[0, 10, 30, 60, 120, 240, 440],
+            Scene::Pool => &[0, 20, 30, 40, 60, 100, 180, 260, 440],
         }
     }
 
@@ -205,17 +334,38 @@ impl Scene {
         let height = ps.iter().map(|p| floor - p.position.y).sum::<f32>() / n;
         let on_floor = ps.iter().filter(|p| floor - p.position.y < 1.5).count() as f32;
         let speed = ps.iter().map(|p| p.velocity.length()).fold(0.0, f32::max);
-        vec![
+        // Mean height of the packets of one mass (0 with none).
+        let of = |mass: f32| {
+            let hs: Vec<f32> = ps.iter().filter(|p| p.mass == mass).map(|p| floor - p.position.y).collect();
+            if hs.is_empty() { 0.0 } else { hs.iter().sum::<f32>() / hs.len() as f32 }
+        };
+        let mut out = vec![
+            ("placed", g.stamped as f32),
             ("packets", ps.len() as f32),
             ("destroyed", g.destroyed as f32),
             ("past", past(g) as f32),
             ("height", height),
             ("down", on_floor),
             ("fastest", speed),
-            ("momentum", ps.iter().map(|p| p.mass * p.velocity.x).sum()),
+            ("momentum", ps.iter().filter(|p| !is_static(p.mass)).map(|p| p.mass * p.velocity.x).sum()),
             ("taken", g.taken()),
             ("drift", g.ledger.drift.length()),
-        ]
+        ];
+        if self == Scene::Silo {
+            let (left, right, _, bottom) = SILO;
+            let moving = || ps.iter().filter(|p| !is_static(p.mass));
+            out.push(("out", moving().filter(|p| p.position.y > bottom + RADIUS).count() as f32));
+            out.push((
+                "through",
+                moving().filter(|p| p.position.y < bottom && (p.position.x < left || p.position.x > right)).count()
+                    as f32,
+            ));
+        }
+        if self == Scene::Pool {
+            out.push(("sand", of(SAND)));
+            out.push(("water", of(WATER)));
+        }
+        out
     }
 
     /// Quick checks over the snapshots (a signal, not the verdict: look at the strip).
@@ -224,7 +374,7 @@ impl Scene {
         let placed = self.packets().len() as f32;
         let mut out = vec![
             (
-                series.iter().all(|(_, m)| get(m, "packets") + get(m, "destroyed") == placed),
+                series.iter().all(|(_, m)| get(m, "packets") + get(m, "destroyed") == placed + get(m, "placed")),
                 format!("every packet is alive or counted destroyed ({placed} placed)"),
             ),
             (series.iter().all(|(_, m)| get(m, "past") == 0.0), "no packet is past a hard surface".to_string()),
@@ -242,12 +392,30 @@ impl Scene {
                 ));
             }
             Scene::Collision => {
-                let last = &series[series.len() - 1].1;
-                let _ = last;
+                // Struck packets coast on and reach the walls later.
                 out.push((
-                    series.iter().all(|(_, m)| get(m, "taken") == 0.0),
-                    "momentum passes between packets alone: none reaches a wall".to_string(),
+                    series.iter().filter(|(t, _)| *t <= 8).all(|(_, m)| get(m, "taken") == 0.0),
+                    "momentum passes between packets alone: none reaches a wall by phase 8".to_string(),
                 ));
+            }
+            Scene::Pour => {
+                let n = series.len();
+                let (h0, h1) = (get(&series[n - 2].1, "height"), get(&series[n - 1].1, "height"));
+                out.push(((h1 - h0).abs() < 0.02, format!("settled after the pour: mean height {h0:.3} then {h1:.3}")));
+            }
+            Scene::Silo => {
+                let last = &series[series.len() - 1].1;
+                let out_n = get(last, "out");
+                out.push((
+                    series.iter().all(|(_, m)| get(m, "through") == 0.0),
+                    "no sand passes through a wall".to_string(),
+                ));
+                out.push((out_n > 0.0, format!("sand drains through the leak: {out_n} out below the silo")));
+            }
+            Scene::Pool => {
+                let last = &series[series.len() - 1].1;
+                let (sand, water) = (get(last, "sand"), get(last, "water"));
+                out.push((sand < water, format!("sand works down: sand's mean height {sand:.2}, water's {water:.2}")));
             }
             Scene::Deflection => {
                 for d in deflections() {
@@ -334,6 +502,16 @@ pub const LAUNCH_SPEED: f32 = 9.0;
 pub const THROW: f32 = 6.0;
 
 /// A sand colour, a little lighter or darker by `h`.
+/// The silo: its left and right walls, top and bottom (positions in cell spacings).
+const SILO: (f32, f32, f32, f32) = (12.0, 20.0, 1.0, 7.0);
+/// How wide the leak in the silo's bottom is (a sand packet is 0.5 across).
+const SILO_LEAK: f32 = 0.8;
+
+/// A shade of water.
+fn water_shade(h: u64) -> u32 {
+    [WATER_COLOUR, 0x3482d8, 0x4398ee, 0x2f7acc, 0x4ba0f0][(h % 5) as usize]
+}
+
 fn sand_shade(h: u64) -> u32 {
     let d = (h % 5) as i32 * 10 - 20;
     let [_, r, g, b] = SAND_COLOUR.to_be_bytes();
@@ -416,5 +594,27 @@ mod tests {
         println!("collision books {:?}", g.ledger);
         assert!(g.ledger.drift.length() < 1e-3, "{:?}", g.ledger);
         assert!(g.balance().length() < 1e-3);
+    }
+
+    #[test]
+    fn measure_silo_drains_through_its_leak_and_holds_its_walls() {
+        let scene = Scene::Silo;
+        let mut g = scene.grid();
+        let slate: Vec<Pos> = g.packets().iter().filter(|p| is_static(p.mass)).map(|p| p.position).collect();
+        let mut series = Vec::new();
+        for phase in 0..=240 {
+            if [0, 60, 240].contains(&phase) {
+                series.push((phase, scene.measure(&g)));
+            }
+            g.pass(0);
+        }
+        let now: Vec<Pos> = g.packets().iter().filter(|p| is_static(p.mass)).map(|p| p.position).collect();
+        assert_eq!(slate.len(), now.len());
+        assert!(slate.iter().all(|p| now.contains(p)), "the slate holds still");
+        let checks = scene.checks(&series);
+        for (ok, line) in &checks {
+            println!("{} {line}", if *ok { "PASS" } else { "FAIL" });
+        }
+        assert!(checks.iter().all(|c| c.0));
     }
 }

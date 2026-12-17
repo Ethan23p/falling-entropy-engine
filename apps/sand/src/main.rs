@@ -80,9 +80,9 @@ impl Config {
 
     /// The brush's matter: its mass and colour.
     pub fn matter(&self) -> (f32, u32) {
-        use v3::grid::{AIR, SAND, WATER};
-        [(SAND, v3::scene::SAND_COLOUR), (WATER, v3::scene::WATER_COLOUR), (AIR, v3::scene::AIR_COLOUR)]
-            [self.brush.min(2)]
+        use v3::grid::{AIR, SAND, SLATE, WATER};
+        use v3::scene::{AIR_COLOUR, SAND_COLOUR, SLATE_COLOUR, WATER_COLOUR};
+        [(SAND, SAND_COLOUR), (WATER, WATER_COLOUR), (AIR, AIR_COLOUR), (SLATE, SLATE_COLOUR)][self.brush.min(3)]
     }
 
     /// Whether the CPU reference runs the play field instead of the GPU.
@@ -98,7 +98,12 @@ impl Tunable for Config {
         s.group("View")
             .choice("view", "View", &["Grid play field", "Packet play field (v3.07)", "Zoo"], |c| &mut c.view)
             .choice("scene", "Grid scene (restarts)", &SCENE_NAMES, |c| &mut c.scene)
-            .choice("brush", "Brush matter", &["Sand (mass 2)", "Water (mass 1)", "Air (mass 0.5)"], |c| &mut c.brush)
+            .choice(
+                "brush",
+                "Brush matter",
+                &["Sand (mass 2)", "Water (mass 1)", "Air (mass 0.5)", "Slate (static)"],
+                |c| &mut c.brush,
+            )
             .choice("version", "Packet play field runs on (rebuilds)", &["GPU", "CPU reference"], |c| &mut c.version);
         s.group("Packet play field")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)

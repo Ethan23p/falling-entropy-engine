@@ -77,6 +77,7 @@ impl GridGame {
             }
             self.brush(matter);
             if let Some(g) = self.grid.as_mut() {
+                scene.feed(g, self.phase);
                 g.pass(0);
             }
             self.phase += 1;
@@ -110,20 +111,8 @@ impl GridGame {
                 let a = (h & 0xffff) as f32 / 65536.0 * std::f32::consts::TAU;
                 let r = ((h >> 16) & 0xffff) as f32 / 65536.0 * ADD_SPREAD;
                 let p = Pos::new(q.x + a.cos() * r, q.y + a.sin() * r);
-                let (lo, hi) = g.physics.boundary;
-                if p.x <= lo.x || p.y <= lo.y || p.x >= hi.x || p.y >= hi.y {
-                    continue;
-                }
-                let home = g.nearest(p)[0];
-                if g.cells[home].boundary.is_some_and(|s| s.depth(p) < 0.0) {
-                    continue;
-                }
                 // Only where there's room: never inside another packet.
-                let crowded = g
-                    .within(home, 1)
-                    .iter()
-                    .any(|&j| g.cells[j].cached.iter().any(|q| q.position.distance(p) < 2.0 * v3::grid::RADIUS));
-                if crowded {
+                if !g.room_for(p, mass) {
                     continue;
                 }
                 let shade = (h >> 40) as u32 % 5;
@@ -177,7 +166,7 @@ impl GridGame {
         if debug {
             let scene = self.scene.map_or("", |s| s.name());
             let text = format!(
-                "v3.13 · grid · {scene} · {}×{} cells · {} packets · phase {} · surfaces took {:.1}",
+                "v3.15 · grid · {scene} · {}×{} cells · {} packets · phase {} · surfaces took {:.1}",
                 g.physics.columns,
                 g.physics.rows,
                 g.packets().len(),
@@ -187,10 +176,10 @@ impl GridGame {
             line(shapes, s, 0, &text, TEXT);
             let l = g.ledger;
             let ledger = format!(
-                "momentum: held {:.1} · granted {:.1} · spent moving {:.1} · surfaces took {:.1} · drift {:.3}",
+                "momentum: held {:.1} · granted {:.1} · burned {:.1} · surfaces took {:.1} · drift {:.3}",
                 g.momentum().length(),
                 l.granted.length(),
-                l.expended.length(),
+                l.burned.length(),
                 l.surfaces.length(),
                 l.drift.length()
             );
