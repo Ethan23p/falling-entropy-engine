@@ -138,7 +138,7 @@ impl Scene {
     pub fn intent(self) -> &'static str {
         match self {
             Scene::Falling => {
-                "Falling sand: a wide, short field with sand scattered over its top two rows, at rest. \
+                "Falling sand: a wide, short field with sand in four staggered rows near the top, at rest. \
                  Gravity pulls every packet down alike; the floor's boundary stops them."
             }
             Scene::Deflection => {
@@ -158,7 +158,7 @@ impl Scene {
             Scene::Falling => &[
                 "sand falls, faster as it goes",
                 "no packet crosses a boundary",
-                "every packet comes to the floor's row and rests there, pressing down, handing the floor nothing more",
+                "every packet comes down onto the floor or onto other sand and rests there, a pile a few packets deep, pressing down, handing the floor nothing more",
             ],
             Scene::Deflection => &[
                 "each packet leaves the floor at the angle it arrived at (steeper by its bounciness, 1 / mass)",
@@ -176,14 +176,14 @@ impl Scene {
     /// The phases the strip shows.
     pub fn times(self) -> &'static [u32] {
         match self {
-            Scene::Falling => &[0, 4, 8, 12, 20, 40, 80],
+            Scene::Falling => &[0, 4, 8, 12, 16, 40, 400, 800],
             Scene::Deflection => &[0, 1, 2, 3, 5, 8, 14],
             Scene::Collision => &[0, 6, 9, 12, 16, 24, 40],
         }
     }
 
     /// The scene's numbers for one snapshot: packets alive and destroyed, how many are past a hard
-    /// surface, their mean height above the floor's row, how many are on the floor's row, the fastest
+    /// surface, their mean height above the floor's row, how many have come down (within a few packets of the floor), the fastest
     /// speed, kinetic energy, the cells' energy, sideways momentum, the system's total energy, and
     /// the ledger's nudges and drift (all so far).
     pub fn measure(self, g: &Grid) -> Vec<(&'static str, f32)> {
@@ -191,7 +191,7 @@ impl Scene {
         let floor = (g.physics.rows - 1) as f32 * ROW;
         let n = ps.len().max(1) as f32;
         let height = ps.iter().map(|p| floor - p.position.y).sum::<f32>() / n;
-        let on_floor = ps.iter().filter(|p| floor - p.position.y < 0.5).count() as f32;
+        let on_floor = ps.iter().filter(|p| floor - p.position.y < 1.5).count() as f32;
         let speed = ps.iter().map(|p| p.velocity.length()).fold(0.0, f32::max);
         let kinetic: f32 = ps.iter().map(|p| 0.5 * p.mass as f32 * p.velocity.dot(p.velocity)).sum();
         vec![
@@ -199,7 +199,7 @@ impl Scene {
             ("destroyed", g.destroyed as f32),
             ("past", past(g) as f32),
             ("height", height),
-            ("floor", on_floor),
+            ("down", on_floor),
             ("fastest", speed),
             ("kinetic", kinetic),
             ("energy", g.energy()),
@@ -229,9 +229,9 @@ impl Scene {
                     drops.len() > 2 && drops[1] > drops[0],
                     format!("sand speeds up as it falls (first drops {:.2}, {:.2})", drops[0], drops[1]),
                 ));
-                let last = series.last().map(|(_, m)| (get(m, "floor"), get(m, "packets")));
-                let (floor, alive) = last.unwrap_or_default();
-                out.push((floor == alive, format!("{floor} of {alive} on the floor's row at the end")));
+                let last = series.last().map(|(_, m)| (get(m, "down"), get(m, "packets")));
+                let (down, alive) = last.unwrap_or_default();
+                out.push((down == alive, format!("{down} of {alive} came down to the floor or onto sand")));
                 // Once sand has settled, nothing should put energy in or take it out.
                 let quiet = |k: &str| {
                     let n = series.len();
@@ -369,14 +369,14 @@ mod tests {
             g.pass(0);
             assert!(inside(&g), "a packet crossed a boundary at phase {t}");
             assert_eq!(g.packets().len() + g.destroyed, start, "packets are kept or destroyed loudly");
-            let low = g.packets().iter().all(|p| g.cells[g.region(p.position)].row == floor);
+            let low = g.packets().iter().all(|p| g.cells[g.region(p.position)].row >= floor - 1);
             if low && landed.is_none() {
                 landed = Some(t);
             }
         }
         let speed = g.packets().iter().map(|p| p.velocity.x.abs()).fold(0.0, f32::max);
         println!(
-            "falling sand: {start} packets, all on the floor's row by phase {landed:?}; destroyed {}; cells' energy {:.2}; fastest sideways {speed:.3}",
+            "falling sand: {start} packets, all within the floor's two rows by phase {landed:?}; destroyed {}; cells' energy {:.2}; fastest sideways {speed:.3}",
             g.destroyed,
             g.energy()
         );
