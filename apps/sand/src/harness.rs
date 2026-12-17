@@ -144,6 +144,9 @@ fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
         match k.as_str() {
             "gravity" => p.gravity = *v,
             "capacity" => p.capacity = *v as usize,
+            "burn" => p.burn = *v,
+            "turn" => p.turn = *v,
+            "scatter" => p.scatter = *v,
             other => return Err(format!("no physics value `{other}`")),
         }
     }
@@ -265,12 +268,12 @@ fn strip(args: &[String]) -> Result<bool, String> {
             (Style::Note, a.note.clone()),
             (Style::Detail, {
                 let mut d = format!(
-                    "{}×{} cells · gravity {} · capacity {} · drag {}",
+                    "{}×{} cells · gravity {} · capacity {} · burn {}",
                     p.columns,
                     p.rows,
                     p.gravity,
                     p.capacity,
-                    v3::grid::DRAG
+                    v3::grid::BURN
                 );
                 if !a.set.is_empty() {
                     let set: Vec<String> = a.set.iter().map(|(k, v)| format!("{k}={v}")).collect();

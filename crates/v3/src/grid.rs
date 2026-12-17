@@ -44,13 +44,12 @@ pub const RADIUS: f32 = 0.25;
 /// light matter turns cheaply and stays restless.
 pub const TURN: f32 = 0.05;
 
-/// Drag: moving costs this share of the momentum that moved the packet, burned into its energy (the
-/// vacuum treated as air). Falling speeds up until drag burns gravity's grant: gravity / DRAG.
-pub const DRAG: f32 = 0.15;
-/// Burn per unit mass when momentum deflects or propagates: a packet keeps `1 - BURN × mass` of
-/// what comes back to it or is handed to it ([`keep`]). Light matter carries momentum on; heavy
-/// matter burns it.
-pub const BURN: f32 = 0.05;
+/// Burn, per unit mass: momentum burned into a packet's free energy. Each phase burns `BURN × mass`
+/// of the momentum the packet spent intending, moved or held back (so falling speeds up until that
+/// matches gravity's grant, and a jammed packet settles for a little momentum), and a halt keeps
+/// `1 - BURN × mass` ([`keep`]): off a surface that much comes back; between packets it is their
+/// restitution. Light matter carries momentum on; heavy matter burns it.
+pub const BURN: f32 = 0.1;
 /// Scatter: momentum propagated into a packet spreads in a cone instead of going straight on, the
 /// stronger the wider: it swings up to `SCATTER` radians either way (which way, by the hash of the
 /// two packets' positions and the phase), toward `SCATTER` as its strength passes `SCATTER_AT`. The
@@ -79,7 +78,7 @@ pub struct Packet {
     /// The direction the packet last spent its momentum in (unit length; zero before it ever
     /// held any): the joystick. Turning it costs momentum ([`TURN`]).
     pub heading: Pos,
-    /// Free energy the packet holds: the momentum it has burned so far (turning, drag, deflecting
+    /// Free energy the packet holds: the momentum it has burned so far (turning, moving, deflecting
     /// and propagating).
     pub energy: f32,
     pub colour: u32,
@@ -147,7 +146,7 @@ pub struct Feedback {
     /// The packets the packet could touch this phase, each a hard constraint: where each is now,
     /// where it's foreseen to end, and its mass. What the packet spends into one is transferred
     /// to it.
-    pub touching: Vec<(Pos, Pos, f32)>,
+    pub touching: Vec<(Pos, Pos, f32, Pos)>,
 }
 
 /// A hard surface: the line through `point` across `normal`, the unit direction of the boundary
@@ -223,9 +222,19 @@ pub struct Physics {
     /// Gravity: the strength of the gravity field, the change in a packet's velocity per phase as
     /// it travels down the field, whatever its mass.
     pub gravity: f32,
+    /// The rates of the losses, as shipped [`BURN`], [`TURN`], and the scatter cone
+    /// [`SCATTER`]; a scene may set them to 0 (billiard balls in space).
+    pub burn: f32,
+    pub turn: f32,
+    pub scatter: f32,
 }
 
 impl Physics {
+    /// The share of deflected or propagated momentum a packet of this mass keeps.
+    pub fn keep(&self, mass: f32) -> f32 {
+        (1.0 - self.burn * mass).max(0.0)
+    }
+
     /// A `columns` by `rows` lattice, its outer boundary half a spacing outside the outer cells.
     pub fn new(columns: u32, rows: u32) -> Physics {
         let max = Pos::new(columns as f32 - 0.5 + 0.5, (rows - 1) as f32 * ROW + 0.5);
@@ -236,6 +245,9 @@ impl Physics {
             capacity: crate::packet::CAPACITY,
             boundary: (Pos::new(-0.5, -0.5), max),
             gravity: 0.12,
+            burn: BURN,
+            turn: TURN,
+            scatter: SCATTER,
         }
     }
 }
@@ -254,7 +266,7 @@ pub struct Grid {
 }
 
 /// The momentum books, kept by the observer over passes (momentum, per its direction). Gravity
-/// grants momentum; the brush brings it in with the packets it places; drag and halts burn some
+/// grants momentum; the brush brings it in with the packets it places; moving and halts burn some
 /// into packets' energy; surfaces take what they deflect (what's refused into them, and what comes
 /// back pointing the other way); destroyed packets carry theirs off; and the packets hold the rest.
 /// What propagates between packets only changes holder (less its burn).
@@ -262,7 +274,7 @@ pub struct Grid {
 pub struct Ledger {
     pub granted: Pos,
     pub added: Pos,
-    /// Burned into packets' energy by drag and by halts (deflecting into packets, propagating).
+    /// Burned into packets' energy by moving and by halts (off surfaces, and exchanges between packets).
     pub burned: Pos,
     pub surfaces: Pos,
     /// Spent turning packets' headings (it became their free energy).
@@ -305,6 +317,11 @@ pub fn unit(v: Pos) -> Pos {
 /// to pay for the whole swing, all of it goes into swinging as far as it pays for. The momentum it
 /// holds after, its new heading, and what the turn cost (per unit mass).
 pub fn turn(held: Pos, heading: Pos, mass: f32) -> (Pos, Pos, f32) {
+    turn_at(TURN, held, heading, mass)
+}
+
+/// [`turn`] at a given rate.
+pub fn turn_at(rate: f32, held: Pos, heading: Pos, mass: f32) -> (Pos, Pos, f32) {
     let speed = held.length();
     let to = unit(held);
     if speed < 1e-9 {
@@ -313,7 +330,7 @@ pub fn turn(held: Pos, heading: Pos, mass: f32) -> (Pos, Pos, f32) {
     if heading.length() < 1e-9 {
         return (held, to, 0.0);
     }
-    let cost = TURN * mass * (to - heading).length();
+    let cost = rate * mass * (to - heading).length();
     if speed >= cost {
         (to * (speed - cost), to, cost)
     } else {
@@ -640,7 +657,7 @@ impl Grid {
                 let touching = near
                     .iter()
                     .filter(|(q, _)| !same(p, q) && (q.position - p.position).length() <= reach)
-                    .map(|(q, end)| (q.position, *end, q.mass))
+                    .map(|(q, end)| (q.position, *end, q.mass, q.velocity))
                     .collect();
                 out.push(Feedback {
                     position: p.position,
@@ -690,7 +707,7 @@ impl Grid {
     /// it holds; swinging its heading to where that points costs momentum ([`turn`]). It intends to
     /// move by all it holds (at most max speed), and moves as far as its hard constraints allow
     /// (never closer into a packet than it is, nor closer than touching where that one is foreseen
-    /// to end; never past a surface); drag burns [`DRAG`] of the momentum that moved it. A halt
+    /// to end; never past a surface); moving burns [`BURN`] × mass of the momentum that moved it. A halt
     /// refuses, along the constraint's normal only (movement along it goes ahead), all the packet
     /// holds past what moved: off a surface it comes back deflected, pointing away; against a packet
     /// it splits by mass like an elastic collision, part deflected back, part propagated into that
@@ -707,13 +724,13 @@ impl Grid {
                 turned: zero,
                 burned: zero,
                 taken: Vec::new(),
-                transfers: Vec::new(),
+                contacts: Vec::new(),
             };
         }
         let mut held = p.velocity;
         let mut pulled = 0.0;
         let mut surfaces = Vec::new();
-        let mut touching: Vec<(Pos, Pos, f32)> = Vec::new();
+        let mut touching: Vec<(Pos, Pos, f32, Pos)> = Vec::new();
         for i in self.nearest(p.intention) {
             // Feedback depends only on the packet's state, so packets in the same state get the
             // same feedback from a cell: take that cell's feedback for this state once.
@@ -735,19 +752,17 @@ impl Grid {
         // What gravity's grant cancelled of what the packet held (or the other way round).
         let cancelled = (p.velocity.length() + pulled - held.length()).max(0.0) * mass;
         // Turning the joystick to where the momentum now points costs momentum, by mass.
-        let (turned, heading, cost) = turn(held, p.heading, mass);
+        let (turned, heading, cost) = turn_at(self.physics.turn, held, p.heading, mass);
         let turn_burn = (held - turned) * mass;
         let held = turned;
         let travel = spend(held);
-        // Past max speed a packet holds more than one phase's travel: a halt refuses all of it.
-        let whole = if travel.length() > 1e-9 { held.length() / travel.length() } else { 1.0 };
         let mut at = p.position + travel;
         // The constraints, each a half-plane the packet keeps to; what each holds back is what it
         // refuses. Taken in turn a few times over, so they settle together.
         let mut into_packets = vec![Pos::new(0.0, 0.0); touching.len()];
         let mut into_surfaces = vec![Pos::new(0.0, 0.0); surfaces.len()];
         for _ in 0..4 {
-            for (k, &(_, end, _)) in touching.iter().enumerate() {
+            for (k, &(_, end, _, _)) in touching.iter().enumerate() {
                 let apart = p.position - end;
                 let now = apart.length();
                 if now < 1e-6 {
@@ -768,64 +783,53 @@ impl Grid {
                 }
             }
         }
-        let moved = at - p.position;
-        // Drag on the momentum that moved it.
-        let drag = moved * DRAG;
+        // Burn on the momentum it spent intending, whether the move went ahead or was held back.
+        let drag = travel * (self.physics.burn * mass).min(1.0);
         let mut velocity = held - drag;
-        let mut burned = drag * mass;
+        let burned = drag * mass;
         let mut energy = drag.length() * mass;
         let mut taken = Vec::new();
-        let keep_p = keep(mass);
-        for (k, &(i, _)) in surfaces.iter().enumerate() {
-            let refused = into_surfaces[k] * whole;
-            if refused.length() < 1e-9 {
-                continue;
+        let keep_p = self.physics.keep(mass);
+        // A halt off a surface (or slate) refuses all the packet holds into it: the whole of its
+        // momentum along the surface's normal, which comes back reflected (less the burn). Each
+        // surface met reflects what the last left, so a corner of two turns the packet twice and
+        // takes nothing more than the two bounces.
+        let mut bounce = |velocity: &mut Pos, into: Pos| -> Option<Pos> {
+            let len = into.length();
+            if len < 1e-9 {
+                return None;
             }
+            let n = into * (1.0 / len);
+            let c = velocity.dot(n);
+            if c <= 0.0 {
+                return None;
+            }
+            let refused = n * c;
             let back = refused * -keep_p;
-            velocity = velocity - refused + back;
-            taken.push((i, (refused - back) * mass));
-            energy += refused.length() * (1.0 - keep_p) * mass;
+            *velocity = *velocity - refused + back;
+            energy += c * (1.0 - keep_p) * mass;
+            Some((refused - back) * mass)
+        };
+        for (k, &(i, _)) in surfaces.iter().enumerate() {
+            if let Some(t) = bounce(&mut velocity, into_surfaces[k]) {
+                taken.push((i, t));
+            }
         }
-        let mut transfers = Vec::new();
-        for (k, &(q, _, mq)) in touching.iter().enumerate() {
-            let refused = into_packets[k] * whole;
-            if refused.length() < 1e-9 {
-                continue;
-            }
+        let mut contacts = Vec::new();
+        for (k, &(q, _, mq, vq)) in touching.iter().enumerate() {
             if is_static(mq) {
-                // Into slate: the split at its limit, all of it comes back (less the burn), and the
-                // slate's cell takes the change, as a surface's does.
-                let back = refused * -keep_p;
-                velocity = velocity - refused + back;
-                taken.push((self.nearest(q)[0], (refused - back) * mass));
-                energy += refused.length() * (1.0 - keep_p) * mass;
+                // Into slate: as off a surface, all of it comes back (less the burn), and the
+                // slate's cell takes the change.
+                if let Some(t) = bounce(&mut velocity, into_packets[k]) {
+                    taken.push((self.nearest(q)[0], t));
+                }
                 continue;
             }
-            let mq = mq.max(MASS_FLOOR);
-            // Per unit of this packet's mass: what comes back, and what goes on.
-            let back = refused * ((mass - mq) / (mass + mq));
-            let on = refused * (2.0 * mq / (mass + mq));
-            let (kept_back, kept_on) = (back * keep_p, on * keep(mq));
-            burned = burned + (refused - kept_back - kept_on) * mass;
-            energy += ((back - kept_back).length() + (on - kept_on).length()) * mass;
-            // Scatter: the propagated part swings within a cone, the stronger the wider; this packet
-            // takes the opposite of the sideways part it gains.
-            let strength = kept_on.length() * mass / mq;
-            let h = crate::packet::splitmix(
-                (p.position.x.to_bits() as u64) << 32
-                    ^ q.x.to_bits() as u64
-                    ^ (q.y.to_bits() as u64) << 16
-                    ^ (p.position.y.to_bits() as u64) << 8
-                    ^ (p.phase as u64) << 48,
-            );
-            let side = (h & 0xffff) as f32 / 32768.0 - 1.0;
-            let angle = SCATTER * strength / (strength + SCATTER_AT) * side;
-            let (sin, cos) = angle.sin_cos();
-            let swung = Pos::new(kept_on.x * cos - kept_on.y * sin, kept_on.x * sin + kept_on.y * cos);
-            let sideways = swung - kept_on;
-            let kept_on = swung;
-            velocity = velocity - refused + kept_back - sideways;
-            transfers.push((q, kept_on * (mass / mq)));
+            // A packet it ran into and is closing on: a candidate for an exchange (see `pass`).
+            let closing = (p.velocity - vq).dot(unit(q - p.position));
+            if into_packets[k].length() > 1e-9 && closing > 0.0 {
+                contacts.push((q, mq, vq));
+            }
         }
         let packet = Packet {
             phase: p.phase + 1,
@@ -833,7 +837,7 @@ impl Grid {
             energy: p.energy + cost * mass + energy,
             ..Packet::new(p.mass, at, velocity, p.colour)
         };
-        Stepped { packet, cancelled, granted, turned: turn_burn, burned, taken, transfers }
+        Stepped { packet, cancelled, granted, turned: turn_burn, burned, taken, contacts }
     }
 
     /// One phase of the update cycle, for every cell: give feedback, step packets (each takes up
@@ -856,33 +860,72 @@ impl Grid {
         }
         let mut stepped = Vec::with_capacity(steps.len());
         let mut taken = vec![0.0; self.cells.len()];
-        // Transfers by the state they're aimed at; each sending state counted once (packets in the
-        // same state are one as far as anyone can tell).
+        // Contacts both ways: a packet met another if either ran into the other, closing.
         let key = |p: Pos| (p.x.to_bits(), p.y.to_bits());
-        let mut aimed: HashMap<Key, Vec<(Key, Pos)>> = HashMap::new();
+        let mut contacts: HashMap<Key, Vec<(Pos, f32, Pos, f32)>> = HashMap::new();
         for (from, o) in &steps {
-            for &(to, r) in &o.transfers {
-                let list = aimed.entry(key(to)).or_default();
-                if !list.iter().any(|(f, _)| *f == key(from.position)) {
-                    list.push((key(from.position), r));
+            for &(q, mq, vq) in &o.contacts {
+                let n = unit(q - from.position);
+                let closing = (from.velocity - vq).dot(n);
+                for (a, b, mb, vb) in [
+                    (*from, q, mq, vq),
+                    (Packet { position: q, mass: mq, velocity: vq, ..*from }, from.position, from.mass, from.velocity),
+                ] {
+                    let list = contacts.entry(key(a.position)).or_default();
+                    if !list.iter().any(|c| key(c.0) == key(b)) {
+                        list.push((b, mb, vb, closing));
+                    }
                 }
             }
         }
+        // Each packet's velocity out of its own step, by its position.
+        let after: HashMap<Key, Pos> = steps.iter().map(|(p, o)| (key(p.position), o.packet.velocity)).collect();
+        // Each packet's strongest contact (fastest closing; ties to the lower position).
+        let best = |at: Pos| -> Option<(Pos, f32, Pos, f32)> {
+            contacts
+                .get(&key(at))?
+                .iter()
+                .copied()
+                .max_by(|x, y| x.3.total_cmp(&y.3).then_with(|| key(y.0).cmp(&key(x.0))))
+        };
         for (p, s) in &steps {
             let mut q = s.packet;
-            let mut got = zero;
-            let mut sizes = 0.0;
-            for &(f, r) in aimed.get(&key(p.position)).into_iter().flatten() {
-                if f != key(p.position) {
-                    got = got + r;
-                    sizes += r.length();
+            // Two packets that are each other's strongest contact exchange momentum like billiard
+            // balls: along the line between them, by how fast they close, split by mass, nothing
+            // cancelling. One exchange per packet per phase, so every exchange is a whole collision
+            // of two (several at once would hand out more than either had); the rest wait their
+            // turn. Restitution is what both keep; what it holds back burns into their energy. The
+            // line swings within the scatter cone, the same for both (the hash is of the pair).
+            if let Some((b, mb, vb, closing)) = best(p.position).filter(|_| !is_static(p.mass))
+                && best(b).is_some_and(|c| key(c.0) == key(p.position))
+            {
+                let (ma, mb) = (p.mass.max(MASS_FLOOR), mb.max(MASS_FLOOR));
+                let e = (self.physics.keep(ma) + self.physics.keep(mb)) * 0.5;
+                let (lo, hi) = if key(p.position) < key(b) { (p.position, b) } else { (b, p.position) };
+                let h = crate::packet::splitmix(
+                    (lo.x.to_bits() as u64) << 32
+                        ^ lo.y.to_bits() as u64
+                        ^ (hi.x.to_bits() as u64) << 16
+                        ^ (hi.y.to_bits() as u64) << 48
+                        ^ p.phase as u64,
+                );
+                let side = (h & 0xffff) as f32 / 32768.0 - 1.0;
+                // The same line seen from both ends: from the lower packet to the higher.
+                let line = unit(hi - lo);
+                let angle = self.physics.scatter * closing / (closing + SCATTER_AT) * side;
+                let (sin, cos) = angle.sin_cos();
+                let line = Pos::new(line.x * cos - line.y * sin, line.x * sin + line.y * cos);
+                let toward = if key(p.position) < key(b) { line } else { line * -1.0 };
+                // How fast they close along the swung line, as each comes out of its own
+                // step (off any surface it met this phase).
+                let vb = after.get(&key(b)).copied().unwrap_or(vb);
+                let c = (q.velocity - vb).dot(toward);
+                if c > 0.0 {
+                    q.velocity = q.velocity - toward * ((1.0 + e) * mb / (ma + mb) * c);
+                    q.energy += 0.5 * (1.0 - e) * ma * mb / (ma + mb) * c;
                 }
             }
             cancelled += s.cancelled;
-            if sizes > 0.0 && !is_static(q.mass) {
-                cancelled += (q.velocity.length() + sizes - (q.velocity + got).length()).max(0.0) * q.mass;
-            }
-            q.velocity = q.velocity + got;
             q.intention = q.position + spend(q.velocity);
             granted = granted + s.granted;
             turned = turned + s.turned;
@@ -934,7 +977,8 @@ struct Stepped {
     turned: Pos,
     burned: Pos,
     taken: Vec<(usize, Pos)>,
-    transfers: Vec<(Pos, Pos)>,
+    /// The packets it ran into while closing on them: (position, mass, velocity).
+    contacts: Vec<(Pos, f32, Pos)>,
 }
 
 /// Whether two packets are in the same state (packets carry no identity: this is how a packet
@@ -1015,9 +1059,9 @@ mod tests {
         assert_eq!(stepped.len(), 2);
         assert_eq!(g.packets().len(), 2);
         for p in stepped {
-            // Gravity grants both the same; each moves by it, and drag burns DRAG of it.
+            // Gravity grants both the same; each moves by it, and moving burns BURN × mass of it.
             let g0 = g.physics.gravity;
-            assert!((p.velocity.y - (1.0 - DRAG) * g0).abs() < 1e-5 && p.velocity.x.abs() < 1e-5, "{p:?}");
+            assert!((p.velocity.y - (1.0 - BURN * p.mass) * g0).abs() < 1e-5 && p.velocity.x.abs() < 1e-5, "{p:?}");
             assert_eq!(p.phase, 1);
         }
     }
