@@ -120,10 +120,7 @@ impl GridGame {
                 }
                 let shade = (h >> 40) as u32 % 5;
                 let sand = Packet::new(SAND, p, Pos::new(0.0, 0.0), shade_of(shade));
-                // A stamp into the cell whose region holds the spot, as its own cache would take it.
-                let cell = &mut g.cells[home];
-                if cell.cached.len() < g.physics.capacity {
-                    cell.cached.push(Packet { phase: cell.phase, ..sand });
+                if g.stamp(sand) {
                     stamped = true;
                 } else {
                     g.destroyed += 1;
@@ -180,8 +177,18 @@ impl GridGame {
                 g.energy()
             );
             line(shapes, s, 0, &text, TEXT);
+            let l = g.ledger;
+            let ledger = format!(
+                "energy: total {:.1} · brought in by the brush {:.1} · by overlap nudges {:.2} · drift {:.2} · carried off {:.1}",
+                g.total_energy(),
+                l.added,
+                l.nudged,
+                l.drift,
+                l.destroyed
+            );
+            line(shapes, s, 1, &ledger, TEXT);
             if g.destroyed > 0 {
-                line(shapes, s, 1, &format!("{} packets destroyed: a cell overflowed", g.destroyed), LOUD);
+                line(shapes, s, 2, &format!("{} packets destroyed: a cell overflowed", g.destroyed), LOUD);
             }
         }
     }
