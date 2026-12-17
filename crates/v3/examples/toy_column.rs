@@ -1,6 +1,6 @@
 //! The toy column as an SVG strip: packets' heights over the phases (a space-time picture), and the
 //! momentum each holds (drawn pointing the way it points: up is up). `cargo run -p v3 --release --example toy_column -- OUT.svg`
-use v3::toy::{Column, GRAVITY, RADIUS};
+use v3::toy::{Column, GRAVITY, RADIUS, SAND, WATER};
 
 fn panel(title: &str, start: &[(f32, f32)], phases: u32, view: f32, ox: f32) -> String {
     draw(title, Column::thrown(20.0, start), phases, (0.0, view), ox, "height")
@@ -75,7 +75,7 @@ fn draw(title: &str, mut c: Column, phases: u32, view: (f32, f32), ox: f32, alon
     }
     let rest: Vec<String> = c.packets.iter().map(|p| format!("{:.2}", p.height)).collect();
     s += &format!(
-        "<text x='{}' y='{}' font-size='12' font-family='sans-serif' fill='#e2e8f0'>after {phases} phases: resting at {}</text><text x='{}' y='{}' font-size='12' font-family='sans-serif' fill='#e2e8f0'>granted {:.2} + thrown {:.2} = moved {:.2} + boundary {:.2} + held {:.2}</text>",
+        "<text x='{}' y='{}' font-size='12' font-family='sans-serif' fill='#e2e8f0'>after {phases} phases: resting at {}</text><text x='{}' y='{}' font-size='12' font-family='sans-serif' fill='#e2e8f0'>granted {:.2} + thrown {:.2} = burned {:.2} + boundary {:.2} + held {:.2}</text>",
         ox + 40.0,
         top + h + 178.0,
         rest.join(", "),
@@ -83,7 +83,7 @@ fn draw(title: &str, mut c: Column, phases: u32, view: (f32, f32), ox: f32, alon
         top + h + 196.0,
         c.granted,
         thrown,
-        c.expended,
+        c.burned,
         c.boundary,
         c.held()
     );
@@ -113,10 +113,32 @@ fn strip(out: &str) {
     println!("wrote {out}");
 }
 
+/// Thrown down onto a stack of five: the pulse goes down, reflects, and comes back up.
+fn stacks(out: &str) {
+    let mut s = String::from(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='2370' height='600'><rect width='2370' height='600' fill='#111827'/>",
+    );
+    let at = |mass: f32, v: f32| {
+        let mut at: Vec<(f32, f32, f32)> = (0..5).map(|k| ((1.0 + 2.0 * k as f32) * RADIUS, 0.0, mass)).collect();
+        at.push((5.0, v, mass));
+        Column::made(20.0, &at)
+    };
+    s += &draw("water stack, one thrown on at 8: comes back up", at(WATER, 8.0), 40, (0.0, 12.0), 0.0, "height");
+    s += &draw("sand stack, one thrown on at 8: absorbs more", at(SAND, 8.0), 40, (0.0, 12.0), 590.0, "height");
+    s += &draw("water stack, thrown on at 4: a little hop", at(WATER, 4.0), 40, (0.0, 6.0), 1180.0, "height");
+    s += &draw("sand stack, thrown on at 4: absorbed", at(SAND, 4.0), 40, (0.0, 6.0), 1770.0, "height");
+    s += "</svg>";
+    std::fs::write(out, s).unwrap();
+    println!("wrote {out}");
+}
+
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| "toy_column.svg".into());
     if std::env::args().nth(2).as_deref() == Some("strip") {
         return strip(&out);
+    }
+    if std::env::args().nth(2).as_deref() == Some("stack") {
+        return stacks(&out);
     }
     let mut s = String::from(
         "<svg xmlns='http://www.w3.org/2000/svg' width='2370' height='600'><rect width='2370' height='600' fill='#111827'/>",
