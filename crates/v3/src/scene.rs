@@ -258,6 +258,7 @@ impl Scene {
             physics.burn = 0.0;
             physics.turn = 0.0;
             physics.scatter = 0.0;
+            physics.still = 0.0;
         }
         physics
     }
@@ -333,7 +334,7 @@ impl Scene {
                 "sand drains through the leak in a stream and piles on the floor below",
             ],
             Scene::Pour => &[
-                "the sand piles under the pour and spreads (nothing yet gives it grip, so the pile may flatten)",
+                "the sand piles under the pour into a cone (heavy packets are content with small nudges)",
                 "the pile holds still once the pour stops",
             ],
             Scene::Pool => &[
