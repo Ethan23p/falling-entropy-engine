@@ -5,10 +5,12 @@
 //!   comes to rest on the floor, never crossing a boundary.
 //! - **Deflection:** sand packets at rest, launched by a godlike impulse toward the floor at
 //!   different angles, side by side: each deflects off the boundary at the angle it arrived at.
+//! - **Collision:** sand packets meeting sand packets with gravity off: head on, one into one at
+//!   rest, glancing, and one into a resting row: contact passes momentum between them, conserved.
 
 use crate::Pos;
 use crate::colour::PALETTE;
-use crate::grid::{Grid, Packet, Physics, SAND};
+use crate::grid::{Grid, Packet, Physics, RADIUS, SAND};
 use crate::packet::splitmix;
 use crate::physics::ROW;
 
@@ -19,15 +21,17 @@ pub const SAND_COLOUR: u32 = 0xe0a030;
 pub enum Scene {
     Falling,
     Deflection,
+    Collision,
 }
 
 impl Scene {
-    pub const ALL: [Scene; 2] = [Scene::Falling, Scene::Deflection];
+    pub const ALL: [Scene; 3] = [Scene::Falling, Scene::Deflection, Scene::Collision];
 
     pub fn name(self) -> &'static str {
         match self {
             Scene::Falling => "Falling sand",
             Scene::Deflection => "Deflection",
+            Scene::Collision => "Collision",
         }
     }
 
@@ -36,6 +40,7 @@ impl Scene {
         match self {
             Scene::Falling => (48, 14),
             Scene::Deflection => (30, 12),
+            Scene::Collision => (24, 10),
         }
     }
 
@@ -44,6 +49,7 @@ impl Scene {
         match self {
             Scene::Falling => None,
             Scene::Deflection => Some(150),
+            Scene::Collision => Some(120),
         }
     }
 
@@ -51,11 +57,17 @@ impl Scene {
     pub fn packets(self) -> Vec<Packet> {
         let (columns, _) = self.size();
         match self {
+            // Four staggered rows near the top, a packet's width or more apart (packets touch
+            // now, so none starts inside another), each shaken a little off its place.
             Scene::Falling => (0..columns * 6)
                 .map(|k| {
                     let h = splitmix(0x5a4d_0000 + k as u64);
                     let (a, b) = ((h & 0xffff) as f32 / 65536.0, ((h >> 16) & 0xffff) as f32 / 65536.0);
-                    let at = Pos::new(0.5 + a * (columns as f32 - 2.0), 0.3 + b * 2.0 * ROW);
+                    let per_row = columns * 6 / 4;
+                    let (r, c) = ((k / per_row) as f32, (k % per_row) as f32);
+                    let spacing = (columns as f32 - 2.0) / per_row as f32;
+                    let x = 0.6 + (c + 0.5 * (r % 2.0)) * spacing + (a - 0.5) * (spacing - 2.0 * RADIUS);
+                    let at = Pos::new(x, 0.3 + r * 2.0 * RADIUS + (b - 0.5) * 0.02);
                     Packet::new(SAND, at, Pos::new(0.0, 0.0), sand_shade(h >> 32))
                 })
                 .collect(),
@@ -70,13 +82,41 @@ impl Scene {
                     at.launched(Pos::new(a.sin(), a.cos()) * (LAUNCH_SPEED * SAND as f32))
                 })
                 .collect(),
+            Scene::Collision => {
+                let sand = |x: f32, y: f32, vx: f32, k: usize| {
+                    Packet::new(SAND, Pos::new(x, y), Pos::new(0.0, 0.0), PALETTE[k % PALETTE.len()])
+                        .launched(Pos::new(vx * SAND as f32, 0.0))
+                };
+                let row = |r: f32| 1.2 + r * 2.0 * ROW;
+                vec![
+                    // Head on.
+                    sand(5.0, row(0.0), 0.4, 0),
+                    sand(11.0, row(0.0), -0.4, 1),
+                    // Into one at rest.
+                    sand(4.0, row(1.0), 0.6, 2),
+                    sand(10.0, row(1.0), 0.0, 3),
+                    // Glancing: half a radius off the line between them.
+                    sand(4.0, row(2.0) - 0.5 * RADIUS, 0.6, 4),
+                    sand(10.0, row(2.0), 0.0, 0),
+                    // Into a resting row, touching.
+                    sand(4.0, row(3.0), 0.6, 1),
+                    sand(10.0, row(3.0), 0.0, 2),
+                    sand(10.0 + 2.0 * RADIUS, row(3.0), 0.0, 3),
+                    sand(10.0 + 4.0 * RADIUS, row(3.0), 0.0, 4),
+                ]
+            }
         }
     }
 
     /// The scene's physics, as shipped.
     pub fn physics(self) -> Physics {
         let (columns, rows) = self.size();
-        Physics::new(columns, rows)
+        let mut physics = Physics::new(columns, rows);
+        if self == Scene::Collision {
+            // Gravity off, so contact alone moves momentum around.
+            physics.gravity = 0.0;
+        }
+        physics
     }
 
     /// The scene at its start: the lattice with its packets cached.
@@ -105,6 +145,10 @@ impl Scene {
                 "Deflection: sand packets at rest a little above the floor, each launched by a godlike \
                  impulse toward the floor at a different angle (0 to 88 degrees from straight down)."
             }
+            Scene::Collision => {
+                "Collision: sand packets meeting sand packets, gravity off. Rows, top to bottom: head on; \
+                 one into one at rest; glancing; one into a resting row of three."
+            }
         }
     }
 
@@ -121,6 +165,11 @@ impl Scene {
                 "along the surface, velocity is kept",
                 "no packet crosses a boundary; the energy lost goes to the floor's cells",
             ],
+            Scene::Collision => &[
+                "packets push back on each other like a surface, sharing momentum by mass: it's conserved",
+                "equal masses at bounciness 1/2: the one at rest leaves at 3/4 of the speed it was hit with",
+                "energy only changes holder: movement plus the cells' energy holds steady",
+            ],
         }
     }
 
@@ -129,12 +178,14 @@ impl Scene {
         match self {
             Scene::Falling => &[0, 4, 8, 12, 20, 40, 80],
             Scene::Deflection => &[0, 1, 2, 3, 5, 8, 14],
+            Scene::Collision => &[0, 6, 9, 12, 16, 24, 40],
         }
     }
 
     /// The scene's numbers for one snapshot: packets alive and destroyed, how many are past a hard
     /// surface, their mean height above the floor's row, how many are on the floor's row, the fastest
-    /// speed, kinetic energy, and the cells' energy.
+    /// speed, kinetic energy, the cells' energy, sideways momentum, the system's total energy, and
+    /// the ledger's nudges and drift (all so far).
     pub fn measure(self, g: &Grid) -> Vec<(&'static str, f32)> {
         let ps = g.packets();
         let floor = (g.physics.rows - 1) as f32 * ROW;
@@ -152,6 +203,10 @@ impl Scene {
             ("fastest", speed),
             ("kinetic", kinetic),
             ("energy", g.energy()),
+            ("momentum", ps.iter().map(|p| p.mass as f32 * p.velocity.x).sum()),
+            ("total", g.total_energy()),
+            ("nudged", g.ledger.nudged),
+            ("drift", g.ledger.drift),
         ]
     }
 
@@ -177,6 +232,32 @@ impl Scene {
                 let last = series.last().map(|(_, m)| (get(m, "floor"), get(m, "packets")));
                 let (floor, alive) = last.unwrap_or_default();
                 out.push((floor == alive, format!("{floor} of {alive} on the floor's row at the end")));
+                // Once sand has settled, nothing should put energy in or take it out.
+                let quiet = |k: &str| {
+                    let n = series.len();
+                    (get(&series[n - 1].1, k) - get(&series[n - 2].1, k)).abs()
+                };
+                let (nudge, drift) = (quiet("nudged"), quiet("drift"));
+                out.push((
+                    nudge < 0.01 && drift < 0.01,
+                    format!("settled, the ledger is quiet: over the last snapshots nudges put in {nudge:.4}, drift {drift:.4}"),
+                ));
+            }
+            Scene::Collision => {
+                let start = &series[0].1;
+                let before_walls: Vec<_> = series.iter().filter(|(t, _)| *t <= 16).collect();
+                let m0 = get(start, "momentum");
+                out.push((
+                    before_walls.iter().all(|(_, m)| (get(m, "momentum") - m0).abs() < 1e-3),
+                    format!("momentum is conserved until packets reach the walls (sideways momentum {m0:.2})"),
+                ));
+                let total = |m: &Vec<(&'static str, f32)>| get(m, "kinetic") + get(m, "energy");
+                let e0 = total(start);
+                let worst = series.iter().map(|(_, m)| (total(m) - e0).abs()).fold(0.0, f32::max);
+                out.push((
+                    worst < 0.01 * e0,
+                    format!("movement + cells' energy holds at {e0:.3} (off by at most {worst:.4})"),
+                ));
             }
             Scene::Deflection => {
                 for d in deflections() {
