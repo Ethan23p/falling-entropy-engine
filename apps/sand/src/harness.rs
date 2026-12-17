@@ -83,7 +83,14 @@ struct StripArgs {
 }
 
 fn slug(scene: Scene) -> String {
-    scene.name().to_lowercase().replace(' ', "-")
+    let words: Vec<String> = scene
+        .name()
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect();
+    words.join("-")
 }
 
 fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
@@ -126,7 +133,11 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
             "all" => a.scenes.extend(Scene::ALL),
             name if !name.starts_with("--") => {
                 let known: Vec<String> = Scene::ALL.into_iter().map(slug).collect();
-                let found = Scene::ALL.into_iter().find(|&s| slug(s).contains(&name.to_lowercase()));
+                let name = name.to_lowercase();
+                let found = Scene::ALL
+                    .into_iter()
+                    .find(|&s| slug(s) == name)
+                    .or_else(|| Scene::ALL.into_iter().find(|&s| slug(s).contains(&name)));
                 a.scenes.push(found.ok_or(format!("no scene `{name}`; scenes: {}", known.join(", ")))?);
             }
             other => return Err(format!("unknown option `{other}`")),

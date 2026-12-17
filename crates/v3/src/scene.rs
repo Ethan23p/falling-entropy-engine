@@ -42,11 +42,23 @@ pub enum Scene {
     Pool,
     Silo,
     Billiards,
+    /// A clump of sand of the given mass fired down into a wide pool of water.
+    Drop(u16),
 }
 
 impl Scene {
-    pub const ALL: [Scene; 7] =
-        [Scene::Falling, Scene::Deflection, Scene::Collision, Scene::Pour, Scene::Pool, Scene::Silo, Scene::Billiards];
+    pub const ALL: [Scene; 10] = [
+        Scene::Falling,
+        Scene::Deflection,
+        Scene::Collision,
+        Scene::Pour,
+        Scene::Pool,
+        Scene::Silo,
+        Scene::Billiards,
+        Scene::Drop(2),
+        Scene::Drop(10),
+        Scene::Drop(50),
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -57,6 +69,10 @@ impl Scene {
             Scene::Pool => "Sand into pool",
             Scene::Silo => "Silo",
             Scene::Billiards => "Billiards",
+            Scene::Drop(2) => "Drop, mass 2",
+            Scene::Drop(10) => "Drop, mass 10",
+            Scene::Drop(50) => "Drop, mass 50",
+            Scene::Drop(_) => "Drop",
         }
     }
 
@@ -70,6 +86,7 @@ impl Scene {
             Scene::Pool => (12, 18),
             Scene::Silo => (32, 14),
             Scene::Billiards => (16, 10),
+            Scene::Drop(_) => (24, 16),
         }
     }
 
@@ -80,6 +97,7 @@ impl Scene {
             Scene::Deflection => Some(90),
             Scene::Collision => Some(60),
             Scene::Pour | Scene::Pool | Scene::Silo | Scene::Billiards => Some(450),
+            Scene::Drop(_) => Some(200),
         }
     }
 
@@ -199,12 +217,14 @@ impl Scene {
                 }
                 out
             }
-            // A narrow, deep pool of water, ten packets deep across the floor, packed where there's room.
-            Scene::Pool => {
+            // A narrow, deep pool of water, ten packets deep across the floor, packed where there's room;
+            // the drop's pool is wide and eight deep.
+            Scene::Pool | Scene::Drop(_) => {
+                let depth = if self == Scene::Pool { POOL_DEPTH } else { DROP_DEPTH };
                 let mut g = Grid::new(self.physics());
                 let (lo, hi) = g.physics.boundary;
                 let mut out = Vec::new();
-                for r in 0..POOL_DEPTH {
+                for r in 0..depth {
                     let y = hi.y - 0.3 - r as f32 * 0.5;
                     let mut x = lo.x + 0.3 + if r % 2 == 1 { 0.27 } else { 0.0 };
                     let mut k = 0u64;
@@ -227,6 +247,22 @@ impl Scene {
 
     /// What the scene pours in at this phase, wherever there's room (a scene's own brush).
     pub fn feed(self, g: &mut Grid, phase: u32) {
+        if let Scene::Drop(mass) = self {
+            // At phase 60 (the pool has settled), a clump of seven fired straight down from the top middle.
+            if phase == 60 {
+                let centre = Pos::new(g.physics.columns as f32 / 2.0, 1.0);
+                let mut at = vec![centre];
+                for k in 0..6 {
+                    let a = k as f32 * std::f32::consts::PI / 3.0;
+                    at.push(centre + Pos::new(a.cos(), a.sin()) * (2.0 * RADIUS + 0.02));
+                }
+                for (k, p) in at.into_iter().enumerate() {
+                    let h = splitmix(0xd509_0000 + k as u64);
+                    g.stamp(Packet::new(mass as f32, p, Pos::new(0.0, DROP_SPEED), sand_shade(h)));
+                }
+            }
+            return;
+        }
         let (from, to) = match self {
             Scene::Pour => (0, 240),
             Scene::Pool => (20, 200),
@@ -282,6 +318,10 @@ impl Scene {
     /// What the scene is for, in a sentence or two: the header of its strip.
     pub fn intent(self) -> &'static str {
         match self {
+            Scene::Drop(_) => {
+                "Drop: a wide pool of water eight packets deep; at phase 60, once it has settled, a clump of seven sand packets of this \
+                 scene's mass is fired straight down into it from the top middle at 6 cells per phase."
+            }
             Scene::Falling => {
                 "Falling sand: a wide, short field with sand in four staggered rows near the top, at rest. \
                  Gravity pulls every packet down alike; the floor's boundary stops them."
@@ -315,6 +355,11 @@ impl Scene {
     /// What good looks like.
     pub fn expect(self) -> &'static [&'static str] {
         match self {
+            Scene::Drop(_) => &[
+                "the heavy sand bears down on the water and hands it nearly all of its momentum",
+                "watch what the water does with it: spreads it evenly, channels it, or sends out a wavefront",
+                "no packet crosses a boundary",
+            ],
             Scene::Falling => &[
                 "sand speeds up as it falls, until drag burns what gravity grants each phase",
                 "no packet crosses a boundary",
@@ -353,6 +398,7 @@ impl Scene {
     /// The phases the strip shows.
     pub fn times(self) -> &'static [u32] {
         match self {
+            Scene::Drop(_) => &[0, 60, 62, 64, 66, 68, 72, 78, 86, 100, 130, 199],
             Scene::Falling => &[0, 4, 8, 12, 16, 40, 400, 800],
             Scene::Deflection => &[0, 2, 4, 6, 8, 12, 20, 40],
             Scene::Collision => &[0, 2, 4, 5, 6, 8, 12, 20, 40],
@@ -406,6 +452,12 @@ impl Scene {
                     as f32,
             ));
         }
+        if let Scene::Drop(mass) = self {
+            out.push(("sand", of(mass as f32)));
+            let water = || ps.iter().filter(|p| p.mass == WATER);
+            out.push(("stirred", water().map(|p| 0.5 * p.mass * p.velocity.dot(p.velocity)).sum()));
+            out.push(("water", of(WATER)));
+        }
         if self == Scene::Pool {
             out.push(("sand", of(SAND)));
             // How far the sand has got into the water: the share of sand below the water's mean
@@ -431,6 +483,7 @@ impl Scene {
             (series.iter().all(|(_, m)| get(m, "past") == 0.0), "no packet is past a hard surface".to_string()),
         ];
         match self {
+            Scene::Drop(_) => {}
             Scene::Falling => {
                 let last = series.last().map(|(_, m)| (get(m, "down"), get(m, "packets")));
                 let (down, alive) = last.unwrap_or_default();
@@ -575,6 +628,11 @@ const POUR_SPEED: f32 = 8.0;
 
 /// How many packets deep the pool is.
 const POOL_DEPTH: u32 = 10;
+
+/// The drop's pool depth, and how fast its clump is fired down (cell spacings per phase; past max
+/// speed it holds the rest as momentum).
+const DROP_DEPTH: u32 = 8;
+const DROP_SPEED: f32 = 6.0;
 
 /// The silo: its left and right walls, top and bottom (positions in cell spacings).
 const SILO: (f32, f32, f32, f32) = (12.0, 20.0, 1.0, 7.0);
