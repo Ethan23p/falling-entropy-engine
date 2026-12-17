@@ -14,6 +14,11 @@ use crate::physics::ROW;
 pub const AIR: u8 = 1;
 /// The mass of sand.
 pub const SAND: u8 = 2;
+
+/// The rest dead zone: a packet whose speed into a surface is at most this many phases of gravity's
+/// pull into it is at rest there (the normal force returns exactly what it pushes in); beyond it,
+/// the packet bounces.
+pub const REST_ZONE: f32 = 1.5;
 /// Max speed: a packet moves at most one cell spacing per phase.
 pub const MAX_SPEED: f32 = 1.0;
 
@@ -370,9 +375,9 @@ impl Grid {
     ///   (its radial field there), so the three shares sum to gravity whatever the packet's mass;
     /// - at a boundary, the cell's hard surface, and if the packet intends out across the surfaces
     ///   of its nearest cells, the cell's share (by weight among those cells) of the normal force:
-    ///   an impulse along the normal that cancels gravity's pull into the surface (equilibrium: a
-    ///   resting packet keeps pressing down, ready to fall) and turns the speed it arrived with back
-    ///   by the restitution. The energy the deflection doesn't return, the cell takes in (each of
+    ///   inside the rest dead zone ([`REST_ZONE`]) an impulse that returns exactly what the packet
+    ///   pushes in (equilibrium: it keeps pressing down, ready to fall), beyond it one that turns
+    ///   the packet's speed into the surface back by the restitution. The energy the deflection doesn't return, the cell takes in (each of
     ///   the three can work out every share from what's published).
     pub fn give_feedback(&mut self) {
         let e = self.physics.restitution;
@@ -403,17 +408,20 @@ impl Grid {
                 if let Some(s) = crossing[k] {
                     let total: f32 = crossed.iter().map(|&m| w[m]).sum();
                     let share = if total > 1e-6 { w[k] / total } else { 1.0 / crossed.len() as f32 };
-                    // Normal force: the surface pushes back on the packet's speed into it. The part
-                    // that is gravity's pull, a packet resting against the surface pressing with one
-                    // phase of pull, it cancels outright: an equilibrium, no work done, no energy
-                    // handed over, and the packet keeps pointing down, ready to fall. The rest, the
-                    // speed the packet arrived with, deflects by the restitution, and the energy
-                    // that loses goes to the surface's cell.
+                    // Normal force. Inside the rest dead zone (speed into the surface at most about
+                    // one phase of gravity's pull), the packet is at rest: the surface returns exactly
+                    // what it pushes in, no work is done and no energy changes hands, and gravity's
+                    // pull leaves it pointing into the surface, ready to fall. Beyond the dead zone
+                    // the packet arrived for real: its speed into the surface turns back by the
+                    // restitution, and the energy that loses goes to the surface's cell.
                     let into = p.velocity.dot(s.normal);
                     let pressing = (self.cells[i].gravity.slope * -1.0).dot(s.normal).min(0.0);
-                    let arrival = (into - pressing).min(0.0);
-                    impulse = s.normal * ((-e * arrival - into) * share);
-                    *take += share * 0.5 * p.mass as f32 * (1.0 - e * e) * arrival * arrival;
+                    let resting = into >= REST_ZONE * pressing;
+                    let back = if resting { 0.0 } else { -e * into };
+                    impulse = s.normal * ((back - into) * share);
+                    if !resting {
+                        *take += share * 0.5 * p.mass as f32 * (1.0 - e * e) * into * into;
+                    }
                 }
                 let constraint = self.cells[i].boundary;
                 out.push(Feedback { position: p.position, phase: p.phase, weight: w[k], pull, impulse, constraint });
@@ -652,6 +660,25 @@ mod tests {
         let q = g.packets()[0];
         // Already pointing down, it falls on the very next phase, gathering pace.
         assert!(q.position.y > p.position.y + 0.1, "{q:?}");
+    }
+
+    #[test]
+    fn resolve_a_push_up_lifts_resting_sand_only_past_gravity() {
+        // A godlike push up, every phase: weaker than gravity, the floor's dead zone takes it and the
+        // sand stays put; stronger, the sand lifts off.
+        for (push, lifts) in [(0.6, false), (1.6, true)] {
+            let mut g = grid();
+            let p = resting(&mut g, 3.4);
+            let up = Pos::new(0.0, -g.physics.gravity * push * SAND as f32);
+            for _ in 0..30 {
+                let pushed: Vec<Packet> = g.packets().iter().map(|q| q.launched(up)).collect();
+                g.cache(&pushed);
+                g.give_feedback();
+                g.pass(0);
+            }
+            let rose = p.position.y - g.packets()[0].position.y;
+            assert_eq!(rose > 0.5, lifts, "push {push}: rose {rose}");
+        }
     }
 
     fn kinetic(ps: &[Packet]) -> f32 {

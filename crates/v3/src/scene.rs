@@ -117,7 +117,7 @@ impl Scene {
                 "every packet comes to the floor's row and rests there, pressing down, handing the floor nothing more",
             ],
             Scene::Deflection => &[
-                "each packet leaves the floor at the angle it arrived at (steeper: restitution, and the normal force cancels one phase of pull)",
+                "each packet leaves the floor at the angle it arrived at (a little steeper: restitution)",
                 "along the surface, velocity is kept",
                 "no packet crosses a boundary; the energy lost goes to the floor's cells",
             ],
@@ -237,9 +237,9 @@ pub fn deflections() -> Vec<Deflected> {
                 let a = g.packets()[0];
                 if before.velocity.y > 0.0 && a.velocity.y < 0.0 {
                     let v = before.velocity;
-                    // The normal force cancels one phase of gravity's pull into the floor and turns
-                    // the rest back by the restitution; then gravity pulls, as every phase.
-                    let back = Pos::new(v.x, -(v.y - gravity) * e + gravity);
+                    // The normal force turns the speed into the floor back by the restitution; then
+                    // gravity pulls, as every phase.
+                    let back = Pos::new(v.x, -v.y * e + gravity);
                     return Deflected {
                         launch: degrees,
                         arrive: angle(v),
