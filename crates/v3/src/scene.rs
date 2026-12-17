@@ -4,7 +4,7 @@
 //! - **Falling sand:** a wide, short field with sand at the top: sand falls under gravity and
 //!   comes to rest on the floor, never crossing a boundary.
 //! - **Deflection:** sand packets launched by a godlike impulse toward the floor at different
-//!   angles, side by side, just above it: what each spends into the floor comes back deflected by
+//!   angles, side by side, from six cells above it: what each spends into the floor comes back deflected by
 //!   the floor's normal, and movement along the floor goes ahead.
 //! - **Collision:** sand packets pressed against sand packets with gravity off: head on, one
 //!   into one at rest, glancing, and one into a resting row: what a packet spends into another is
@@ -54,8 +54,8 @@ impl Scene {
     pub fn rerun(self) -> Option<u32> {
         match self {
             Scene::Falling => Some(300),
-            Scene::Deflection => Some(30),
-            Scene::Collision => Some(30),
+            Scene::Deflection => Some(90),
+            Scene::Collision => Some(60),
         }
     }
 
@@ -95,21 +95,22 @@ impl Scene {
                 };
                 let row = |r: f32| 1.2 + r * 2.0 * ROW;
                 let touch = 2.0 * RADIUS;
-                // Each pair starts touching: a packet spends its momentum moving, so one thrown from
-                // afar would arrive with little.
+                // Thrown from four cells off: past max speed, a packet keeps what it couldn't spend,
+                // so it arrives still holding most of its throw.
                 let glance = 0.5 * RADIUS;
+                let off = 4.0;
                 vec![
                     // Head on.
-                    sand(10.0, row(0.0), THROW, 0),
-                    sand(10.0 + touch, row(0.0), -THROW, 1),
+                    sand(10.0 - off, row(0.0), THROW, 0),
+                    sand(10.0 + touch + off, row(0.0), -THROW, 1),
                     // Into one at rest.
-                    sand(10.0, row(1.0), THROW, 2),
+                    sand(10.0 - off, row(1.0), THROW, 2),
                     sand(10.0 + touch, row(1.0), 0.0, 3),
                     // Glancing: half a radius off the line of the throw.
-                    sand(10.0, row(2.0) - glance, THROW, 4),
+                    sand(10.0 - off, row(2.0) - glance, THROW, 4),
                     sand(10.0 + (touch * touch - glance * glance).sqrt(), row(2.0), 0.0, 0),
                     // Into a resting row.
-                    sand(10.0, row(3.0), THROW, 1),
+                    sand(10.0 - off, row(3.0), THROW, 1),
                     sand(10.0 + touch, row(3.0), 0.0, 2),
                     sand(10.0 + 2.0 * touch, row(3.0), 0.0, 3),
                     sand(10.0 + 3.0 * touch, row(3.0), 0.0, 4),
@@ -153,8 +154,8 @@ impl Scene {
                  Gravity pulls every packet down alike; the floor's boundary stops them."
             }
             Scene::Deflection => {
-                "Deflection: sand packets just above the floor, each launched by a godlike impulse toward \
-                 the floor at a different angle (0 to 88 degrees from straight down)."
+                "Deflection: sand packets six cells above the floor, each launched by a godlike impulse toward \
+                 the floor at a different angle (0 to 75 degrees from straight down)."
             }
             Scene::Collision => {
                 "Collision: sand packets thrown into sand packets they touch, gravity off. Rows, top to \
@@ -188,8 +189,8 @@ impl Scene {
     pub fn times(self) -> &'static [u32] {
         match self {
             Scene::Falling => &[0, 4, 8, 12, 16, 40, 400, 800],
-            Scene::Deflection => &[0, 1, 2, 3, 5, 8, 14],
-            Scene::Collision => &[0, 1, 2, 3, 5, 8, 14],
+            Scene::Deflection => &[0, 2, 4, 6, 8, 12, 20, 40],
+            Scene::Collision => &[0, 2, 4, 5, 6, 8, 12, 20, 40],
         }
     }
 
@@ -308,7 +309,7 @@ pub fn deflections() -> Vec<Deflected> {
             let mut g = Grid::new(Physics::new(columns, rows));
             g.cache(&[launch]);
             let mut before = launch;
-            for _ in 0..20 {
+            for _ in 0..40 {
                 g.pass(0);
                 if g.taken() > 0.0 {
                     let a = g.packets()[0];
@@ -321,16 +322,16 @@ pub fn deflections() -> Vec<Deflected> {
         .collect()
 }
 
-/// The Deflection scene's launches, just above the floor, side by side: how high above the bottom
+/// The Deflection scene's launches, six cells above the floor, side by side: how high above the bottom
 /// row's centres (in cell spacings; the floor's surface is half a spacing below them), each one's
 /// direction in degrees from straight down (toward the right), and the speed each leaves at, in
 /// cell spacings per phase.
-pub const LAUNCH_HEIGHT: f32 = 0.0;
-pub const LAUNCHES: [f32; 7] = [0.0, 20.0, 40.0, 55.0, 70.0, 80.0, 88.0];
-pub const LAUNCH_SPEED: f32 = 0.8;
+pub const LAUNCH_HEIGHT: f32 = 6.0;
+pub const LAUNCHES: [f32; 6] = [0.0, 15.0, 30.0, 45.0, 60.0, 75.0];
+pub const LAUNCH_SPEED: f32 = 9.0;
 
 /// The Collision scene's throws, in cell spacings per phase.
-pub const THROW: f32 = 0.6;
+pub const THROW: f32 = 6.0;
 
 /// A sand colour, a little lighter or darker by `h`.
 fn sand_shade(h: u64) -> u32 {
@@ -400,9 +401,9 @@ mod tests {
             let leave = d.leave.expect("every launch reaches the floor");
             assert!(leave.x >= 0.0, "launch {}: keeps going the way it went along the floor", d.launch);
         }
-        // Straight down comes straight back up.
-        let d = &deflections()[0];
-        assert!(d.leave.unwrap().y < 0.0);
+        // Straight down lands on the floor and stays there (a throw past max speed meets the
+        // floor with its own unspent momentum, which takes up what the floor sends back).
+        assert!(deflections()[0].leave.unwrap().x.abs() < 1e-4);
     }
 
     #[test]
