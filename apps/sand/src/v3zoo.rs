@@ -117,7 +117,7 @@ const TREE: &[Entry] = &[
         1,
         "mass",
         "mass",
-        "Air is 1, sand is 2. Both are launched by the same impulse: by Momentum, velocity changes by impulse over mass, so air goes twice as fast. Gravity pulls both down alike.",
+        "Air is 0.5, water 1, sand 2. Air and sand are launched by the same impulse: by Momentum, velocity changes by impulse over mass, so air goes four times as fast. Gravity pulls both down alike.",
     ),
     e(
         Item::PacketPosition,
@@ -323,7 +323,7 @@ impl Zoo3 {
 fn scene() -> Vec<Packet> {
     let sand = PALETTE[0];
     let air = PALETTE[2];
-    let list: [(u8, f32, f32, f32, f32); 9] = [
+    let list: [(f32, f32, f32, f32, f32); 9] = [
         (SAND, 0.4, 0.3, 0.15, 0.05),
         (SAND, 2.2, 0.35, -0.1, 0.0),
         (AIR, 1.3, 1.2, 0.2, -0.1),
@@ -679,7 +679,7 @@ impl Zoo3 {
     }
 
     fn radius(&self, a: &Areas, p: &Packet) -> f32 {
-        (0.07 + 0.045 * p.mass as f32) * a.scale
+        (0.07 + 0.045 * p.mass) * a.scale
     }
 
     pub fn draw(&self, shapes: &mut Shapes, a: &Areas, s: Screen) {
@@ -896,7 +896,7 @@ impl Zoo3 {
             let k = (t as usize).min(PHASES - 1);
             let f = t - k as f32;
             let now = at[k] + (at[k + 1] - at[k]) * f;
-            let r = (0.07 + 0.045 * mass as f32) * a.scale;
+            let r = (0.07 + 0.045 * mass) * a.scale;
             let c = to_screen(a, now);
             shapes.circle(c, r, rgba(colour, 1.0)).outline(s.em(0.06), rgba(lit, 1.0));
             shapes.text(c, r * 1.1, &mass.to_string(), rgba(BACKDROP, 1.0));
