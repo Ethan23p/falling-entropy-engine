@@ -218,7 +218,8 @@ impl Scene {
         let jitter = ((h & 0xffff) as f32 / 65536.0 - 0.5) * 0.6;
         let at = Pos::new(g.physics.columns as f32 / 2.0 + jitter, 0.2);
         if g.room(at) {
-            g.stamp(Packet::new(SAND, at, Pos::new(0.0, 0.0), sand_shade(h >> 16)));
+            let speed = if self == Scene::Pool { POUR_SPEED } else { 0.0 };
+            g.stamp(Packet::new(SAND, at, Pos::new(0.0, speed), sand_shade(h >> 16)));
         }
     }
 
@@ -351,6 +352,7 @@ impl Scene {
             ("momentum", ps.iter().filter(|p| !is_static(p.mass)).map(|p| p.mass * p.velocity.x).sum()),
             ("taken", g.taken()),
             ("drift", g.ledger.drift.length()),
+            ("cancelled", g.ledger.cancelled_last),
         ];
         if self == Scene::Silo {
             let (left, right, _, bottom) = SILO;
@@ -509,6 +511,10 @@ pub const LAUNCH_SPEED: f32 = 9.0;
 pub const THROW: f32 = 6.0;
 
 /// A sand colour, a little lighter or darker by `h`.
+/// How fast sand is fired into the pool, in cell spacings per phase (past max speed, it holds the
+/// rest as momentum).
+const POUR_SPEED: f32 = 8.0;
+
 /// How many packets deep the pool is.
 const POOL_DEPTH: u32 = 10;
 
