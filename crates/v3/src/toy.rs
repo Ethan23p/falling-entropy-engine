@@ -114,6 +114,14 @@ impl Column {
         let held: Vec<f32> = self.packets.iter().zip(&self.handed).map(|(p, &h)| p.momentum + GRAVITY + h).collect();
         let intention: Vec<f32> =
             self.packets.iter().zip(&held).map(|(p, &m)| (p.height - SPEND * m).clamp(low, high)).collect();
+        // Where each packet is foreseen to end, read from published state: its intention, held by
+        // where its own neighbour is now (a packet can't end inside the one it's moving toward).
+        let foreseen_down: Vec<f32> = (0..n)
+            .map(|k| intention[k].max(if k > 0 { self.packets[k - 1].height + 2.0 * RADIUS } else { low }))
+            .collect();
+        let foreseen_up: Vec<f32> = (0..n)
+            .map(|k| intention[k].min(if k + 1 < n { self.packets[k + 1].height - 2.0 * RADIUS } else { high }))
+            .collect();
         self.granted += GRAVITY * n as f32;
         // 3-4: feedback and the move.
         let mut handed = vec![0.0; n];
@@ -122,8 +130,8 @@ impl Column {
             let wanted = p.height - spent;
             let mut step = Step { spent, ..Step::default() };
             // The hard constraints: boundaries, and the neighbours where they're foreseen to end.
-            let below = if k > 0 { intention[k - 1] + 2.0 * RADIUS } else { f32::MIN };
-            let above = if k + 1 < n { intention[k + 1] - 2.0 * RADIUS } else { f32::MAX };
+            let below = if k > 0 { foreseen_down[k - 1] + 2.0 * RADIUS } else { f32::MIN };
+            let above = if k + 1 < n { foreseen_up[k + 1] - 2.0 * RADIUS } else { f32::MAX };
             // Moving down, only what's below holds it; moving up, only what's above.
             let at = if spent >= 0.0 {
                 wanted.max(low).max(below).min(p.height)
@@ -223,6 +231,18 @@ mod tests {
             prev = h;
         }
         tops
+    }
+
+    #[test]
+    fn resolve_toy_five_packets_stack_and_hand_their_weight_down() {
+        let mut c = Column::new(20.0, &[6.0, 8.0, 10.0, 12.0, 14.0]);
+        run(&mut c, 600);
+        for (k, p) in c.packets.iter().enumerate() {
+            assert!((p.height - (1.0 + 2.0 * k as f32) * RADIUS).abs() < 1e-4, "packet {k} at {}", p.height);
+            // Each hands down its own weight and everything above it.
+            let down = if k == 0 { 2.0 * c.last[k].to_boundary } else { c.last[k].to_packet };
+            assert!((down - (5 - k) as f32 * GRAVITY).abs() < 1e-3, "packet {k} hands down {down}");
+        }
     }
 
     #[test]

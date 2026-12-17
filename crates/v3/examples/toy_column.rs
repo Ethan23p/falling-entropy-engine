@@ -26,7 +26,7 @@ fn panel(title: &str, start: &[(f32, f32)], phases: u32, view: f32, ox: f32) -> 
             down[k] += &format!("{}{:.1},{:.1}", if t == 1 { "M" } else { " L" }, x(t), my(m));
         }
     }
-    let colours = ["#d97706", "#2563eb", "#16a34a"];
+    let colours = ["#d97706", "#2563eb", "#16a34a", "#db2777", "#7c3aed"];
     let mut s =
         format!("<text x='{}' y='30' font-size='18' font-family='sans-serif' fill='#e2e8f0'>{title}</text>", ox + 40.0);
     s += &format!(
@@ -82,11 +82,18 @@ fn panel(title: &str, start: &[(f32, f32)], phases: u32, view: f32, ox: f32) -> 
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| "toy_column.svg".into());
     let mut s = String::from(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='1790' height='600'><rect width='1790' height='600' fill='#111827'/>",
+        "<svg xmlns='http://www.w3.org/2000/svg' width='2370' height='600'><rect width='2370' height='600' fill='#111827'/>",
     );
     s += &panel("dropped: lands and rests", &[(18.0, 0.0)], 240, 20.0, 0.0);
     s += &panel("thrown at the floor: bounces once, rests", &[(2.0, 3.0)], 30, 3.0, 590.0);
     s += &panel("thrown onto one at rest: kicked back up", &[(RADIUS, 0.0), (2.0, 3.0)], 30, 3.0, 1180.0);
+    s += &panel(
+        "five dropped: stack, each handing its weight down",
+        &[(6.0, 0.0), (8.0, 0.0), (10.0, 0.0), (12.0, 0.0), (14.0, 0.0)],
+        240,
+        16.0,
+        1770.0,
+    );
     s += "</svg>";
     std::fs::write(&out, s).unwrap();
     println!("wrote {out}");
