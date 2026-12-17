@@ -14,7 +14,7 @@ use v3::scene::{SAND_COLOUR, Scene};
 use crate::overlay;
 use crate::v3game::ENVIRONMENT;
 
-/// The field's empty space, the lattice's dots, and boundary surfaces (cold to lit by energy).
+/// The field's empty space, the lattice's dots, and boundary surfaces (cold to lit by the momentum they take).
 const FIELD: u32 = 0x1e2028;
 const DOT: u32 = 0x3a3e4c;
 const SURFACE_COLD: u32 = 0x7a7f96;
@@ -152,12 +152,12 @@ impl GridGame {
         let (lo, hi) = g.physics.boundary;
         let (a, b) = (self.to_screen(lo), self.to_screen(hi));
         shapes.rect((a + b) * 0.5, b - a, rgba(FIELD, 1.0));
-        let most = g.cells.iter().map(|c| c.energy).fold(1e-6, f32::max);
+        let most = g.cells.iter().map(|c| c.taken).fold(1e-6, f32::max);
         for c in &g.cells {
             shapes.circle(self.to_screen(c.position), (scale * 0.05).max(1.0), rgba(DOT, 1.0));
             if let Some(surface) = c.boundary {
                 let along = Pos::new(-surface.normal.y, surface.normal.x) * 0.5;
-                let lit = overlay::mix(SURFACE_COLD, SURFACE_LIT, (c.energy / most).sqrt());
+                let lit = overlay::mix(SURFACE_COLD, SURFACE_LIT, (c.taken / most).sqrt());
                 let (p, q) = (self.to_screen(surface.point - along), self.to_screen(surface.point + along));
                 overlay::line(shapes, p, q, (scale * 0.08).max(1.5), rgba(lit, 1.0));
             }
@@ -169,22 +169,22 @@ impl GridGame {
         if debug {
             let scene = self.scene.map_or("", |s| s.name());
             let text = format!(
-                "v3.09 · grid · {scene} · {}×{} cells · {} packets · phase {} · cells' energy {:.1}",
+                "v3.13 · grid · {scene} · {}×{} cells · {} packets · phase {} · surfaces took {:.1}",
                 g.physics.columns,
                 g.physics.rows,
                 g.packets().len(),
                 self.phase,
-                g.energy()
+                g.taken()
             );
             line(shapes, s, 0, &text, TEXT);
             let l = g.ledger;
             let ledger = format!(
-                "energy: total {:.1} · brought in by the brush {:.1} · by overlap nudges {:.2} · drift {:.2} · carried off {:.1}",
-                g.total_energy(),
-                l.added,
-                l.nudged,
-                l.drift,
-                l.destroyed
+                "momentum: held {:.1} · granted {:.1} · spent moving {:.1} · surfaces took {:.1} · drift {:.3}",
+                g.momentum().length(),
+                l.granted.length(),
+                l.expended.length(),
+                l.surfaces.length(),
+                l.drift.length()
             );
             line(shapes, s, 1, &ledger, TEXT);
             if g.destroyed > 0 {
