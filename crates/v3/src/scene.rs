@@ -61,7 +61,8 @@ impl Scene {
             Scene::Falling => (48, 14),
             Scene::Deflection => (30, 12),
             Scene::Collision => (24, 10),
-            Scene::Pour | Scene::Pool => (32, 12),
+            Scene::Pour => (32, 12),
+            Scene::Pool => (12, 18),
             Scene::Silo => (32, 14),
         }
     }
@@ -177,12 +178,12 @@ impl Scene {
                 }
                 out
             }
-            // A pool of water two packets deep across the floor, packed where there's room.
+            // A narrow, deep pool of water, ten packets deep across the floor, packed where there's room.
             Scene::Pool => {
                 let mut g = Grid::new(self.physics());
                 let (lo, hi) = g.physics.boundary;
                 let mut out = Vec::new();
-                for r in 0..2 {
+                for r in 0..POOL_DEPTH {
                     let y = hi.y - 0.3 - r as f32 * 0.5;
                     let mut x = lo.x + 0.3 + if r % 2 == 1 { 0.27 } else { 0.0 };
                     let mut k = 0u64;
@@ -207,7 +208,7 @@ impl Scene {
     pub fn feed(self, g: &mut Grid, phase: u32) {
         let (from, to) = match self {
             Scene::Pour => (0, 240),
-            Scene::Pool => (20, 260),
+            Scene::Pool => (20, 200),
             _ => return,
         };
         if phase < from || phase >= to || !phase.is_multiple_of(3) {
@@ -271,7 +272,7 @@ impl Scene {
                 "Pour: sand poured from the top middle onto the floor, a packet every third phase for 240 phases."
             }
             Scene::Pool => {
-                "Sand into pool: a pool of water two packets deep; from phase 20 sand is poured onto it from the \
+                "Sand into pool: a narrow pool of water ten packets deep; from phase 20 sand is poured onto it from the \
                  top middle, a packet every third phase."
             }
         }
@@ -363,6 +364,12 @@ impl Scene {
         }
         if self == Scene::Pool {
             out.push(("sand", of(SAND)));
+            // How far the sand has got into the water: the share of sand below the water's mean
+            // height.
+            let surface = of(WATER) + 2.0 * RADIUS;
+            let sand: Vec<f32> = ps.iter().filter(|p| p.mass == SAND).map(|p| floor - p.position.y).collect();
+            let under = sand.iter().filter(|&&h| h < surface - 2.0 * RADIUS).count() as f32;
+            out.push(("under", if sand.is_empty() { 0.0 } else { under / sand.len() as f32 }));
             out.push(("water", of(WATER)));
         }
         out
@@ -502,6 +509,9 @@ pub const LAUNCH_SPEED: f32 = 9.0;
 pub const THROW: f32 = 6.0;
 
 /// A sand colour, a little lighter or darker by `h`.
+/// How many packets deep the pool is.
+const POOL_DEPTH: u32 = 10;
+
 /// The silo: its left and right walls, top and bottom (positions in cell spacings).
 const SILO: (f32, f32, f32, f32) = (12.0, 20.0, 1.0, 7.0);
 /// How wide the leak in the silo's bottom is (a sand packet is 0.5 across).
