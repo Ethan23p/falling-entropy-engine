@@ -886,29 +886,48 @@ impl Grid {
         let travel = spend(held);
         let mut at = p.position + travel;
         // The constraints, each a half-plane the packet keeps to; what each holds back is what it
-        // refuses. Taken in turn a few times over, so they settle together.
+        // refuses. Taken in turn a few times over, so they settle together. The collision may have
+        // turned the packet away from the intention its feedback was given for, and the
+        // constraints may push it on: the surfaces of the cells nearest where it ends up hold too
+        // (published state), gathered until no new one turns up.
         let mut into_packets = vec![Pos::new(0.0, 0.0); touching.len()];
         let mut into_surfaces = vec![Pos::new(0.0, 0.0); surfaces.len()];
-        for _ in 0..4 {
-            for (k, &(_, end, _, _)) in touching.iter().enumerate() {
-                let apart = p.position - end;
-                let now = apart.length();
-                if now < 1e-6 {
-                    continue;
+        for _ in 0..3 {
+            for _ in 0..4 {
+                for (k, &(_, end, _, _)) in touching.iter().enumerate() {
+                    let apart = p.position - end;
+                    let now = apart.length();
+                    if now < 1e-6 {
+                        continue;
+                    }
+                    let n = apart * (1.0 / now);
+                    let depth = (at - end).dot(n) - now.min(2.0 * RADIUS);
+                    if depth < 0.0 {
+                        at = at - n * depth;
+                        into_packets[k] = into_packets[k] + n * depth;
+                    }
                 }
-                let n = apart * (1.0 / now);
-                let depth = (at - end).dot(n) - now.min(2.0 * RADIUS);
-                if depth < 0.0 {
-                    at = at - n * depth;
-                    into_packets[k] = into_packets[k] + n * depth;
+                for (k, &(_, s)) in surfaces.iter().enumerate() {
+                    let depth = s.depth(at);
+                    if depth < 0.0 {
+                        at = at - s.normal * depth;
+                        into_surfaces[k] = into_surfaces[k] + s.normal * depth;
+                    }
                 }
             }
-            for (k, &(_, s)) in surfaces.iter().enumerate() {
-                let depth = s.depth(at);
-                if depth < 0.0 {
-                    at = at - s.normal * depth;
-                    into_surfaces[k] = into_surfaces[k] + s.normal * depth;
+            let mut more = false;
+            for j in self.nearest(at) {
+                if let Some(s) = self.cells[j].boundary
+                    && !surfaces.iter().any(|&(i, _)| i == j)
+                    && s.depth(at) < 0.0
+                {
+                    surfaces.push((j, s));
+                    into_surfaces.push(Pos::new(0.0, 0.0));
+                    more = true;
                 }
+            }
+            if !more {
+                break;
             }
         }
         // Too small a move to get it going: it stays put, content, and keeps what it holds.
