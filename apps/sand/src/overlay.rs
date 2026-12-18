@@ -24,6 +24,30 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(a, 16) << 16 | ch(a, 8) << 8 | ch(a, 0)
 }
 
+/// How much a packet's colour lightens or darkens by the momentum it carries.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum MomentumShade {
+    #[default]
+    Off,
+    Lighten,
+    Darken,
+}
+
+/// The most the shading moves a colour toward white or black (a 40% veil).
+pub const SHADE_MOST: f32 = 0.4;
+
+/// `colour` veiled toward white (or black) by the momentum a packet of `mass` carries at
+/// `velocity`: momentum m covers m / (m + 1) of `SHADE_MOST`, so water at max speed is half
+/// way and a heavy, fast packet nearly all the way. Static matter (infinite mass) holds none.
+pub fn momentum_shade(colour: u32, mass: f32, velocity: v3::Pos, shade: MomentumShade) -> u32 {
+    if shade == MomentumShade::Off || !mass.is_finite() {
+        return colour;
+    }
+    let m = mass * velocity.length();
+    let t = SHADE_MOST * m / (m + 1.0);
+    mix(colour, if shade == MomentumShade::Lighten { 0xffffff } else { 0x000000 }, t)
+}
+
 /// A straight line from `a` to `b`.
 pub fn line(shapes: &mut Shapes, a: Vec2, b: Vec2, width: f32, color: [f32; 4]) {
     let d = b - a;

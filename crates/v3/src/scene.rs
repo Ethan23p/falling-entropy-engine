@@ -17,6 +17,8 @@
 //!   keeps up and no momentum cancels.
 //! - **Silo:** a slate silo full of sand, held up in the middle of the field, with a leak in its
 //!   bottom: the sand drains through it and piles on the floor.
+//! - **Straw:** sand poured down a long slate straw into a slate pipe of water along the floor, open
+//!   at both ends: a controlled look at where the sand's push goes in the water.
 
 use crate::Pos;
 use crate::colour::PALETTE;
@@ -42,12 +44,13 @@ pub enum Scene {
     Pool,
     Silo,
     Billiards,
+    Straw,
     /// A clump of sand of the given mass fired down into a wide pool of water.
     Drop(u16),
 }
 
 impl Scene {
-    pub const ALL: [Scene; 10] = [
+    pub const ALL: [Scene; 11] = [
         Scene::Falling,
         Scene::Deflection,
         Scene::Collision,
@@ -55,6 +58,7 @@ impl Scene {
         Scene::Pool,
         Scene::Silo,
         Scene::Billiards,
+        Scene::Straw,
         Scene::Drop(2),
         Scene::Drop(10),
         Scene::Drop(50),
@@ -69,6 +73,7 @@ impl Scene {
             Scene::Pool => "Sand into pool",
             Scene::Silo => "Silo",
             Scene::Billiards => "Billiards",
+            Scene::Straw => "Straw",
             Scene::Drop(2) => "Drop, mass 2",
             Scene::Drop(10) => "Drop, mass 10",
             Scene::Drop(50) => "Drop, mass 50",
@@ -86,6 +91,7 @@ impl Scene {
             Scene::Pool => (12, 18),
             Scene::Silo => (32, 14),
             Scene::Billiards => (16, 10),
+            Scene::Straw => STRAW_SIZE,
             Scene::Drop(_) => (24, 16),
         }
     }
@@ -96,7 +102,7 @@ impl Scene {
             Scene::Falling => Some(300),
             Scene::Deflection => Some(90),
             Scene::Collision => Some(60),
-            Scene::Pour | Scene::Pool | Scene::Silo | Scene::Billiards => Some(450),
+            Scene::Pour | Scene::Pool | Scene::Silo | Scene::Billiards | Scene::Straw => Some(450),
             Scene::Drop(_) => Some(200),
         }
     }
@@ -217,6 +223,54 @@ impl Scene {
                 }
                 out
             }
+            // The straw's and the pipe's slate, then water filling the floor to the pipe's ceiling,
+            // inside the pipe and out, where there's room.
+            Scene::Straw => {
+                let mut g = Grid::new(self.physics());
+                let (lo, hi) = g.physics.boundary;
+                let s = straw(&g);
+                let mut out = Vec::new();
+                let mut wall = |g: &mut Grid, at: Pos| {
+                    let p = Packet::new(SLATE, at, Pos::new(0.0, 0.0), SLATE_COLOUR);
+                    g.stamp(p);
+                    out.push(p);
+                };
+                let mut y = STRAW_TOP;
+                while y <= s.ceiling {
+                    wall(&mut g, Pos::new(s.mid - STRAW_HALF, y));
+                    wall(&mut g, Pos::new(s.mid + STRAW_HALF, y));
+                    y += SLATE_SPACING;
+                }
+                let mut x = s.left;
+                while x <= s.right + 1e-3 {
+                    if (x - s.mid).abs() > STRAW_HALF + 0.1 {
+                        wall(&mut g, Pos::new(x, s.ceiling));
+                    }
+                    x += SLATE_SPACING;
+                }
+                let mut r = 0;
+                loop {
+                    let y = hi.y - 0.3 - r as f32 * 0.5;
+                    if y < s.ceiling + RADIUS + 0.05 {
+                        break;
+                    }
+                    let mut x = lo.x + 0.3 + if r % 2 == 1 { 0.27 } else { 0.0 };
+                    let mut k = 0u64;
+                    while x < hi.x - 0.3 {
+                        let at = Pos::new(x, y);
+                        if g.room(at) {
+                            let h = splitmix(0x5715_0000 + ((r as u64) << 16) + k);
+                            let p = Packet::new(WATER, at, Pos::new(0.0, 0.0), water_shade(h));
+                            g.stamp(p);
+                            out.push(p);
+                        }
+                        x += 0.55;
+                        k += 1;
+                    }
+                    r += 1;
+                }
+                out
+            }
             // A narrow, deep pool of water, ten packets deep across the floor, packed where there's room;
             // the drop's pool is wide and eight deep.
             Scene::Pool | Scene::Drop(_) => {
@@ -266,6 +320,7 @@ impl Scene {
         let (from, to) = match self {
             Scene::Pour => (0, 240),
             Scene::Pool => (20, 200),
+            Scene::Straw => (20, 320),
             _ => return,
         };
         if phase < from || phase >= to || !phase.is_multiple_of(3) {
@@ -273,9 +328,17 @@ impl Scene {
         }
         let h = splitmix(0x7007_0000 + phase as u64);
         let jitter = ((h & 0xffff) as f32 / 65536.0 - 0.5) * 0.6;
-        let at = Pos::new(g.physics.columns as f32 / 2.0 + jitter, 0.2);
+        let (x, jitter) = match self {
+            Scene::Straw => (straw(g).mid, jitter * 0.5),
+            _ => (g.physics.columns as f32 / 2.0, jitter),
+        };
+        let at = Pos::new(x + jitter, 0.2);
         if g.room(at) {
-            let speed = if self == Scene::Pool { POUR_SPEED } else { 0.0 };
+            let speed = match self {
+                Scene::Pool => POUR_SPEED,
+                Scene::Straw => STRAW_SPEED,
+                _ => 0.0,
+            };
             g.stamp(Packet::new(SAND, at, Pos::new(0.0, speed), sand_shade(h >> 16)));
         }
     }
@@ -294,6 +357,7 @@ impl Scene {
             physics.burn = 0.0;
             physics.turn = 0.0;
             physics.scatter = 0.0;
+            physics.disperse = 0.0;
             physics.still = 0.0;
         }
         physics
@@ -345,6 +409,11 @@ impl Scene {
             Scene::Pour => {
                 "Pour: sand poured from the top middle onto the floor, a packet every third phase for 240 phases."
             }
+            Scene::Straw => {
+                "Straw: a long slate straw down the middle into a slate pipe along the floor, open at both ends, with water \
+                 filling the floor to the pipe's ceiling, inside and out; from phase 20 sand is fired down the straw at 2 cells per phase, \
+                 a packet every third phase."
+            }
             Scene::Pool => {
                 "Sand into pool: a narrow pool of water ten packets deep; from phase 20 sand is poured onto it from the \
                  top middle, a packet every third phase."
@@ -382,6 +451,11 @@ impl Scene {
                 "the sand piles under the pour into a cone (heavy packets are content with small nudges)",
                 "the pile holds still once the pour stops",
             ],
+            Scene::Straw => &[
+                "the sand comes down the straw and bears on the water in the pipe",
+                "watch where its push goes: out the pipe's ends (the water outside rises), back up the straw, or nowhere",
+                "the slate holds: nothing passes through a wall",
+            ],
             Scene::Pool => &[
                 "each landing's momentum spreads through the water: the surface moves",
                 "the heavier sand works its way down under the water",
@@ -406,6 +480,7 @@ impl Scene {
             Scene::Silo => &[0, 10, 30, 60, 120, 240, 440],
             Scene::Billiards => &[0, 5, 10, 20, 40, 80, 160, 320, 440],
             Scene::Pool => &[0, 20, 40, 60, 100, 160, 260, 340, 440],
+            Scene::Straw => &[0, 20, 40, 60, 100, 160, 240, 320, 440],
         }
     }
 
@@ -457,6 +532,30 @@ impl Scene {
             let water = || ps.iter().filter(|p| p.mass == WATER);
             out.push(("stirred", water().map(|p| 0.5 * p.mass * p.velocity.dot(p.velocity)).sum()));
             out.push(("water", of(WATER)));
+        }
+        if self == Scene::Straw {
+            let s = straw(g);
+            let outside = |p: &&Packet| p.position.x < s.left || p.position.x > s.right;
+            let in_straw = |p: &&Packet| (p.position.x - s.mid).abs() < STRAW_HALF;
+            let sand = || ps.iter().filter(|p| p.mass == SAND);
+            let water = || ps.iter().filter(|p| p.mass == WATER);
+            out.push(("sand", of(SAND)));
+            // Sand that has reached the pipe (below its ceiling).
+            out.push(("in pipe", sand().filter(|p| p.position.y > s.ceiling).count() as f32));
+            // The water outside the pipe: its mean height, which rises if the pipe pushes water out.
+            let level: Vec<f32> = water().filter(outside).map(|p| floor - p.position.y).collect();
+            out.push(("outside", level.iter().sum::<f32>() / level.len().max(1) as f32));
+            // Water pushed up the straw, above the pipe's ceiling.
+            out.push(("up straw", water().filter(in_straw).filter(|p| p.position.y < s.ceiling).count() as f32));
+            // Sand on the wrong side of the straw's walls, above the pipe (the straw runs to the top).
+            out.push((
+                "through",
+                ps.iter()
+                    .filter(|p| {
+                        !is_static(p.mass) && p.mass == SAND && !in_straw(p) && p.position.y < s.ceiling - RADIUS
+                    })
+                    .count() as f32,
+            ));
         }
         if self == Scene::Pool {
             out.push(("sand", of(SAND)));
@@ -525,6 +624,23 @@ impl Scene {
                     "no sand passes through a wall".to_string(),
                 ));
                 out.push((out_n > 0.0, format!("sand drains through the leak: {out_n} out below the silo")));
+            }
+            Scene::Straw => {
+                let last = &series[series.len() - 1].1;
+                let start = get(&series[0].1, "outside");
+                out.push((
+                    series.iter().all(|(_, m)| get(m, "through") == 0.0),
+                    "no sand passes through the straw's walls".to_string(),
+                ));
+                out.push((
+                    get(last, "in pipe") > 0.0,
+                    format!(
+                        "sand reaches the pipe: {} in it; the water outside went from {start:.2} to {:.2} high, {} up the straw",
+                        get(last, "in pipe"),
+                        get(last, "outside"),
+                        get(last, "up straw")
+                    ),
+                ));
             }
             Scene::Pool => {
                 let last = &series[series.len() - 1].1;
@@ -638,6 +754,30 @@ const DROP_SPEED: f32 = 6.0;
 const SILO: (f32, f32, f32, f32) = (12.0, 20.0, 1.0, 7.0);
 /// How wide the leak in the silo's bottom is (a sand packet is 0.5 across).
 const SILO_LEAK: f32 = 0.8;
+
+/// The straw scene's lattice, its straw's top and half width (inside, from the middle to a wall's
+/// centre: room for two sand packets side by side), and how far its pipe's ends sit from the field's sides.
+const STRAW_SIZE: (u32, u32) = (28, 16);
+const STRAW_TOP: f32 = 0.0;
+const STRAW_HALF: f32 = 0.75;
+const PIPE_INSET: f32 = 7.0;
+/// How fast sand is fired down the straw (cell spacings per phase).
+const STRAW_SPEED: f32 = 2.0;
+/// How high the pipe's ceiling sits above the floor.
+const PIPE_HIGH: f32 = 2.6;
+
+/// Where the straw scene's straw and pipe are.
+struct Straw {
+    mid: f32,
+    left: f32,
+    right: f32,
+    ceiling: f32,
+}
+
+fn straw(g: &Grid) -> Straw {
+    let (lo, hi) = g.physics.boundary;
+    Straw { mid: (lo.x + hi.x) / 2.0, left: lo.x + PIPE_INSET, right: hi.x - PIPE_INSET, ceiling: hi.y - PIPE_HIGH }
+}
 
 /// A shade of water.
 fn water_shade(h: u64) -> u32 {
