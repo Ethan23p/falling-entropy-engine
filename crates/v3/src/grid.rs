@@ -36,12 +36,6 @@ pub fn is_static(mass: f32) -> bool {
 /// A packet's radius, in cell spacings: packets closer than twice this touch.
 pub const RADIUS: f32 = 0.25;
 
-/// Turning: what swinging a packet's heading costs, in momentum per unit of its mass, for each unit
-/// of mass and each unit the heading swings (the length of the change in direction: up to 2, for
-/// a full reversal). Heavy matter pays more to turn, so in a pile the back-and-forth burns down;
-/// light matter turns cheaply and stays restless.
-pub const TURN: f32 = 0.05;
-
 /// Burn: momentum burned into a packet's free energy. Each phase burns `BURN / (1 + BURN)` of the
 /// momentum the packet spent intending, moved or held back, whatever its mass (so falling speeds
 /// up until that matches gravity's grant, and a jammed packet settles for a little momentum); a
@@ -68,19 +62,27 @@ pub const SENSITIVITY: f32 = 0.5;
 /// The most curl, just short of a right angle.
 pub const CURL_MOST: f32 = 1.4;
 
-/// Contentment: a packet whose move this phase would be shorter than `STILL × mass²` stays put,
-/// holding its momentum, so heavier matter needs a bigger push to get moving (pushes add up until
-/// it breaks loose) and the constant small nudges of a pile don't wear it flat. Sand (mass 2) needs
-/// a move of 0.16 cell spacings, water 0.04, air 0.01: water stays restless, sand piles.
-pub const STILL: f32 = 0.04;
+/// Contentment: a packet whose momentum's magnitude (per unit mass) is under `STILL × mass` doesn't
+/// intend to move: heavier matter is satisfied to stay still holding more momentum (what comes to it
+/// adds up until it breaks loose), so the constant small nudges of a pile don't wear it flat. Sand
+/// (mass 2) is content under 0.16, water under 0.08, air under 0.04: water stays restless, sand piles.
+pub const STILL: f32 = 0.08;
 
-/// The most push contentment asks of any packet, however heavy, in cell spacings.
+/// The most momentum (per unit mass) any packet, however heavy, is content holding.
 pub const STILL_MOST: f32 = 0.25;
 
 /// The share of deflected or propagated momentum a packet of this mass keeps.
 pub fn keep(mass: f32) -> f32 {
     (1.0 - BURN * mass).max(0.0)
 }
+/// How many rounds of collisions the cells foresee in a phase: each packet makes at most one
+/// exchange a round, with the packet it would meet first.
+pub const ROUNDS: usize = 4;
+
+/// How many times over the cells settle their bets on where packets will end a phase, each against
+/// the last.
+pub const BETS: usize = 3;
+
 /// Max speed: a packet moves at most one cell spacing per phase.
 pub const MAX_SPEED: f32 = 1.0;
 
@@ -90,16 +92,14 @@ pub struct Packet {
     /// Air is 0.5, water 1, sand 2. Mass 0 is reserved for the fastest things in the universe.
     pub mass: f32,
     pub position: Pos,
-    /// Magnitude and direction: the momentum the packet holds, per unit of its mass, in cell
-    /// spacings per phase (what it can spend on moving).
+    /// Magnitude and directionality, the joystick: the momentum the packet holds, per unit of its
+    /// mass, in cell spacings per phase. It is the packet's intention to move; how far it moves is up
+    /// to its constraints. Turning is a change of velocity like any other, through impulses.
     pub velocity: Pos,
     /// Where the packet intends to be next phase.
     pub intention: Pos,
-    /// The direction the packet last spent its momentum in (unit length; zero before it ever
-    /// held any): the joystick. Turning it costs momentum ([`TURN`]).
-    pub heading: Pos,
-    /// Free energy the packet holds: the momentum it has burned so far (turning, moving, deflecting
-    /// and propagating).
+    /// Free energy the packet holds: the momentum it has burned so far (moving, deflecting and
+    /// propagating).
     pub energy: f32,
     pub colour: u32,
     pub phase: u32,
@@ -108,28 +108,13 @@ pub struct Packet {
 impl Packet {
     /// A packet at `position` holding `velocity`, intending to go where spending it takes it.
     pub fn new(mass: f32, position: Pos, velocity: Pos, colour: u32) -> Packet {
-        let heading = unit(velocity);
-        Packet {
-            mass,
-            position,
-            velocity,
-            intention: position + spend(velocity),
-            heading,
-            energy: 0.0,
-            colour,
-            phase: 0,
-        }
+        Packet { mass, position, velocity, intention: position + travel(velocity), energy: 0.0, colour, phase: 0 }
     }
 
     /// The packet after an impulse: by Momentum, its velocity changes by the impulse over its mass.
     pub fn launched(&self, impulse: Pos) -> Packet {
         let v = self.velocity + impulse * (1.0 / self.mass.max(MASS_FLOOR));
-        Packet {
-            phase: self.phase,
-            heading: self.heading,
-            energy: self.energy,
-            ..Packet::new(self.mass, self.position, v, self.colour)
-        }
+        Packet { phase: self.phase, energy: self.energy, ..Packet::new(self.mass, self.position, v, self.colour) }
     }
 
     /// The name of the packet's matter: air or sand, by mass.
@@ -164,12 +149,12 @@ pub struct Feedback {
     /// deflected.
     pub constraint: Option<Surface>,
     /// The packets the packet could touch this phase, each a hard constraint: where each is now,
-    /// where it's foreseen to end, its mass and velocity. The packet keeps out of each; momentum
-    /// passes between them through `push`.
+    /// its expected position at the end of the phase, its mass and velocity. The packet keeps out of
+    /// each; momentum passes between them through `impulse`.
     pub touching: Vec<(Pos, Pos, f32, Pos)>,
-    /// The impulse (per unit mass) this cell foresees for the packet from every collision it can
-    /// see this phase, worked out together; the packet takes it by this cell's weight.
-    pub push: Pos,
+    /// The collision impulse (per unit mass) this cell foresees for the packet from every collision
+    /// it can see this phase, worked out together; the packet takes it by this cell's weight.
+    pub impulse: Pos,
     /// What those collisions burn into the packet's energy, as this cell foresees it.
     pub spent: f32,
 }
@@ -213,8 +198,8 @@ pub struct Cell {
     /// The boundary field, generated where the cell has no neighbour: a linear gradient rising
     /// inward, which becomes a hard surface at the cell's edge facing the missing neighbours.
     pub boundary: Option<Surface>,
-    /// The momentum the cell's surface has taken, over all phases (how much it has deflected).
-    pub taken: f32,
+    /// The momentum the cell's surface has absorbed, over all phases (how much it has deflected).
+    pub absorbed: f32,
 }
 
 /// A feature of the environment, coupled to cells: each cell holds a value of it, and its reach is
@@ -247,17 +232,16 @@ pub struct Physics {
     /// Gravity: the strength of the gravity field, the change in a packet's velocity per phase as
     /// it travels down the field, whatever its mass.
     pub gravity: f32,
-    /// The rates of the losses, as shipped [`BURN`], [`TURN`], and the scatter cone
-    /// [`SCATTER`]; a scene may set them to 0 (billiard balls in space).
+    /// The rate of the losses, as shipped [`BURN`], and the scatter cone [`SCATTER`]; a scene may
+    /// set them to 0 (billiard balls in space).
     pub burn: f32,
-    pub turn: f32,
     pub scatter: f32,
     /// Disperse: the share of each exchange swung off the line, how far (`CURL`, radians), and how
     /// surely toward the side with less momentum (`SENSITIVITY`).
     pub disperse: f32,
     pub curl: f32,
     pub sensitivity: f32,
-    /// How far a packet must be pushed in a phase to get moving, per mass squared ([`STILL`]).
+    /// The magnitude of momentum under which a packet is content, per unit of its mass ([`STILL`]).
     pub still: f32,
 }
 
@@ -280,10 +264,10 @@ impl Physics {
         self.burn / (1.0 + self.burn)
     }
 
-    /// How far a packet of this mass must be pushed in a phase to get moving: `still × mass²`, up to
-    /// `STILL_MOST` so the heaviest can still be moved.
+    /// The magnitude of momentum under which a packet of this mass is content: `still × mass`, up to
+    /// `STILL_MOST` so the heaviest still get moving.
     pub fn still_at(&self, mass: f32) -> f32 {
-        (self.still * mass * mass).min(STILL_MOST)
+        (self.still * mass).min(STILL_MOST)
     }
 
     /// A `columns` by `rows` lattice, its outer boundary half a spacing outside the outer cells.
@@ -297,7 +281,6 @@ impl Physics {
             boundary: (Pos::new(-0.5, -0.5), max),
             gravity: 0.12,
             burn: BURN,
-            turn: TURN,
             scatter: SCATTER,
             disperse: DISPERSE,
             curl: CURL,
@@ -332,8 +315,6 @@ pub struct Ledger {
     /// Burned into packets' energy by moving and by halts (off surfaces, and exchanges between packets).
     pub burned: Pos,
     pub surfaces: Pos,
-    /// Spent turning packets' headings (it became their free energy).
-    pub turned: Pos,
     pub destroyed: Pos,
     /// What the cells' collision impulses added up to, as packets blended their three cells'
     /// views: nothing where the cells agree.
@@ -355,7 +336,6 @@ impl Default for Ledger {
             added: zero,
             burned: zero,
             surfaces: zero,
-            turned: zero,
             destroyed: zero,
             mediated: zero,
             drift: zero,
@@ -371,40 +351,50 @@ pub fn unit(v: Pos) -> Pos {
     if len > 1e-9 { v * (1.0 / len) } else { Pos::new(0.0, 0.0) }
 }
 
-/// Turn a packet holding `held` (per unit mass) with heading `heading`: swinging the heading to
-/// `held`'s direction costs [`TURN`] × mass × the swing, paid from what it holds. With too little
-/// to pay for the whole swing, all of it goes into swinging as far as it pays for. The momentum it
-/// holds after, its new heading, and what the turn cost (per unit mass).
-pub fn turn(held: Pos, heading: Pos, mass: f32) -> (Pos, Pos, f32) {
-    turn_at(TURN, held, heading, mass)
-}
-
-/// [`turn`] at a given rate.
-pub fn turn_at(rate: f32, held: Pos, heading: Pos, mass: f32) -> (Pos, Pos, f32) {
-    let speed = held.length();
-    let to = unit(held);
-    if speed < 1e-9 {
-        return (Pos::new(0.0, 0.0), heading, 0.0);
-    }
-    if heading.length() < 1e-9 {
-        return (held, to, 0.0);
-    }
-    let cost = rate * mass * (to - heading).length();
-    if speed >= cost {
-        (to * (speed - cost), to, cost)
-    } else {
-        let part = heading + (to - heading) * (speed / cost);
-        let h = if part.length() > 1e-9 { unit(part) } else { heading };
-        (Pos::new(0.0, 0.0), h, speed)
-    }
-}
-
-/// Where momentum `v` (per unit mass) moves a packet this phase: all of it, at most max speed (what
-/// it holds past that stays held).
-pub fn spend(v: Pos) -> Pos {
+/// Where momentum `v` (per unit mass) intends to move a packet this phase: all of it, at most max
+/// speed (the momentum itself isn't capped: what the packet holds past that it still holds).
+pub fn travel(v: Pos) -> Pos {
     let d = v;
     let len = d.length();
     if len > MAX_SPEED { d * (MAX_SPEED / len) } else { d }
+}
+
+/// When, over this phase (0 to 1), a pair `d` apart and moving `v` relative to each other first
+/// comes within `r`: at once if it already is; never (`None`) if it doesn't this phase.
+pub fn first_touch(d: Pos, v: Pos, r: f32) -> Option<f32> {
+    let c = d.dot(d) - r * r;
+    if c <= 0.0 {
+        return Some(0.0);
+    }
+    let a = v.dot(v);
+    let b = 2.0 * d.dot(v);
+    if a < 1e-12 || b >= 0.0 {
+        return None;
+    }
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let t = (-b - disc.sqrt()) / (2.0 * a);
+    (0.0..=1.0).contains(&t).then_some(t)
+}
+
+/// The hard constraint a packet at `p` heading for `to` meets in another at `q` expected at `end`:
+/// the earliest point their paths come to touching, as the line between them there (from the other
+/// toward the packet, unit length) and how far apart along it the packet must end from `end`. One it
+/// already touches it can't move any deeper into (measured from `end`). `None`: their paths don't
+/// meet this phase.
+fn blocked(p: Pos, to: Pos, q: Pos, end: Pos) -> Option<(Pos, f32)> {
+    let d = p - q;
+    if d.length() < 2.0 * RADIUS {
+        let apart = p - end;
+        let now = apart.length();
+        return (now >= 1e-6).then(|| (apart * (1.0 / now), now.min(2.0 * RADIUS)));
+    }
+    let v = (to - p) - (end - q);
+    let t = first_touch(d, v, 2.0 * RADIUS)?;
+    let n = unit(d + v * t);
+    (n.length() > 0.5).then_some((n, 2.0 * RADIUS))
 }
 
 impl Grid {
@@ -424,7 +414,7 @@ impl Grid {
                     feedback: Vec::new(),
                     gravity: Linear { slope: Pos::new(0.0, -physics.gravity) },
                     boundary: None,
-                    taken: 0.0,
+                    absorbed: 0.0,
                 });
             }
         }
@@ -457,14 +447,14 @@ impl Grid {
         self.packets().iter().filter(|p| !is_static(p.mass)).fold(Pos::new(0.0, 0.0), |s, p| s + p.velocity * p.mass)
     }
 
-    /// The free energy every packet holds (what turning has cost them).
+    /// The free energy every packet holds (the momentum it has burned).
     pub fn energy(&self) -> f32 {
         self.packets().iter().map(|p| p.energy).sum()
     }
 
-    /// The momentum all cells' surfaces have taken.
-    pub fn taken(&self) -> f32 {
-        self.cells.iter().map(|c| c.taken).sum()
+    /// The momentum all cells' surfaces have absorbed.
+    pub fn absorbed(&self) -> f32 {
+        self.cells.iter().map(|c| c.absorbed).sum()
     }
 
     /// Book the packets cached now as brought in from outside (a scene's start).
@@ -476,7 +466,7 @@ impl Grid {
     /// kept phase by phase; this is the long way round, for a look).
     pub fn balance(&self) -> Pos {
         let l = self.ledger;
-        l.granted + l.added - l.burned - l.surfaces - l.turned - l.destroyed - self.momentum()
+        l.granted + l.added - l.burned - l.surfaces - l.destroyed - self.momentum()
     }
 
     /// Place a packet from outside the system (a brush), into the cell whose region holds it, if
@@ -647,71 +637,49 @@ impl Grid {
         self.cells.iter().flat_map(|c| c.cached.iter().copied()).collect()
     }
 
-    /// Where packet `q` is foreseen to end this phase, as any cell can work it out from what's
-    /// published: where spending its momentum (with gravity's grant) takes it, held by where the
-    /// packets around it are now (it can't end closer into one than it is, nor closer than
-    /// touching) and kept inside the surfaces of its intention's nearest cells.
-    fn foreseen(&self, q: &Packet, near: &[Packet]) -> Pos {
-        if is_static(q.mass) {
-            return q.position;
-        }
-        let mut end = q.position + spend(q.velocity + Pos::new(0.0, self.physics.gravity));
-        for r in near.iter().filter(|r| !same(q, r)) {
-            let apart = q.position - r.position;
-            let now = apart.length();
-            if !(1e-6..=2.0 * RADIUS + 2.0 * MAX_SPEED).contains(&now) {
-                continue;
-            }
-            let n = apart * (1.0 / now);
-            let depth = (end - r.position).dot(n) - now.min(2.0 * RADIUS);
-            if depth < 0.0 {
-                end = end - n * depth;
-            }
-        }
-        for j in self.nearest(q.intention) {
-            if let Some(s) = self.cells[j].boundary {
-                let depth = s.depth(end);
-                if depth < 0.0 {
-                    end = end - s.normal * depth;
-                }
-            }
-        }
-        if (end - q.position).length() < self.physics.still_at(q.mass.max(MASS_FLOOR)) {
-            return q.position;
-        }
-        end
+    /// How far packet `p` intends to move this phase: by all the momentum it holds, at most max speed;
+    /// nothing when the packet is static, or content: the magnitude of its momentum is under
+    /// [`Physics::still_at`] its mass, so heavy matter is satisfied to stay put holding more momentum
+    /// than light matter is.
+    pub fn intends(&self, p: &Packet) -> Pos {
+        if is_static(p.mass) || self.content(p) { Pos::new(0.0, 0.0) } else { travel(p.velocity) }
     }
 
-    /// Whether packet `a` meets packet `b` this phase: their rays from where they are come within
-    /// touching while they close on each other. The line `a` is pushed back along (from `a` toward
-    /// `b`, swung within the scatter cone by a hash of the pair, the same seen from either end) and
-    /// how fast they close along it.
-    fn meeting(&self, a: &Packet, b: &Packet) -> Option<(Pos, f32)> {
-        if is_static(b.mass) || !could_meet(a, b) {
+    /// Whether packet `p` is content: the magnitude of its momentum is under [`Physics::still_at`]
+    /// its mass, so it doesn't intend to move.
+    pub fn content(&self, p: &Packet) -> bool {
+        p.velocity.length() < self.physics.still_at(p.mass.max(MASS_FLOOR))
+    }
+
+    /// Whether packet `a` meets packet `b` this phase: as each goes where it intends, they come within
+    /// touching while closing on each other. When they first touch (at once, if they already do), and
+    /// the line from `a` toward `b` there (swung within the scatter cone by a hash of the pair, the
+    /// same seen from either end), with how fast `a` closes on `b` along it.
+    fn meeting(&self, a: &Packet, b: &Packet) -> Option<(f32, Pos, f32)> {
+        if is_static(a.mass) || is_static(b.mass) {
             return None;
         }
+        let (ta, tb) = (self.intends(a), self.intends(b));
         let d0 = b.position - a.position;
-        let dv = spend(b.velocity) - spend(a.velocity);
-        let dd = dv.dot(dv);
-        let t = if dd > 1e-12 { (-d0.dot(dv) / dd).clamp(0.0, 1.0) } else { 0.0 };
-        if (d0 + dv * t).length() > 2.0 * RADIUS {
+        if d0.length() > 2.0 * RADIUS + ta.length() + tb.length() + 1e-4 {
+            return None;
+        }
+        let t = first_touch(d0, tb - ta, 2.0 * RADIUS)?;
+        let line = unit(d0 + (tb - ta) * t);
+        if line.length() < 0.5 {
             return None;
         }
         let key = |p: Pos| (p.x.to_bits(), p.y.to_bits());
-        let (lo, hi) =
-            if key(a.position) < key(b.position) { (a.position, b.position) } else { (b.position, a.position) };
-        let h = pair_hash(a, b);
-        let side = (h & 0xffff) as f32 / 32768.0 - 1.0;
-        let line = unit(hi - lo);
-        let closing = (a.velocity - b.velocity).dot(unit(d0));
-        let angle = self.physics.scatter * closing.max(0.0) / (closing.max(0.0) + SCATTER_AT) * side;
-        let (sin, cos) = angle.sin_cos();
-        let line = Pos::new(line.x * cos - line.y * sin, line.x * sin + line.y * cos);
-        let line = if key(a.position) < key(b.position) { line } else { line * -1.0 };
+        let flip = key(a.position) >= key(b.position);
+        let canon = if flip { line * -1.0 } else { line };
+        let side = (pair_hash(a, b) & 0xffff) as f32 / 32768.0 - 1.0;
+        let closing = (a.velocity - b.velocity).dot(line).max(0.0);
+        let angle = self.physics.scatter * closing / (closing + SCATTER_AT) * side;
+        let swung = rotate(canon, angle);
+        let line = if flip { swung * -1.0 } else { swung };
         let c = (a.velocity - b.velocity).dot(line);
-        (c > 1e-7).then_some((line, c))
+        (c > 1e-7).then_some((t, line, c))
     }
-
     /// The line packet `a`'s exchange with `b` disperses along: `line` (from `a` toward `b`) swung by
     /// curl, to the side the pair's hash picks, or (by sensitivity) to the side where less momentum
     /// lies ahead of the two packets: `b` pushed along the swung line, `a` back along it. Worked out
@@ -750,6 +718,97 @@ impl Grid {
         if key(a.position) < key(b.position) { swung } else { swung * -1.0 }
     }
 
+    /// The collisions the cells foresee this phase, for every packet in the order of
+    /// [`Grid::packets`]: the collision impulse (per unit mass) it takes, and what they burn into its
+    /// energy. Every meeting is a collision, taken soonest first: in each round, a packet takes up the
+    /// meeting it would come to first (closing fastest among ties), and where the other packet's
+    /// first is this one too, the pair makes its whole billiard exchange (their relative speed along
+    /// the line between them where they first touch, split by mass, restitution the pair's average
+    /// keep). Rounds go on, with the momentum each exchange left, until no pair is still closing or
+    /// [`ROUNDS`] have passed: one exchange per packet per round, as a cellular automaton pairs its
+    /// cells each tick, so each is whole, equal and opposite and no motion is made. Disperse swings a
+    /// share of the exchanges off the line.
+    fn collisions(&self, ps: &[Packet], start: &[usize]) -> Vec<(Pos, f32)> {
+        let zero = Pos::new(0.0, 0.0);
+        // Every meeting, by its geometry: when the pair first touches, and the line there.
+        let mut meets: Vec<Vec<(usize, f32, Pos)>> = vec![Vec::new(); ps.len()];
+        let mut nears: Vec<Vec<usize>> = vec![Vec::new(); ps.len()];
+        for (i, c) in self.cells.iter().enumerate() {
+            if c.cached.is_empty() {
+                continue;
+            }
+            let near: Vec<usize> = self.within(i, 3).iter().flat_map(|&j| start[j]..start[j + 1]).collect();
+            for a in start[i]..start[i + 1] {
+                for &b in near.iter().filter(|&&b| b != a) {
+                    if let Some((t, line, _)) = self.meeting(&ps[a], &ps[b]) {
+                        meets[a].push((b, t, line));
+                    }
+                }
+                nears[a] = near.clone();
+            }
+        }
+        let mut velocity: Vec<Pos> = ps.iter().map(|p| p.velocity).collect();
+        let mut spent = vec![0.0; ps.len()];
+        for _ in 0..ROUNDS {
+            // Each packet's first meeting still closing, with the momentum the last round left.
+            let first: Vec<Option<(usize, Pos, f32)>> = (0..ps.len())
+                .map(|a| {
+                    meets[a]
+                        .iter()
+                        .filter_map(|&(b, t, line)| {
+                            let c = (velocity[a] - velocity[b]).dot(line);
+                            (c > 1e-7).then_some((b, t, line, c))
+                        })
+                        .min_by(|x, y| {
+                            x.1.total_cmp(&y.1).then_with(|| y.3.total_cmp(&x.3)).then_with(|| {
+                                let k = |p: Pos| (p.x.to_bits(), p.y.to_bits());
+                                k(ps[x.0].position).cmp(&k(ps[y.0].position))
+                            })
+                        })
+                        .map(|(b, _, line, c)| (b, line, c))
+                })
+                .collect();
+            let mut any = false;
+            let mut next = velocity.clone();
+            for a in 0..ps.len() {
+                let Some((b, line, closing)) = first[a] else { continue };
+                if first[b].is_none_or(|(r, _, _)| r != a) {
+                    continue;
+                }
+                any = true;
+                let (p, q) = (&ps[a], &ps[b]);
+                let (ma, mb) = (p.mass.max(MASS_FLOOR), q.mass.max(MASS_FLOOR));
+                let e = (self.physics.keep(ma) + self.physics.keep(mb)) * 0.5;
+                // One whole exchange along `line`, closing at `c` along it.
+                let exchange = |line: Pos, c: f32| {
+                    (line * (-(1.0 + e) * mb / (ma + mb) * c), 0.5 * (1.0 - e) * ma * mb / (ma + mb) * c)
+                };
+                let (mut push, mut burn) = exchange(line, closing);
+                // Disperse: that share of exchanges (by the pair's hash) goes wholly along the swung
+                // line instead, still one whole exchange (a blend of the two would lose motion).
+                let d = self.physics.disperse.clamp(0.0, 1.0);
+                let coin = ((pair_hash(p, q) >> 4) & 0xffff) as f32 / 65536.0;
+                if coin < d {
+                    let near: Vec<Packet> = nears[a].iter().map(|&k| ps[k]).collect();
+                    let swung = self.dispersed(p, q, line, &near);
+                    let cs = (velocity[a] - velocity[b]).dot(swung);
+                    if cs > 0.0 {
+                        (push, burn) = exchange(swung, cs);
+                    }
+                }
+                next[a] = next[a] + push;
+                spent[a] += burn;
+            }
+            velocity = next;
+            if !any {
+                break;
+            }
+        }
+        (0..ps.len())
+            .map(|a| if is_static(ps[a].mass) { (zero, 0.0) } else { (velocity[a] - ps[a].velocity, spent[a]) })
+            .collect()
+    }
+
     /// Give feedback: each cell reads the packets cached within three rings of itself (a packet
     /// moves at most one cell spacing a phase, so that holds every packet that can intend into it,
     /// and every packet those can touch), and for each packet intending into its fields (the cell
@@ -758,94 +817,82 @@ impl Grid {
     ///   intention (its radial field there), so the three shares sum to gravity whatever the
     ///   packet's mass;
     /// - at a boundary, the cell's hard surface;
-    /// - the packets it could touch, with where each is foreseen to end: hard constraints too.
+    /// - the packets it could touch, with where each is expected to be at the end of the phase: hard
+    ///   constraints too;
+    /// - the collision impulse it foresees for the packet (see [`Grid::collisions`]).
     pub fn give_feedback(&mut self) {
-        // Each packet's foreseen end, as any cell can work it out from the packets cached within
-        // three rings of the packet's own cell (published state; worked out once here).
-        let ends: Vec<Vec<Pos>> = (0..self.cells.len())
-            .map(|j| {
-                if self.cells[j].cached.is_empty() {
-                    return Vec::new();
-                }
-                let near = self.cached_within(j, 3);
-                self.cells[j].cached.iter().map(|q| self.foreseen(q, &near)).collect()
-            })
-            .collect();
+        let ps = self.packets();
+        let mut start = Vec::with_capacity(self.cells.len() + 1);
+        let mut n = 0;
+        for c in &self.cells {
+            start.push(n);
+            n += c.cached.len();
+        }
+        start.push(n);
+        let hits = self.collisions(&ps, &start);
+        // Each packet's expected position at the end of the phase, as any cell can work it out from
+        // what's published: where it intends to go (with gravity's grant and its collision impulse),
+        // settled against its constraints (the surfaces of its intention's nearest cells, and the
+        // packets it could touch, where those are expected to be). Each guess is settled against the
+        // last, a few times over, so the cells' bets agree with what the packets will do.
+        let mut touch: Vec<Vec<usize>> = vec![Vec::new(); ps.len()];
+        let mut sets: Vec<(Pos, Vec<(usize, Surface)>)> = Vec::with_capacity(ps.len());
+        for (j, c) in self.cells.iter().enumerate() {
+            if c.cached.is_empty() {
+                continue;
+            }
+            let near: Vec<usize> = self.within(j, 3).iter().flat_map(|&i| start[i]..start[i + 1]).collect();
+            for k in start[j]..start[j + 1] {
+                touch[k] = near
+                    .iter()
+                    .copied()
+                    .filter(|&b| {
+                        let apart = (ps[b].position - ps[k].position).length();
+                        b != k && apart > 0.0 && apart <= 2.0 * RADIUS + 2.0 * MAX_SPEED
+                    })
+                    .collect();
+            }
+        }
+        for (k, p) in ps.iter().enumerate() {
+            let goes = if is_static(p.mass) || self.content(p) {
+                Pos::new(0.0, 0.0)
+            } else {
+                travel(p.velocity + Pos::new(0.0, self.physics.gravity) + hits[k].0)
+            };
+            let surfaces =
+                self.nearest(p.intention).into_iter().filter_map(|j| self.cells[j].boundary.map(|s| (j, s))).collect();
+            sets.push((goes, surfaces));
+        }
+        let mut ends: Vec<Pos> = ps.iter().zip(&sets).map(|(p, (goes, _))| p.position + *goes).collect();
+        for _ in 0..BETS {
+            ends = (0..ps.len())
+                .map(|k| {
+                    let (goes, surfaces) = &sets[k];
+                    if goes.length() == 0.0 {
+                        return ps[k].position;
+                    }
+                    let touching: Vec<(Pos, Pos, f32, Pos)> =
+                        touch[k].iter().map(|&b| (ps[b].position, ends[b], ps[b].mass, ps[b].velocity)).collect();
+                    self.settle(ps[k].position, *goes, &touching, surfaces.clone()).0
+                })
+                .collect();
+        }
         let mut all = Vec::with_capacity(self.cells.len());
         for i in 0..self.cells.len() {
             let mut out = Vec::new();
-            let around = self.within(i, 3);
-            let near: Vec<(Packet, Pos)> = around
-                .iter()
-                .flat_map(|&j| self.cells[j].cached.iter().copied().zip(ends[j].iter().copied()))
-                .collect();
-            // The collisions this cell foresees for each packet it gives feedback to, from that
-            // packet's meetings and its partner's (all within five rings of this cell, so the three
-            // cells weighing in on a packet each see the same meetings and foresee the same).
-            let around5 = if near.iter().any(|(p, _)| self.nearest(p.intention).contains(&i)) {
-                self.cached_within(i, 5)
-            } else {
-                Vec::new()
-            };
-            let foreseen: Vec<(Pos, f32)> = near
-                .iter()
-                .map(|(p, _)| {
-                    if is_static(p.mass) || !self.nearest(p.intention).contains(&i) {
-                        return (Pos::new(0.0, 0.0), 0.0);
-                    }
-                    // Of everything it meets this phase, a packet takes up its strongest meeting
-                    // (fastest closing; ties to the lower position), and the exchange goes ahead
-                    // when that packet's strongest is this one too: one whole billiard exchange
-                    // per packet per phase, as a cellular automaton pairs its cells each tick.
-                    let strongest = |a: &Packet| -> Option<(Packet, Pos, f32)> {
-                        around5
-                            .iter()
-                            .filter(|r| !same(a, r))
-                            .filter_map(|r| self.meeting(a, r).map(|(line, c)| (*r, line, c)))
-                            .max_by(|x, y| {
-                                x.2.total_cmp(&y.2).then_with(|| {
-                                    let k = |p: Pos| (p.x.to_bits(), p.y.to_bits());
-                                    k(y.0.position).cmp(&k(x.0.position))
-                                })
-                            })
-                    };
-                    let (mut push, mut spent) = (Pos::new(0.0, 0.0), 0.0);
-                    if let Some((q, line, c)) = strongest(p)
-                        && strongest(&q).is_some_and(|(r, _, _)| same(&r, p))
-                    {
-                        let (ma, mb) = (p.mass.max(MASS_FLOOR), q.mass.max(MASS_FLOOR));
-                        let e = (self.physics.keep(ma) + self.physics.keep(mb)) * 0.5;
-                        // One whole exchange along `line`, closing at `c` along it.
-                        let exchange = |line: Pos, c: f32| {
-                            (line * (-(1.0 + e) * mb / (ma + mb) * c), 0.5 * (1.0 - e) * ma * mb / (ma + mb) * c)
-                        };
-                        (push, spent) = exchange(line, c);
-                        // Disperse: that share of exchanges (by the pair's hash) goes wholly along
-                        // the swung line instead, still one whole exchange (a blend of the two
-                        // would lose motion at every meeting).
-                        let d = self.physics.disperse.clamp(0.0, 1.0);
-                        let coin = ((pair_hash(p, &q) >> 4) & 0xffff) as f32 / 65536.0;
-                        if coin < d {
-                            let swung = self.dispersed(p, &q, line, &around5);
-                            let cs = (p.velocity - q.velocity).dot(swung);
-                            if cs > 0.0 {
-                                (push, spent) = exchange(swung, cs);
-                            }
-                        }
-                    }
-                    (push, spent)
-                })
-                .collect();
-            for (at, (p, _)) in near.iter().enumerate() {
+            let around: Vec<usize> = self.within(i, 3).iter().flat_map(|&j| start[j]..start[j + 1]).collect();
+            for &a in &around {
+                let p = &ps[a];
                 let (n, w) = self.weights(p.intention);
                 let Some(k) = n.iter().position(|&c| c == i) else { continue };
                 let pull = self.cells[i].gravity.slope * -w[k];
-                let touching = near
+                let touching = around
                     .iter()
-                    .filter(|(q, _)| {
-                        !same(p, q) && (q.position - p.position).length() <= 2.0 * RADIUS + 2.0 * MAX_SPEED
+                    .filter(|&&b| {
+                        let apart = (ps[b].position - p.position).length();
+                        b != a && apart > 0.0 && apart <= 2.0 * RADIUS + 2.0 * MAX_SPEED
                     })
-                    .map(|(q, end)| (q.position, *end, q.mass, q.velocity))
+                    .map(|&b| (ps[b].position, ends[b], ps[b].mass, ps[b].velocity + hits[b].0))
                     .collect();
                 out.push(Feedback {
                     position: p.position,
@@ -854,8 +901,8 @@ impl Grid {
                     pull,
                     constraint: self.cells[i].boundary,
                     touching,
-                    push: foreseen[at].0,
-                    spent: foreseen[at].1,
+                    impulse: hits[a].0,
+                    spent: hits[a].1,
                 });
             }
             all.push(out);
@@ -864,7 +911,6 @@ impl Grid {
             c.feedback = f;
         }
     }
-
     /// The cells within `rings` rings of cell `i` (itself included).
     pub fn within(&self, i: usize, rings: i64) -> Vec<usize> {
         let c = &self.cells[i];
@@ -881,94 +927,31 @@ impl Grid {
         out
     }
 
-    /// Every packet cached within `rings` rings of cell `i`.
-    fn cached_within(&self, i: usize, rings: i64) -> Vec<Packet> {
-        self.within(i, rings).iter().flat_map(|&j| self.cells[j].cached.iter().copied()).collect()
-    }
-
-    /// Step a packet, as the cell caching it does (see [`Grid::pass`] for the transfers it takes up
-    /// from other packets).
-    pub fn step_packet(&self, p: &Packet) -> Packet {
-        self.step(p).packet
-    }
-
-    /// Step a packet, as the cell caching it does: read the feedback for it (keyed by its position
-    /// and phase) from its intention's 3 nearest cells, and take gravity's grant into the momentum
-    /// it holds; swinging its heading to where that points costs momentum ([`turn`]). It intends to
-    /// move by all it holds (at most max speed), and moves as far as its hard constraints allow
-    /// (never closer into a packet than it is, nor closer than touching where that one is foreseen
-    /// to end; never past a surface); moving burns [`BURN`] × mass of the momentum that moved it. A halt
-    /// refuses, along the constraint's normal only (movement along it goes ahead), all the packet
-    /// holds past what moved: off a surface it comes back deflected, pointing away; against a packet
-    /// it splits by mass like an elastic collision, part deflected back, part propagated into that
-    /// packet. Each side keeps [`keep`] of its share; the rest burns into the packet's energy.
-    fn step(&self, p: &Packet) -> Stepped {
+    /// Where a packet at `from` setting out by `travel` ends, held by its hard constraints: each
+    /// packet it would touch along the way (`touching`: where each is, where it's expected to be)
+    /// blocks it at the earliest point their paths meet, a half-plane through that point across the
+    /// line between them there (it slides along it); one it already touches it can't move deeper
+    /// into; and it never passes a surface. The constraints are taken in turn a few times over, so
+    /// they settle together; the surfaces of the cells nearest where it ends up hold too (published
+    /// state), gathered until no new one turns up. Where it ends, how far each packet and each
+    /// surface (with the cell it belongs to) held it back.
+    #[allow(clippy::type_complexity)]
+    fn settle(
+        &self,
+        from: Pos,
+        travel: Pos,
+        touching: &[(Pos, Pos, f32, Pos)],
+        mut surfaces: Vec<(usize, Surface)>,
+    ) -> (Pos, Vec<Pos>, Vec<(usize, Surface)>, Vec<Pos>) {
         let zero = Pos::new(0.0, 0.0);
-        if is_static(p.mass) {
-            // Slate: nothing moves it, and it takes nothing up.
-            let packet = Packet { phase: p.phase + 1, velocity: zero, intention: p.position, ..*p };
-            return Stepped {
-                packet,
-                cancelled: 0.0,
-                granted: zero,
-                turned: zero,
-                burned: zero,
-                taken: Vec::new(),
-                mediated: zero,
-            };
-        }
-        let mut held = p.velocity;
-        let mut pulled = 0.0;
-        let mut pushed = Pos::new(0.0, 0.0);
-        let mut spent = 0.0;
-        let mut surfaces = Vec::new();
-        let mut touching: Vec<(Pos, Pos, f32, Pos)> = Vec::new();
-        for i in self.nearest(p.intention) {
-            // Feedback depends only on the packet's state, so packets in the same state get the
-            // same feedback from a cell: take that cell's feedback for this state once.
-            if let Some(f) = self.cells[i].feedback.iter().find(|f| f.position == p.position && f.phase == p.phase) {
-                held = held + f.pull;
-                pulled += f.pull.length();
-                pushed = pushed + f.push * f.weight;
-                spent += f.spent * f.weight;
-                if let Some(s) = f.constraint {
-                    surfaces.push((i, s));
-                }
-                for q in &f.touching {
-                    if !touching.iter().any(|t| t.0 == q.0) {
-                        touching.push(*q);
-                    }
-                }
-            }
-        }
-        let mass = p.mass.max(MASS_FLOOR);
-        let granted = (held - p.velocity) * mass;
-        // What gravity's grant cancelled of what the packet held (or the other way round).
-        let cancelled = (p.velocity.length() + pulled - held.length()).max(0.0) * mass;
-        // Turning the joystick to where the momentum now points costs momentum, by mass.
-        let (turned, heading, cost) = turn_at(self.physics.turn, held, p.heading, mass);
-        let turn_burn = (held - turned) * mass;
-        // Then what the collisions the cells foresaw hand it (their views blended by weight).
-        let held = turned + pushed;
-        let travel = spend(held);
-        let mut at = p.position + travel;
-        // The constraints, each a half-plane the packet keeps to; what each holds back is what it
-        // refuses. Taken in turn a few times over, so they settle together. The collision may have
-        // turned the packet away from the intention its feedback was given for, and the
-        // constraints may push it on: the surfaces of the cells nearest where it ends up hold too
-        // (published state), gathered until no new one turns up.
-        let mut into_packets = vec![Pos::new(0.0, 0.0); touching.len()];
-        let mut into_surfaces = vec![Pos::new(0.0, 0.0); surfaces.len()];
+        let mut at = from + travel;
+        let mut into_packets = vec![zero; touching.len()];
+        let mut into_surfaces = vec![zero; surfaces.len()];
         for _ in 0..3 {
             for _ in 0..4 {
-                for (k, &(_, end, _, _)) in touching.iter().enumerate() {
-                    let apart = p.position - end;
-                    let now = apart.length();
-                    if now < 1e-6 {
-                        continue;
-                    }
-                    let n = apart * (1.0 / now);
-                    let depth = (at - end).dot(n) - now.min(2.0 * RADIUS);
+                for (k, &(q, end, _, _)) in touching.iter().enumerate() {
+                    let Some((n, apart)) = blocked(from, at, q, end) else { continue };
+                    let depth = (at - end).dot(n) - apart;
                     if depth < 0.0 {
                         at = at - n * depth;
                         into_packets[k] = into_packets[k] + n * depth;
@@ -989,7 +972,7 @@ impl Grid {
                     && s.depth(at) < 0.0
                 {
                     surfaces.push((j, s));
-                    into_surfaces.push(Pos::new(0.0, 0.0));
+                    into_surfaces.push(zero);
                     more = true;
                 }
             }
@@ -997,16 +980,139 @@ impl Grid {
                 break;
             }
         }
-        // Too small a move to get it going: it stays put, content, and keeps what it holds.
-        let approved = at - p.position;
-        if approved.length() < self.physics.still_at(mass) {
-            at = p.position;
+        // Constraints that can't all hold at once (it slid out of one into another): it stops
+        // short instead, at the earliest point along its path that any of them blocks.
+        let broken = touching.iter().any(|&(q, end, _, _)| {
+            blocked(from, at, q, end).is_some_and(|(n, apart)| (at - end).dot(n) - apart < -1e-4)
+        }) || surfaces.iter().any(|&(_, s)| s.depth(at) < -1e-4);
+        if broken {
+            let mut t = 1.0f32;
+            for &(q, end, _, _) in touching {
+                let d = from - q;
+                if d.length() < 2.0 * RADIUS {
+                    if (from + travel - end).length() < (from - end).length() {
+                        t = 0.0;
+                    }
+                } else if let Some(u) = first_touch(d, travel - (end - q), 2.0 * RADIUS) {
+                    t = t.min(u);
+                }
+            }
+            for &(_, s) in &surfaces {
+                let (a, b) = (s.depth(from), s.depth(from + travel));
+                if b < 0.0 {
+                    t = t.min(if a > 0.0 { a / (a - b) } else { 0.0 });
+                }
+            }
+            let stop = from + travel * t;
+            for into in &mut into_packets {
+                *into = *into * (1.0 / into.length().max(1e-9)) * (at - stop).length().min(into.length());
+            }
+            at = stop;
         }
-        // Burn on the momentum it spent intending, the same share whatever its mass, moved or held
-        // back by a constraint; but a move it was content to let go (too small to get it going)
-        // burns by mass, so heavy matter at rest settles where light matter stays restless.
-        let content = approved - (at - p.position);
-        let drag = (travel - content) * self.physics.moving() + content * self.physics.burns(mass);
+        // Never past a surface, whatever else holds it.
+        for _ in 0..3 {
+            for j in self.nearest(at) {
+                if let Some(s) = self.cells[j].boundary
+                    && s.depth(at) < 0.0
+                {
+                    let depth = s.depth(at);
+                    at = at - s.normal * depth;
+                    match surfaces.iter().position(|&(i, _)| i == j) {
+                        Some(k) => into_surfaces[k] = into_surfaces[k] + s.normal * depth,
+                        None => {
+                            surfaces.push((j, s));
+                            into_surfaces.push(s.normal * depth);
+                        }
+                    }
+                }
+            }
+        }
+        (at, into_packets, surfaces, into_surfaces)
+    }
+
+    /// Step a packet, as the cell caching it does (see [`Grid::pass`] for the transfers it takes up
+    /// from other packets).
+    pub fn step_packet(&self, p: &Packet) -> Packet {
+        self.step(p).packet
+    }
+
+    /// Step a packet, as the cell caching it does: read the feedback for it (keyed by its position
+    /// and phase) from its intention's 3 nearest cells, and take up gravity's grant and the collision
+    /// impulse into the momentum it holds. A content packet (see [`Grid::intends`]) stays put. Any
+    /// other moves by all it holds (at most max speed), as far as its hard constraints allow: each
+    /// packet it would touch along the way blocks it at the earliest point their paths meet (from
+    /// where they are to where that one is expected to be), a half-plane through that point across
+    /// the line between them there (it slides along it); a packet it already touches it can't move
+    /// deeper into; and it never passes a surface. Moving burns [`BURN`] of the momentum it intended
+    /// with, moved or held back, the same share whatever its mass. Off a surface (or slate) the
+    /// packet's whole momentum into it comes back reflected, less the burn (it keeps [`keep`]);
+    /// between packets, momentum passes through the collision impulses.
+    fn step(&self, p: &Packet) -> Stepped {
+        let zero = Pos::new(0.0, 0.0);
+        if is_static(p.mass) {
+            // Slate: nothing moves it, and it takes nothing up.
+            let packet = Packet { phase: p.phase + 1, velocity: zero, intention: p.position, ..*p };
+            return Stepped {
+                packet,
+                cancelled: 0.0,
+                granted: zero,
+                burned: zero,
+                taken: Vec::new(),
+                mediated: zero,
+                handed: Vec::new(),
+            };
+        }
+        let mut held = p.velocity;
+        let mut pulled = 0.0;
+        let mut impulse = zero;
+        let mut spent = 0.0;
+        let mut surfaces = Vec::new();
+        let mut touching: Vec<(Pos, Pos, f32, Pos)> = Vec::new();
+        for i in self.nearest(p.intention) {
+            // Feedback depends only on the packet's state, so packets in the same state get the
+            // same feedback from a cell: take that cell's feedback for this state once.
+            if let Some(f) = self.cells[i].feedback.iter().find(|f| f.position == p.position && f.phase == p.phase) {
+                held = held + f.pull;
+                pulled += f.pull.length();
+                impulse = impulse + f.impulse * f.weight;
+                spent += f.spent * f.weight;
+                if let Some(s) = f.constraint {
+                    surfaces.push((i, s));
+                }
+                for q in &f.touching {
+                    if !touching.iter().any(|t| t.0 == q.0) {
+                        touching.push(*q);
+                    }
+                }
+            }
+        }
+        let mass = p.mass.max(MASS_FLOOR);
+        let granted = (held - p.velocity) * mass;
+        // What gravity's grant cancelled of what the packet held (or the other way round).
+        let cancelled = (p.velocity.length() + pulled - held.length()).max(0.0) * mass;
+        let held = held + impulse;
+        if self.content(p) {
+            // Content: it stays put, holding what came to it; nothing moved, so nothing burns.
+            let packet = Packet {
+                phase: p.phase + 1,
+                energy: p.energy + spent,
+                ..Packet::new(p.mass, p.position, held, p.colour)
+            };
+            return Stepped {
+                packet,
+                cancelled,
+                granted,
+                burned: zero,
+                taken: Vec::new(),
+                mediated: impulse * mass,
+                handed: Vec::new(),
+            };
+        }
+        let travel = travel(held);
+        let (at, into_packets, surfaces, into_surfaces) = self.settle(p.position, travel, &touching, surfaces);
+        // Drag: moving burns the same share of what it intended with, whatever its mass, moved or
+        // held back by a constraint.
+        let drag = travel * self.physics.moving();
         let mut velocity = held - drag;
         let burned = drag * mass;
         let mut energy = drag.length() * mass;
@@ -1037,22 +1143,31 @@ impl Grid {
                 taken.push((i, t));
             }
         }
-        for (k, &(q, _, mq, _)) in touching.iter().enumerate() {
+        let mut handed = Vec::new();
+        for (k, &(q, _, mq, vq)) in touching.iter().enumerate() {
             if is_static(mq) {
                 // Into slate: as off a surface, all of it comes back (less the burn), and the
                 // slate's cell takes the change.
                 if let Some(t) = bounce(&mut velocity, into_packets[k]) {
                     taken.push((self.nearest(q)[0], t));
                 }
+            } else {
+                // Into a packet: a collision the cells' rounds didn't come to, made once the pair
+                // has stepped (see [`Grid::pass`]).
+                let len = into_packets[k].length();
+                if len < 1e-9 {
+                    continue;
+                }
+                let _ = vq;
+                handed.push((q, into_packets[k] * (1.0 / len)));
             }
         }
         let packet = Packet {
             phase: p.phase + 1,
-            heading,
-            energy: p.energy + cost * mass + energy + spent,
+            energy: p.energy + energy + spent,
             ..Packet::new(p.mass, at, velocity, p.colour)
         };
-        Stepped { packet, cancelled, granted, turned: turn_burn, burned, taken, mediated: pushed * mass }
+        Stepped { packet, cancelled, granted, burned, taken, mediated: impulse * mass, handed }
     }
 
     /// One phase of the update cycle, for every cell: give feedback, step packets (each takes up
@@ -1065,7 +1180,7 @@ impl Grid {
         let before = self.momentum();
         let zero = Pos::new(0.0, 0.0);
         // This phase's books, summed here first (small numbers keep their precision), then added.
-        let (mut granted, mut burned, mut surfaces, mut destroyed, mut turned) = (zero, zero, zero, zero, zero);
+        let (mut granted, mut burned, mut surfaces, mut destroyed) = (zero, zero, zero, zero);
         let mut mediated = zero;
         let mut cancelled = 0.0;
         let mut steps = Vec::new();
@@ -1077,12 +1192,10 @@ impl Grid {
         let mut stepped = Vec::with_capacity(steps.len());
         let mut taken = vec![0.0; self.cells.len()];
         for (_, s) in &steps {
-            let mut q = s.packet;
+            let q = s.packet;
             mediated = mediated + s.mediated;
             cancelled += s.cancelled;
-            q.intention = q.position + spend(q.velocity);
             granted = granted + s.granted;
-            turned = turned + s.turned;
             burned = burned + s.burned;
             for &(i, t) in &s.taken {
                 taken[i] += t.length();
@@ -1090,9 +1203,47 @@ impl Grid {
             }
             stepped.push(q);
         }
+        // The collisions the cells' rounds didn't come to: each pair where one held the other back
+        // and they still close along the line it pressed in makes one whole exchange (split by
+        // mass, restitution the pair's average keep), taken up next phase. Any cell can work out
+        // every packet's step from what's published, so the cell caching a packet knows these.
+        let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+        for (k, (p, _)) in steps.iter().enumerate() {
+            at.entry((p.position.x.to_bits(), p.position.y.to_bits())).or_insert(k);
+        }
+        let mut pairs: Vec<(usize, usize, Pos)> = Vec::new();
+        for (a, (_, s)) in steps.iter().enumerate() {
+            for &(to, n) in &s.handed {
+                let Some(&b) = at.get(&(to.x.to_bits(), to.y.to_bits())) else { continue };
+                if b == a || pairs.iter().any(|&(x, y, _)| (x, y) == (a.min(b), a.max(b))) {
+                    continue;
+                }
+                pairs.push(if a < b { (a, b, n) } else { (b, a, n * -1.0) });
+            }
+        }
+        for (a, b, n) in pairs {
+            let (pa, pb) = (stepped[a], stepped[b]);
+            if is_static(pa.mass) || is_static(pb.mass) {
+                continue;
+            }
+            let c = (pa.velocity - pb.velocity).dot(n);
+            if c <= 0.0 {
+                continue;
+            }
+            let (ma, mb) = (pa.mass.max(MASS_FLOOR), pb.mass.max(MASS_FLOOR));
+            let e = (self.physics.keep(ma) + self.physics.keep(mb)) * 0.5;
+            let mu = ma * mb / (ma + mb);
+            stepped[a].velocity = pa.velocity - n * ((1.0 + e) * mu * c / ma);
+            stepped[b].velocity = pb.velocity + n * ((1.0 + e) * mu * c / mb);
+            stepped[a].energy += 0.25 * (1.0 - e) * mu * c;
+            stepped[b].energy += 0.25 * (1.0 - e) * mu * c;
+        }
+        for q in &mut stepped {
+            q.intention = q.position + self.intends(q);
+        }
         for (c, t) in self.cells.iter_mut().zip(taken) {
             c.phase += 1;
-            c.taken += t;
+            c.absorbed += t;
         }
         self.mutate_distance(source);
         let dropped = self.cache(&stepped);
@@ -1106,20 +1257,18 @@ impl Grid {
         l.granted = l.granted + granted;
         l.burned = l.burned + burned;
         l.surfaces = l.surfaces + surfaces;
-        l.turned = l.turned + turned;
         l.destroyed = l.destroyed + destroyed;
         l.mediated = l.mediated + mediated;
         l.cancelled += cancelled;
         l.cancelled_last = cancelled;
         let after = self.momentum();
-        self.ledger.drift =
-            self.ledger.drift + (granted + mediated - burned - surfaces - destroyed - turned) - (after - before);
+        self.ledger.drift = self.ledger.drift + (granted + mediated - burned - surfaces - destroyed) - (after - before);
         self.give_feedback();
         stepped
     }
 }
 
-/// One packet's step: the packet after it, the momentum gravity granted, turning burned, moving and
+/// One packet's step: the packet after it, the momentum gravity granted, moving and
 /// halts burned, what each surface took (by cell), and what the cells' foreseen collisions handed
 /// it.
 struct Stepped {
@@ -1127,14 +1276,14 @@ struct Stepped {
     /// Momentum cancelled as it took up gravity's grant.
     cancelled: f32,
     granted: Pos,
-    turned: Pos,
     burned: Pos,
     taken: Vec<(usize, Pos)>,
     /// The momentum the cells' collision impulses handed it.
     mediated: Pos,
+    /// The packets that held it back (by where each is), with the direction it pressed into each.
+    handed: Vec<(Pos, Pos)>,
 }
 
-/// Whether two packets could meet this phase: within touching plus how far both travel.
 /// A hash of a pair of packets this phase, the same seen from either end.
 fn pair_hash(a: &Packet, b: &Packet) -> u64 {
     let key = |p: Pos| (p.x.to_bits(), p.y.to_bits());
@@ -1152,10 +1301,6 @@ fn pair_hash(a: &Packet, b: &Packet) -> u64 {
 fn rotate(v: Pos, angle: f32) -> Pos {
     let (sin, cos) = angle.sin_cos();
     Pos::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
-}
-
-fn could_meet(a: &Packet, b: &Packet) -> bool {
-    a.position.distance(b.position) <= 2.0 * RADIUS + spend(a.velocity).length() + spend(b.velocity).length() + 1e-4
 }
 
 /// Whether two packets are in the same state (packets carry no identity: this is how a packet

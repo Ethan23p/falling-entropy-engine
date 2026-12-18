@@ -33,7 +33,7 @@ usage:
       --at 0,4,8        capture at these phases (default: the scene's own)
       --when TRIGGERS   also capture when each first holds, comma-separated metric tests
                         like fastest<0.2, down>=288 (metrics: packets, destroyed, past, height,
-                        down, fastest, momentum, taken, drift)
+                        down, fastest, momentum, absorbed, drift, overlap, spacing)
       --until PHASES    run at most this long (default: the last --at, or 400 with --when)
       --set NAME=VALUE  physics for this run (repeatable): gravity, capacity
       --cell PX         pixels per cell spacing (default 14)
@@ -161,7 +161,6 @@ fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
             "gravity" => p.gravity = *v,
             "capacity" => p.capacity = *v as usize,
             "burn" => p.burn = *v,
-            "turn" => p.turn = *v,
             "still" => p.still = *v,
             "scatter" => p.scatter = *v,
             "disperse" => p.disperse = *v,
@@ -388,12 +387,12 @@ impl Draw {
     /// cell's surface takes momentum.
     fn lattice(&self, g: &Grid) -> RgbaImage {
         let mut im = RgbaImage::from_pixel(self.w, self.h, rgba(FIELD));
-        let most = g.cells.iter().map(|c| c.taken).fold(1e-6, f32::max);
+        let most = g.cells.iter().map(|c| c.absorbed).fold(1e-6, f32::max);
         for c in &g.cells {
             disc(&mut im, self.at(c.position), 1.0, DOT, 1.0);
             if let Some(s) = c.boundary {
                 let along = Pos::new(-s.normal.y, s.normal.x) * 0.5;
-                let lit = 0.35 + 0.65 * (c.taken / most);
+                let lit = 0.35 + 0.65 * (c.absorbed / most);
                 let col = [(120.0 + 135.0 * lit) as u8, (120.0 + 80.0 * lit) as u8, (60.0 + 140.0 * (1.0 - lit)) as u8];
                 line(&mut im, self.at(s.point - along), self.at(s.point + along), col);
             }

@@ -165,12 +165,12 @@ impl GridGame {
         let (lo, hi) = g.physics.boundary;
         let (a, b) = (self.to_screen(lo), self.to_screen(hi));
         shapes.rect((a + b) * 0.5, b - a, rgba(FIELD, 1.0));
-        let most = g.cells.iter().map(|c| c.taken).fold(1e-6, f32::max);
+        let most = g.cells.iter().map(|c| c.absorbed).fold(1e-6, f32::max);
         for c in &g.cells {
             shapes.circle(self.to_screen(c.position), (scale * 0.05).max(1.0), rgba(DOT, 1.0));
             if let Some(surface) = c.boundary {
                 let along = Pos::new(-surface.normal.y, surface.normal.x) * 0.5;
-                let lit = overlay::mix(SURFACE_COLD, SURFACE_LIT, (c.taken / most).sqrt());
+                let lit = overlay::mix(SURFACE_COLD, SURFACE_LIT, (c.absorbed / most).sqrt());
                 let (p, q) = (self.to_screen(surface.point - along), self.to_screen(surface.point + along));
                 overlay::line(shapes, p, q, (scale * 0.08).max(1.5), rgba(lit, 1.0));
             }
@@ -190,7 +190,7 @@ impl GridGame {
                 g.physics.rows,
                 g.packets().len(),
                 self.phase,
-                g.taken()
+                g.absorbed()
             );
             line(shapes, s, 0, &text, TEXT);
             let l = g.ledger;

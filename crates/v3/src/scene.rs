@@ -355,7 +355,6 @@ impl Scene {
             // Space: no gravity and no losses.
             physics.gravity = 0.0;
             physics.burn = 0.0;
-            physics.turn = 0.0;
             physics.scatter = 0.0;
             physics.disperse = 0.0;
             physics.still = 0.0;
@@ -509,9 +508,11 @@ impl Scene {
             ("down", on_floor),
             ("fastest", speed),
             ("momentum", ps.iter().filter(|p| !is_static(p.mass)).map(|p| p.mass * p.velocity.x).sum()),
-            ("taken", g.taken()),
+            ("absorbed", g.absorbed()),
             ("drift", g.ledger.drift.length()),
             ("cancelled", g.ledger.cancelled_last),
+            ("overlap", spacing(g).0),
+            ("spacing", spacing(g).1),
         ];
         if self == Scene::Billiards {
             let moving = || ps.iter().filter(|p| !is_static(p.mass));
@@ -597,7 +598,7 @@ impl Scene {
             Scene::Collision => {
                 // Struck packets coast on and reach the walls later.
                 out.push((
-                    series.iter().filter(|(t, _)| *t <= 8).all(|(_, m)| get(m, "taken") == 0.0),
+                    series.iter().filter(|(t, _)| *t <= 8).all(|(_, m)| get(m, "absorbed") == 0.0),
                     "momentum passes between packets alone: none reaches a wall by phase 8".to_string(),
                 ));
             }
@@ -669,7 +670,7 @@ impl Scene {
         }
         // Summing in f32 leaves rounding of about a millionth of what passes through the books.
         let worst = series.iter().map(|(_, m)| get(m, "drift")).fold(0.0, f32::max);
-        let through = series.iter().map(|(_, m)| get(m, "taken")).fold(1.0, f32::max);
+        let through = series.iter().map(|(_, m)| get(m, "absorbed")).fold(1.0, f32::max);
         out.push((
             worst < 1e-5 * through + 1e-3,
             format!("the momentum books close (drift at most {worst:.4}, of {through:.0} through them)"),
@@ -679,6 +680,32 @@ impl Scene {
 }
 
 /// How many packets are past the hard surface of the cell whose region holds them.
+/// How tightly moving packets sit: the share of them whose nearest moving neighbour is closer than
+/// 80% of touching (overlapping), and the median distance to that neighbour (touching is 0.5).
+pub fn spacing(g: &Grid) -> (f32, f32) {
+    let mut near = Vec::new();
+    for (i, c) in g.cells.iter().enumerate() {
+        let around = g.within(i, 1);
+        for p in c.cached.iter().filter(|p| !is_static(p.mass)) {
+            let d = around
+                .iter()
+                .flat_map(|&j| g.cells[j].cached.iter())
+                .filter(|q| !is_static(q.mass) && !(q.position == p.position && q.velocity == p.velocity))
+                .map(|q| q.position.distance(p.position))
+                .fold(f32::INFINITY, f32::min);
+            if d.is_finite() {
+                near.push(d);
+            }
+        }
+    }
+    if near.is_empty() {
+        return (0.0, 0.0);
+    }
+    let over = near.iter().filter(|&&d| d < 1.6 * RADIUS).count() as f32 / near.len() as f32;
+    near.sort_by(f32::total_cmp);
+    (over, near[near.len() / 2])
+}
+
 pub fn past(g: &Grid) -> usize {
     g.packets()
         .iter()
@@ -714,7 +741,7 @@ pub fn deflections() -> Vec<Deflected> {
             let mut before = launch;
             for _ in 0..40 {
                 g.pass(0);
-                if g.taken() > 0.0 {
+                if g.absorbed() > 0.0 {
                     let a = g.packets()[0];
                     let wall = a.position.x < 1.0 || a.position.x > columns as f32 - 2.0;
                     return Deflected { launch: degrees, into: before.velocity.y, leave: Some(a.velocity), wall };
@@ -819,7 +846,7 @@ mod tests {
         println!(
             "falling sand: {start} packets, all within the floor's two rows by phase {landed:?}; destroyed {}; surfaces took {:.2}; fastest sideways {speed:.3}",
             g.destroyed,
-            g.taken()
+            g.absorbed()
         );
         assert!(landed.is_some(), "the sand came down to the floor");
     }
