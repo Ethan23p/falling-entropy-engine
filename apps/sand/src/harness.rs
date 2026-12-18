@@ -23,6 +23,8 @@ use v3::Pos;
 use v3::grid::{Grid, Physics};
 use v3::scene::Scene;
 
+use crate::overlay::{MomentumShade, momentum_shade};
+
 const USAGE: &str = "\
 usage:
   cargo run -p sand -- strip <scene|all>... [options]
@@ -80,6 +82,7 @@ struct StripArgs {
     cell: f32,
     tag: Option<String>,
     out: PathBuf,
+    shade: MomentumShade,
 }
 
 fn slug(scene: Scene) -> String {
@@ -104,6 +107,7 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
         cell: 14.0,
         tag: None,
         out: PathBuf::from("target/strips"),
+        shade: MomentumShade::Off,
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -129,6 +133,14 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
             "--cell" => a.cell = value()?.parse().map_err(|_| "bad --cell")?,
             "--tag" => a.tag = Some(value()?),
             "--out" => a.out = PathBuf::from(value()?),
+            "--shade" => {
+                a.shade = match value()?.as_str() {
+                    "lighter" | "lighten" => MomentumShade::Lighten,
+                    "darker" | "darken" => MomentumShade::Darken,
+                    "off" => MomentumShade::Off,
+                    v => return Err(format!("bad --shade `{v}` (lighter, darker or off)")),
+                }
+            }
             "--stall" | "--limit" => _ = value()?,
             "all" => a.scenes.extend(Scene::ALL),
             name if !name.starts_with("--") => {
@@ -159,6 +171,9 @@ fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
             "turn" => p.turn = *v,
             "scatter" => p.scatter = *v,
             "still" => p.still = *v,
+            "disperse" => p.disperse = *v,
+            "curl" => p.curl = v.to_radians(),
+            "sensitivity" => p.sensitivity = *v,
             other => return Err(format!("no physics value `{other}`")),
         }
     }
@@ -228,7 +243,7 @@ fn strip(args: &[String]) -> Result<bool, String> {
     for &scene in &a.scenes {
         let physics = physics(scene, &a.set)?;
         let mut g = scene.grid_in(physics);
-        let draw = Draw::of(&g, a.cell);
+        let draw = Draw { shade: a.shade, ..Draw::of(&g, a.cell) };
         let mut times = a.at.clone().unwrap_or_else(|| scene.times().to_vec());
         times.sort();
         let default_end = if a.when.is_empty() { 0 } else { 400 };
@@ -361,6 +376,7 @@ struct Draw {
     lo: Pos,
     w: u32,
     h: u32,
+    shade: MomentumShade,
 }
 
 impl Draw {
@@ -368,7 +384,7 @@ impl Draw {
         let (lo, hi) = g.physics.boundary;
         let w = ((hi.x - lo.x) * cell).ceil() as u32 + 2;
         let h = ((hi.y - lo.y) * cell).ceil() as u32 + 2;
-        Draw { cell, lo, w, h }
+        Draw { cell, lo, w, h, shade: MomentumShade::Off }
     }
 
     fn at(&self, p: Pos) -> (f32, f32) {
@@ -403,7 +419,8 @@ impl Draw {
         let mut motion = self.lattice(g);
         for p in g.packets() {
             let a = self.at(p.position);
-            disc(&mut cells, a, 0.22 * self.cell, rgb(p.colour), 1.0);
+            let colour = momentum_shade(p.colour, p.mass, p.velocity, self.shade);
+            disc(&mut cells, a, 0.22 * self.cell, rgb(colour), 1.0);
             line(&mut motion, a, self.at(p.position + p.velocity), VELOCITY);
             disc(&mut motion, a, 0.2 * self.cell, heat(p.velocity.length()), 1.0);
         }

@@ -56,6 +56,18 @@ pub const BURN: f32 = 0.1;
 pub const SCATTER: f32 = 0.5;
 pub const SCATTER_AT: f32 = 0.5;
 
+/// Disperse: the share of exchanges between two packets (picked by the pair's hash) that go along a
+/// line swung `CURL` radians off the line between them instead of straight on. Each is a whole pair
+/// exchange, equal and opposite, so momentum is conserved and no motion is made or lost;
+/// a swing of a right angle would push the pair apart sideways from nothing, so `CURL` stays short
+/// of it. Which way it swings: with `SENSITIVITY` 0, by the hash of the pair; at 1, always toward
+/// the side holding less momentum around the pair (where it seeks room, like a flood fill).
+pub const DISPERSE: f32 = 0.5;
+pub const CURL: f32 = 0.785;
+pub const SENSITIVITY: f32 = 0.5;
+/// The most curl, just short of a right angle.
+pub const CURL_MOST: f32 = 1.4;
+
 /// Contentment: a packet whose move this phase would be shorter than `STILL × mass²` stays put,
 /// holding its momentum, so heavier matter needs a bigger push to get moving (pushes add up until
 /// it breaks loose) and the constant small nudges of a pile don't wear it flat. Sand (mass 2) needs
@@ -240,6 +252,11 @@ pub struct Physics {
     pub burn: f32,
     pub turn: f32,
     pub scatter: f32,
+    /// Disperse: the share of each exchange swung off the line, how far (`CURL`, radians), and how
+    /// surely toward the side with less momentum (`SENSITIVITY`).
+    pub disperse: f32,
+    pub curl: f32,
+    pub sensitivity: f32,
     /// How far a packet must be pushed in a phase to get moving, per mass squared ([`STILL`]).
     pub still: f32,
 }
@@ -282,6 +299,9 @@ impl Physics {
             burn: BURN,
             turn: TURN,
             scatter: SCATTER,
+            disperse: DISPERSE,
+            curl: CURL,
+            sensitivity: SENSITIVITY,
             still: STILL,
         }
     }
@@ -680,13 +700,7 @@ impl Grid {
         let key = |p: Pos| (p.x.to_bits(), p.y.to_bits());
         let (lo, hi) =
             if key(a.position) < key(b.position) { (a.position, b.position) } else { (b.position, a.position) };
-        let h = crate::packet::splitmix(
-            (lo.x.to_bits() as u64) << 32
-                ^ lo.y.to_bits() as u64
-                ^ (hi.x.to_bits() as u64) << 16
-                ^ (hi.y.to_bits() as u64) << 48
-                ^ a.phase as u64,
-        );
+        let h = pair_hash(a, b);
         let side = (h & 0xffff) as f32 / 32768.0 - 1.0;
         let line = unit(hi - lo);
         let closing = (a.velocity - b.velocity).dot(unit(d0));
@@ -696,6 +710,44 @@ impl Grid {
         let line = if key(a.position) < key(b.position) { line } else { line * -1.0 };
         let c = (a.velocity - b.velocity).dot(line);
         (c > 1e-7).then_some((line, c))
+    }
+
+    /// The line packet `a`'s exchange with `b` disperses along: `line` (from `a` toward `b`) swung by
+    /// curl, to the side the pair's hash picks, or (by sensitivity) to the side where less momentum
+    /// lies ahead of the two packets: `b` pushed along the swung line, `a` back along it. Worked out
+    /// in the pair's own order, so seen from either end it is the same line, reversed.
+    fn dispersed(&self, a: &Packet, b: &Packet, line: Pos, near: &[Packet]) -> Pos {
+        let key = |p: Pos| (p.x.to_bits(), p.y.to_bits());
+        let (lo, hi, line) = if key(a.position) < key(b.position) { (a, b, line) } else { (b, a, line * -1.0) };
+        let curl = self.physics.curl.clamp(0.0, CURL_MOST);
+        // The momentum lying ahead of each packet along where it would be pushed.
+        let ahead = |p: &Packet, way: Pos| -> f32 {
+            near.iter()
+                .filter(|r| !same(r, lo) && !same(r, hi) && !is_static(r.mass))
+                .map(|r| {
+                    let d = r.position - p.position;
+                    let len = d.length();
+                    if !(1e-6..=2.0 * RADIUS + 0.5).contains(&len) {
+                        return 0.0;
+                    }
+                    r.mass * r.velocity.length() * (d.dot(way) / len).max(0.0)
+                })
+                .sum()
+        };
+        let load = |sign: f32| {
+            let u = rotate(line, sign * curl);
+            ahead(hi, u) + ahead(lo, u * -1.0)
+        };
+        let h = pair_hash(a, b);
+        let coin = ((h >> 20) & 0xffff) as f32 / 65536.0;
+        let random = if (h >> 40) & 1 == 0 { 1.0 } else { -1.0 };
+        let sign = if coin < self.physics.sensitivity.clamp(0.0, 1.0) {
+            if load(1.0) <= load(-1.0) { 1.0 } else { -1.0 }
+        } else {
+            random
+        };
+        let swung = rotate(line, sign * curl);
+        if key(a.position) < key(b.position) { swung } else { swung * -1.0 }
     }
 
     /// Give feedback: each cell reads the packets cached within three rings of itself (a packet
@@ -763,8 +815,23 @@ impl Grid {
                     {
                         let (ma, mb) = (p.mass.max(MASS_FLOOR), q.mass.max(MASS_FLOOR));
                         let e = (self.physics.keep(ma) + self.physics.keep(mb)) * 0.5;
-                        push = line * (-(1.0 + e) * mb / (ma + mb) * c);
-                        spent = 0.5 * (1.0 - e) * ma * mb / (ma + mb) * c;
+                        // One whole exchange along `line`, closing at `c` along it.
+                        let exchange = |line: Pos, c: f32| {
+                            (line * (-(1.0 + e) * mb / (ma + mb) * c), 0.5 * (1.0 - e) * ma * mb / (ma + mb) * c)
+                        };
+                        (push, spent) = exchange(line, c);
+                        // Disperse: that share of exchanges (by the pair's hash) goes wholly along
+                        // the swung line instead, still one whole exchange (a blend of the two
+                        // would lose motion at every meeting).
+                        let d = self.physics.disperse.clamp(0.0, 1.0);
+                        let coin = ((pair_hash(p, &q) >> 4) & 0xffff) as f32 / 65536.0;
+                        if coin < d {
+                            let swung = self.dispersed(p, &q, line, &around5);
+                            let cs = (p.velocity - q.velocity).dot(swung);
+                            if cs > 0.0 {
+                                (push, spent) = exchange(swung, cs);
+                            }
+                        }
                     }
                     (push, spent)
                 })
@@ -1068,6 +1135,25 @@ struct Stepped {
 }
 
 /// Whether two packets could meet this phase: within touching plus how far both travel.
+/// A hash of a pair of packets this phase, the same seen from either end.
+fn pair_hash(a: &Packet, b: &Packet) -> u64 {
+    let key = |p: Pos| (p.x.to_bits(), p.y.to_bits());
+    let (lo, hi) = if key(a.position) < key(b.position) { (a.position, b.position) } else { (b.position, a.position) };
+    crate::packet::splitmix(
+        (lo.x.to_bits() as u64) << 32
+            ^ lo.y.to_bits() as u64
+            ^ (hi.x.to_bits() as u64) << 16
+            ^ (hi.y.to_bits() as u64) << 48
+            ^ a.phase as u64,
+    )
+}
+
+/// `v` turned by `angle` radians (counterclockwise in x right, y down screen terms: toward +y from +x).
+fn rotate(v: Pos, angle: f32) -> Pos {
+    let (sin, cos) = angle.sin_cos();
+    Pos::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
+}
+
 fn could_meet(a: &Packet, b: &Packet) -> bool {
     a.position.distance(b.position) <= 2.0 * RADIUS + spend(a.velocity).length() + spend(b.velocity).length() + 1e-4
 }
