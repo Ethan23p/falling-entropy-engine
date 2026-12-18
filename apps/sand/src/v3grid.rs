@@ -41,8 +41,6 @@ pub struct GridGame {
     added: usize,
     /// Where the field sits on screen: its origin and pixels per cell spacing.
     place: (Vec2, f32),
-    /// Disperse's knobs from the config, applied to whatever scene runs.
-    disperse: (f32, f32, f32),
 }
 
 impl GridGame {
@@ -67,11 +65,10 @@ impl GridGame {
     }
 
     /// Starts `scene` over if it isn't the one running, then runs the phases `dt` owes.
-    pub fn advance(&mut self, scene: Scene, matter: (f32, u32), disperse: (f32, f32, f32), dt: f32) {
+    pub fn advance(&mut self, scene: Scene, matter: (f32, u32), dt: f32) {
         if self.scene != Some(scene) || self.grid.is_none() {
             self.restart(scene);
         }
-        self.disperse = disperse;
         self.owed = (self.owed + dt * RATE).min(MOST_PER_FRAME as f32);
         while self.owed >= 1.0 {
             self.owed -= 1.0;
@@ -80,7 +77,6 @@ impl GridGame {
             }
             self.brush(matter);
             if let Some(g) = self.grid.as_mut() {
-                (g.physics.disperse, g.physics.curl, g.physics.sensitivity) = self.disperse;
                 scene.feed(g, self.phase);
                 g.pass(0);
             }
@@ -145,7 +141,7 @@ impl GridGame {
         self.place = (origin, scale);
     }
 
-    pub fn draw(&mut self, shapes: &mut Shapes, s: Screen, debug: bool, shade: overlay::MomentumShade) {
+    pub fn draw(&mut self, shapes: &mut Shapes, s: Screen, debug: bool, shade: bool) {
         self.arrange(s);
         shapes.rect(s.size * 0.5, s.size, rgba(ENVIRONMENT, 1.0));
         let Some(g) = self.grid.as_ref() else { return };
@@ -164,8 +160,10 @@ impl GridGame {
             }
         }
         let radius = (scale * 0.22).max(1.5);
-        for p in g.packets() {
-            let colour = overlay::momentum_shade(p.colour, p.mass, p.velocity, shade);
+        let packets = g.packets();
+        let most = if shade { overlay::most_momentum(&packets) } else { 0.0 };
+        for p in &packets {
+            let colour = overlay::momentum_shade(p.colour, p.mass, p.velocity, most);
             shapes.circle(self.to_screen(p.position), radius, rgba(colour, 1.0));
         }
         if debug {

@@ -23,7 +23,7 @@ use v3::Pos;
 use v3::grid::{Grid, Physics};
 use v3::scene::Scene;
 
-use crate::overlay::{MomentumShade, momentum_shade};
+use crate::overlay::{momentum_shade, most_momentum};
 
 const USAGE: &str = "\
 usage:
@@ -82,7 +82,7 @@ struct StripArgs {
     cell: f32,
     tag: Option<String>,
     out: PathBuf,
-    shade: MomentumShade,
+    shade: bool,
 }
 
 fn slug(scene: Scene) -> String {
@@ -107,7 +107,7 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
         cell: 14.0,
         tag: None,
         out: PathBuf::from("target/strips"),
-        shade: MomentumShade::Off,
+        shade: false,
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -133,14 +133,7 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
             "--cell" => a.cell = value()?.parse().map_err(|_| "bad --cell")?,
             "--tag" => a.tag = Some(value()?),
             "--out" => a.out = PathBuf::from(value()?),
-            "--shade" => {
-                a.shade = match value()?.as_str() {
-                    "lighter" | "lighten" => MomentumShade::Lighten,
-                    "darker" | "darken" => MomentumShade::Darken,
-                    "off" => MomentumShade::Off,
-                    v => return Err(format!("bad --shade `{v}` (lighter, darker or off)")),
-                }
-            }
+            "--shade" => a.shade = true,
             "--stall" | "--limit" => _ = value()?,
             "all" => a.scenes.extend(Scene::ALL),
             name if !name.starts_with("--") => {
@@ -169,11 +162,7 @@ fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
             "capacity" => p.capacity = *v as usize,
             "burn" => p.burn = *v,
             "turn" => p.turn = *v,
-            "scatter" => p.scatter = *v,
             "still" => p.still = *v,
-            "disperse" => p.disperse = *v,
-            "curl" => p.curl = v.to_radians(),
-            "sensitivity" => p.sensitivity = *v,
             other => return Err(format!("no physics value `{other}`")),
         }
     }
@@ -376,7 +365,7 @@ struct Draw {
     lo: Pos,
     w: u32,
     h: u32,
-    shade: MomentumShade,
+    shade: bool,
 }
 
 impl Draw {
@@ -384,7 +373,7 @@ impl Draw {
         let (lo, hi) = g.physics.boundary;
         let w = ((hi.x - lo.x) * cell).ceil() as u32 + 2;
         let h = ((hi.y - lo.y) * cell).ceil() as u32 + 2;
-        Draw { cell, lo, w, h, shade: MomentumShade::Off }
+        Draw { cell, lo, w, h, shade: false }
     }
 
     fn at(&self, p: Pos) -> (f32, f32) {
@@ -417,9 +406,11 @@ impl Draw {
     fn frame(&self, g: &Grid, exposure: &RgbaImage) -> RgbaImage {
         let mut cells = self.lattice(g);
         let mut motion = self.lattice(g);
-        for p in g.packets() {
+        let packets = g.packets();
+        let most = if self.shade { most_momentum(&packets) } else { 0.0 };
+        for p in &packets {
             let a = self.at(p.position);
-            let colour = momentum_shade(p.colour, p.mass, p.velocity, self.shade);
+            let colour = momentum_shade(p.colour, p.mass, p.velocity, most);
             disc(&mut cells, a, 0.22 * self.cell, rgb(colour), 1.0);
             line(&mut motion, a, self.at(p.position + p.velocity), VELOCITY);
             disc(&mut motion, a, 0.2 * self.cell, heat(p.velocity.length()), 1.0);

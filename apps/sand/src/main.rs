@@ -41,10 +41,7 @@ pub struct Config {
     pub v3_passes: i32,
     pub v3_convert: i32,
     pub v3_collide: bool,
-    pub shade: usize,
-    pub disperse: i32,
-    pub curl: i32,
-    pub sensitivity: i32,
+    pub shade: bool,
     pub debug: bool,
 }
 
@@ -61,10 +58,7 @@ impl Default for Config {
             v3_passes: 0,
             v3_convert: 25,
             v3_collide: true,
-            shade: 0,
-            disperse: (v3::grid::DISPERSE * 100.0).round() as i32,
-            curl: v3::grid::CURL.to_degrees().round() as i32,
-            sensitivity: (v3::grid::SENSITIVITY * 100.0).round() as i32,
+            shade: false,
             debug: false,
         }
     }
@@ -94,17 +88,6 @@ impl Config {
     }
 
     /// How packets show the momentum they carry.
-    pub fn shade(&self) -> overlay::MomentumShade {
-        [overlay::MomentumShade::Off, overlay::MomentumShade::Lighten, overlay::MomentumShade::Darken]
-            [self.shade.min(2)]
-    }
-
-    /// Disperse's knobs for the grid play field: the share of exchanges swung, how far (radians),
-    /// and how surely toward less momentum.
-    pub fn disperse(&self) -> (f32, f32, f32) {
-        (self.disperse as f32 / 100.0, (self.curl as f32).to_radians(), self.sensitivity as f32 / 100.0)
-    }
-
     /// Whether the CPU reference runs the play field instead of the GPU.
     pub fn cpu(&self) -> bool {
         self.version == 1
@@ -124,25 +107,10 @@ impl Tunable for Config {
                 &["Sand (mass 2)", "Water (mass 1)", "Air (mass 0.5)", "Slate (static)"],
                 |c| &mut c.brush,
             )
-            .choice(
-                "shade",
-                "Momentum shading: packets lighter or darker by the momentum they carry (up to 40%)",
-                &["Off", "Lighter", "Darker"],
-                |c| &mut c.shade,
-            )
-            .choice("version", "Packet play field runs on (rebuilds)", &["GPU", "CPU reference"], |c| &mut c.version);
-        s.group("Grid physics")
-            .int("disperse", "Disperse: share of meetings that push along a swung line", "%", 0..=100, |c| {
-                &mut c.disperse
+            .toggle("shade", "Momentum shading: darker with none, lighter with the most on screen (up to 40%)", |c| {
+                &mut c.shade
             })
-            .int("curl", "Curl: how far that line swings off the collision", "°", 0..=80, |c| &mut c.curl)
-            .int(
-                "sensitivity",
-                "Sensitivity: how surely it swings toward less momentum (0 = either way)",
-                "%",
-                0..=100,
-                |c| &mut c.sensitivity,
-            );
+            .choice("version", "Packet play field runs on (rebuilds)", &["GPU", "CPU reference"], |c| &mut c.version);
         s.group("Packet play field")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
             .steps("v3_density", "Density: nodes per unit of space (rebuilds)", &DENSITY_NAMES, |c| &mut c.v3_density)
@@ -212,7 +180,7 @@ impl App for Game {
         if c.zoo() {
             self.zoo.advance(dt);
         } else if c.grid() {
-            self.grid.advance(c.scene(), c.matter(), c.disperse(), dt);
+            self.grid.advance(c.scene(), c.matter(), dt);
         }
     }
 
@@ -224,7 +192,7 @@ impl App for Game {
             return;
         }
         if self.tuner.current.grid() {
-            self.grid.draw(shapes, self.screen, self.tuner.current.debug, self.tuner.current.shade());
+            self.grid.draw(shapes, self.screen, self.tuner.current.debug, self.tuner.current.shade);
             return;
         }
         self.game.draw(shapes, self.screen, self.tuner.current.debug);
