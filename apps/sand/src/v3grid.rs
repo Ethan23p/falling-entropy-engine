@@ -28,6 +28,16 @@ const MOST_PER_FRAME: u32 = 4;
 const ADD_PER_PHASE: u64 = 3;
 const ADD_SPREAD: f32 = 0.7;
 
+/// The collision knobs from the config: whether scatter is on, and disperse's share (0 = off),
+/// curl (radians) and sensitivity.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Knobs {
+    pub scatter: bool,
+    pub disperse: f32,
+    pub curl: f32,
+    pub sensitivity: f32,
+}
+
 #[derive(Default)]
 pub struct GridGame {
     scene: Option<Scene>,
@@ -41,6 +51,7 @@ pub struct GridGame {
     added: usize,
     /// Where the field sits on screen: its origin and pixels per cell spacing.
     place: (Vec2, f32),
+    knobs: Knobs,
 }
 
 impl GridGame {
@@ -65,10 +76,11 @@ impl GridGame {
     }
 
     /// Starts `scene` over if it isn't the one running, then runs the phases `dt` owes.
-    pub fn advance(&mut self, scene: Scene, matter: (f32, u32), dt: f32) {
+    pub fn advance(&mut self, scene: Scene, matter: (f32, u32), knobs: Knobs, dt: f32) {
         if self.scene != Some(scene) || self.grid.is_none() {
             self.restart(scene);
         }
+        self.knobs = knobs;
         self.owed = (self.owed + dt * RATE).min(MOST_PER_FRAME as f32);
         while self.owed >= 1.0 {
             self.owed -= 1.0;
@@ -77,6 +89,10 @@ impl GridGame {
             }
             self.brush(matter);
             if let Some(g) = self.grid.as_mut() {
+                // Scatter as the scene has it (Billiards has none), or off.
+                g.physics.scatter = if knobs.scatter { scene.physics().scatter } else { 0.0 };
+                (g.physics.disperse, g.physics.curl, g.physics.sensitivity) =
+                    (knobs.disperse, knobs.curl, knobs.sensitivity);
                 scene.feed(g, self.phase);
                 g.pass(0);
             }

@@ -39,13 +39,14 @@ pub fn most_momentum<'a>(packets: impl IntoIterator<Item = &'a v3::grid::Packet>
 }
 
 /// `colour` shaded by the momentum a packet of `mass` carries at `velocity`, relative to `most`
-/// (the most on screen): from `SHADE_MOST` toward black at none, through its own colour half way, to
-/// `SHADE_MOST` toward white at the most. Static matter keeps its colour.
+/// (the most on screen), on a square-root scale so the many slow packets spread out instead of all
+/// sinking dark beside one fast one: from `SHADE_MOST` toward black at none, through its own colour
+/// at a quarter of the most, to `SHADE_MOST` toward white at the most. Static matter keeps its colour.
 pub fn momentum_shade(colour: u32, mass: f32, velocity: v3::Pos, most: f32) -> u32 {
     if !mass.is_finite() || most <= 1e-9 {
         return colour;
     }
-    let t = (momentum_of(mass, velocity) / most).clamp(0.0, 1.0) * 2.0 - 1.0;
+    let t = (momentum_of(mass, velocity) / most).clamp(0.0, 1.0).sqrt() * 2.0 - 1.0;
     if t < 0.0 { mix(colour, 0x000000, -t * SHADE_MOST) } else { mix(colour, 0xffffff, t * SHADE_MOST) }
 }
 

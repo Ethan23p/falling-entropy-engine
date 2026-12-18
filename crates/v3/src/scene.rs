@@ -12,8 +12,8 @@
 //! - **Pour:** sand poured onto the floor, a packet every other phase: it piles.
 //! - **Sand into pool:** sand poured onto a pool of water: the water carries the momentum of
 //!   each landing away, and the heavier sand works its way down.
-//! - **Billiards:** water packets flying about a box with no gravity and no losses (no burn or
-//!   turning cost): billiard balls in space. With pure redirection their motion
+//! - **Billiards:** water packets flying about a box with no gravity and no losses (no drag,
+//!   burn, turning cost or scatter): billiard balls in space. With pure redirection their motion
 //!   keeps up and no momentum cancels.
 //! - **Silo:** a slate silo full of sand, held up in the middle of the field, with a leak in its
 //!   bottom: the sand drains through it and piles on the floor.
@@ -356,6 +356,8 @@ impl Scene {
             physics.gravity = 0.0;
             physics.burn = 0.0;
             physics.turn = 0.0;
+            physics.scatter = 0.0;
+            physics.disperse = 0.0;
             physics.still = 0.0;
         }
         physics
@@ -398,7 +400,7 @@ impl Scene {
             }
             Scene::Billiards => {
                 "Billiards: forty water packets flying about a box in their own directions, no gravity and no \
-                 losses (no burn or turning cost): billiard balls in space."
+                 losses (no drag, burn, turning cost or scatter): billiard balls in space."
             }
             Scene::Silo => {
                 "Silo: a slate silo full of sand, held up in the middle of the field, with a leak in the middle of \

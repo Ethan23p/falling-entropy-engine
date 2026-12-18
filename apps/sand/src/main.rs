@@ -42,6 +42,11 @@ pub struct Config {
     pub v3_convert: i32,
     pub v3_collide: bool,
     pub shade: bool,
+    pub scatter: bool,
+    pub disperse_on: bool,
+    pub disperse: i32,
+    pub curl: i32,
+    pub sensitivity: i32,
     pub debug: bool,
 }
 
@@ -59,6 +64,11 @@ impl Default for Config {
             v3_convert: 25,
             v3_collide: true,
             shade: false,
+            scatter: true,
+            disperse_on: true,
+            disperse: (v3::grid::DISPERSE * 100.0).round() as i32,
+            curl: v3::grid::CURL.to_degrees().round() as i32,
+            sensitivity: (v3::grid::SENSITIVITY * 100.0).round() as i32,
             debug: false,
         }
     }
@@ -88,6 +98,16 @@ impl Config {
     }
 
     /// How packets show the momentum they carry.
+    /// The collision knobs the grid play field applies to whatever scene runs.
+    pub fn knobs(&self) -> v3grid::Knobs {
+        v3grid::Knobs {
+            scatter: self.scatter,
+            disperse: if self.disperse_on { self.disperse as f32 / 100.0 } else { 0.0 },
+            curl: (self.curl as f32).to_radians(),
+            sensitivity: self.sensitivity as f32 / 100.0,
+        }
+    }
+
     /// Whether the CPU reference runs the play field instead of the GPU.
     pub fn cpu(&self) -> bool {
         self.version == 1
@@ -111,6 +131,18 @@ impl Tunable for Config {
                 &mut c.shade
             })
             .choice("version", "Packet play field runs on (rebuilds)", &["GPU", "CPU reference"], |c| &mut c.version);
+        s.group("Grid physics")
+            .toggle("scatter", "Scatter: a strong collision's line swings within a cone", |c| &mut c.scatter)
+            .toggle("disperse_on", "Disperse: some collisions push along a swung line", |c| &mut c.disperse_on)
+            .int("disperse", "Disperse: share of collisions swung", "%", 0..=100, |c| &mut c.disperse)
+            .int("curl", "Curl: how far that line swings off the collision", "°", 0..=80, |c| &mut c.curl)
+            .int(
+                "sensitivity",
+                "Sensitivity: how surely it swings toward less momentum (0 = either way)",
+                "%",
+                0..=100,
+                |c| &mut c.sensitivity,
+            );
         s.group("Packet play field")
             .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
             .steps("v3_density", "Density: nodes per unit of space (rebuilds)", &DENSITY_NAMES, |c| &mut c.v3_density)
@@ -180,7 +212,7 @@ impl App for Game {
         if c.zoo() {
             self.zoo.advance(dt);
         } else if c.grid() {
-            self.grid.advance(c.scene(), c.matter(), dt);
+            self.grid.advance(c.scene(), c.matter(), c.knobs(), dt);
         }
     }
 
