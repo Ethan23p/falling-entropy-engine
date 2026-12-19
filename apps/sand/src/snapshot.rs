@@ -53,7 +53,8 @@ impl Snapshot {
         let mut out = format!(
             "{HEADER}\nname {}\nphysics columns={} rows={} gravity={} burn={} still={} still_most={} scatter={} \
              scatter_at={} disperse={} curl={} sensitivity={} rounds={} bets={} capacity={} \
-             surface_keep={} equal_keep={} unequal_keep={}\n",
+             surface_keep={} equal_keep={} unequal_keep={} \
+             redirect_surfaces={} redirect_exchanges={}\n",
             self.name.replace('\n', " "),
             p.columns,
             p.rows,
@@ -71,7 +72,9 @@ impl Snapshot {
             p.capacity,
             p.surface_keep,
             p.equal_keep,
-            p.unequal_keep
+            p.unequal_keep,
+            p.redirect_surfaces as u8,
+            p.redirect_exchanges as u8
         );
         for q in &self.packets {
             out += &format!(
@@ -122,6 +125,8 @@ impl Snapshot {
                     set(&mut p.surface_keep, "surface_keep");
                     set(&mut p.equal_keep, "equal_keep");
                     set(&mut p.unequal_keep, "unequal_keep");
+                    p.redirect_surfaces = get("redirect_surfaces").map_or(p.redirect_surfaces, |x| x != 0.0);
+                    p.redirect_exchanges = get("redirect_exchanges").map_or(p.redirect_exchanges, |x| x != 0.0);
                     p.rounds = get("rounds").map_or(p.rounds, |x| x as usize);
                     p.bets = get("bets").map_or(p.bets, |x| x as usize);
                     p.capacity = get("capacity").map_or(p.capacity, |x| x as usize);
