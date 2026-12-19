@@ -312,7 +312,7 @@ impl Physics {
             density: 1.0,
             capacity: CAPACITY,
             boundary: (Pos::new(-0.5, -0.5), max),
-            gravity: 0.06,
+            gravity: 0.02,
             burn: BURN,
             scatter: SCATTER,
             disperse: DISPERSE,
