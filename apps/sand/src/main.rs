@@ -208,6 +208,10 @@ impl Game {
         let g = &mut self.grid;
         match action {
             Action::Pause => g.paused = !g.paused,
+            Action::Step => g.step = true,
+            Action::Colours => g.motion = false,
+            Action::Motion => g.motion = true,
+            Action::Flow => g.flow = !g.flow,
             Action::Speed => g.speed = (g.speed + 1) % SPEEDS.len(),
             Action::Restart => g.restart(),
             Action::Loop => g.looping = !g.looping,
@@ -309,6 +313,8 @@ impl App for Game {
             looping: self.grid.looping,
             brushes: &BRUSH_NAMES,
             brush: self.brush,
+            motion: self.grid.motion,
+            flow: self.grid.flow,
             scene: &scene,
             scenes: &names,
             current,

@@ -19,6 +19,8 @@ const EDGE: u32 = 0x3a4050;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Pause,
+    /// One phase, while paused.
+    Step,
     Speed,
     Restart,
     Loop,
@@ -30,6 +32,11 @@ pub enum Action {
     Copy,
     Paste,
     Forget,
+    /// Draw packets in their own colours, or by their motion.
+    Colours,
+    Motion,
+    /// Draw the last phase's transfers of momentum.
+    Flow,
 }
 
 /// What the menu shows: the game's state, as the menu needs it.
@@ -39,6 +46,8 @@ pub struct State<'a> {
     pub looping: bool,
     pub brushes: &'a [&'a str],
     pub brush: usize,
+    pub motion: bool,
+    pub flow: bool,
     /// The scene running, and every scene the player can load (the sandbox, the troubleshooting
     /// scenes, the saved ones), with which of them is running.
     pub scene: &'a str,
@@ -162,14 +171,22 @@ impl Menu {
             labels.push(Label { at: Vec2::new(0.0, *y + s.em(0.45)), text: name });
             *y += s.em(1.1);
         };
+        let mut controls = vec![((if state.paused { "Play" } else { "Pause" }).into(), state.paused, Action::Pause)];
+        if state.paused {
+            controls.push(("Step".into(), false, Action::Step));
+        }
+        controls.push((format!("Speed {}", state.speed), false, Action::Speed));
+        controls.push(("Restart".into(), false, Action::Restart));
+        controls.push(("Loop".into(), state.looping, Action::Loop));
+        row(&mut chips, &mut y, controls);
+        section(&mut labels, &mut y, "View");
         row(
             &mut chips,
             &mut y,
             vec![
-                ((if state.paused { "Play" } else { "Pause" }).into(), state.paused, Action::Pause),
-                (format!("Speed {}", state.speed), false, Action::Speed),
-                ("Restart".into(), false, Action::Restart),
-                ("Loop".into(), state.looping, Action::Loop),
+                ("Colours".into(), !state.motion, Action::Colours),
+                ("Motion".into(), state.motion, Action::Motion),
+                ("Flow".into(), state.flow, Action::Flow),
             ],
         );
         section(&mut labels, &mut y, "Brush");

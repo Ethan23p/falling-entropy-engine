@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
 use v3::Pos;
-use v3::grid::{Grid, Packet, Physics};
+use v3::grid::{FlowKind, Grid, Packet, Physics, is_static};
 use v3::scene::Scene;
 
 use crate::overlay;
@@ -25,6 +25,17 @@ const SURFACE_COLD: u32 = 0x7a7f96;
 const SURFACE_LIT: u32 = 0xffc23a;
 const TEXT: u32 = 0xb8bcc8;
 const LOUD: u32 = 0xe5484d;
+/// The motion look: speed as heat, from dim at rest through red and amber to white.
+const REST: u32 = 0x3c4150;
+const VELOCITY: u32 = 0x9fd8ff;
+/// The flow layer: what carried each transfer.
+const COLLISION: u32 = 0x4fd1e6;
+const EXCHANGE: u32 = 0xd86ad8;
+const PRESS: u32 = 0xffa23a;
+const BURN: u32 = 0xe5484d;
+/// Arrow length per unit of momentum (cell spacings), and the most momentum an arrow shows.
+const FLOW_SCALE: f32 = 1.0;
+const FLOW_MOST: f32 = 2.0;
 /// The sandbox: an empty landscape field, 4:3 (32.5 wide by 24.4 high).
 pub const SANDBOX: (u32, u32) = (32, 28);
 /// The speeds the player can pick, as multiples of the phase rate.
@@ -95,7 +106,13 @@ pub struct GridGame {
     /// Phases owed the brush while paused.
     brush_owed: f32,
     pub paused: bool,
+    /// One phase asked for while paused (the menu's Step).
+    pub step: bool,
     pub looping: bool,
+    /// How packets are drawn: their own colours, or their motion (speed as heat, velocity as a line).
+    pub motion: bool,
+    /// Whether the last phase's transfers of momentum are drawn as arrows.
+    pub flow: bool,
     /// Index into [`SPEEDS`].
     pub speed: usize,
     /// Touches held down, by pointer id: where they are on screen.
@@ -116,7 +133,10 @@ impl Default for GridGame {
             owed: 0.0,
             brush_owed: 0.0,
             paused: false,
+            step: false,
             looping: false,
+            motion: false,
+            flow: false,
             speed: 2,
             held: HashMap::new(),
             added: 0,
@@ -175,6 +195,10 @@ impl GridGame {
             apply(&mut g.physics, &self.own, &settings.physics);
         }
         if self.paused {
+            if std::mem::take(&mut self.step) {
+                self.one_phase(matter, settings);
+                return;
+            }
             self.brush_owed = (self.brush_owed + dt * settings.rate).min(4.0);
             while self.brush_owed >= 1.0 {
                 self.brush_owed -= 1.0;
@@ -182,26 +206,32 @@ impl GridGame {
             }
             return;
         }
+        self.step = false;
         let speed = SPEEDS[self.speed.min(SPEEDS.len() - 1)];
         let most = (4.0 * speed).max(1.0);
         self.owed = (self.owed + dt * settings.rate * speed).min(most);
         while self.owed >= 1.0 {
             self.owed -= 1.0;
-            if self.looping && self.phase >= self.source.rerun() {
-                self.restart();
-                if let Some(g) = self.grid.as_mut() {
-                    apply(&mut g.physics, &self.own, &settings.physics);
-                }
-            }
-            self.brush(matter, settings);
-            if let Some(g) = self.grid.as_mut() {
-                if let Source::Scene(scene) = self.source {
-                    scene.feed(g, self.phase);
-                }
-                g.pass(0);
-            }
-            self.phase += 1;
+            self.one_phase(matter, settings);
         }
+    }
+
+    /// One phase: start over first if looping and done, paint, pour, pass.
+    fn one_phase(&mut self, matter: (f32, u32), settings: Settings) {
+        if self.looping && self.phase >= self.source.rerun() {
+            self.restart();
+            if let Some(g) = self.grid.as_mut() {
+                apply(&mut g.physics, &self.own, &settings.physics);
+            }
+        }
+        self.brush(matter, settings);
+        if let Some(g) = self.grid.as_mut() {
+            if let Source::Scene(scene) = self.source {
+                scene.feed(g, self.phase);
+            }
+            g.pass(0);
+        }
+        self.phase += 1;
     }
 
     fn to_screen(&self, p: Pos) -> Vec2 {
@@ -274,14 +304,57 @@ impl GridGame {
         }
         let radius = (scale * 0.22).max(1.5);
         let packets = g.packets();
-        let most = if shade { overlay::most_momentum(&packets) } else { 0.0 };
-        for p in &packets {
-            let colour = overlay::momentum_shade(p.colour, p.mass, p.velocity, most);
-            shapes.circle(self.to_screen(p.position), radius, rgba(colour, 1.0));
+        if self.motion {
+            // As the strips' motion panel: speed as heat on a fixed scale (dim at rest, white at
+            // max speed, one cell spacing a phase), and the velocity as a line to where the packet
+            // means to be next phase. Slate keeps its colour.
+            let width = (scale * 0.05).max(1.0);
+            for p in &packets {
+                let at = self.to_screen(p.position);
+                if is_static(p.mass) {
+                    shapes.circle(at, radius, rgba(p.colour, 1.0));
+                    continue;
+                }
+                let speed = p.velocity.length();
+                shapes.circle(at, radius * 0.8, rgba(heat(speed), 1.0));
+                if speed > 0.02 {
+                    overlay::line(shapes, at, self.to_screen(p.position + p.velocity), width, rgba(VELOCITY, 0.8));
+                }
+            }
+        } else {
+            let most = if shade { overlay::most_momentum(&packets) } else { 0.0 };
+            for p in &packets {
+                let colour = overlay::momentum_shade(p.colour, p.mass, p.velocity, most);
+                shapes.circle(self.to_screen(p.position), radius, rgba(colour, 1.0));
+            }
+        }
+        if self.flow {
+            // The last phase's transfers, on a fixed scale (one cell spacing per unit of momentum,
+            // at most two): collision impulses taken up, exchanges after stepping, presses into
+            // surfaces (pointing into them), and burn (a dot, by how much).
+            let width = (scale * 0.07).max(1.2);
+            for f in &g.flows {
+                let m = f.momentum.length();
+                if m < 0.01 {
+                    continue;
+                }
+                let at = self.to_screen(f.at);
+                if f.kind == FlowKind::Burn {
+                    shapes.circle(at, (scale * 0.25 * m.sqrt()).clamp(1.0, radius), rgba(BURN, 0.55));
+                    continue;
+                }
+                let colour = match f.kind {
+                    FlowKind::Collision => COLLISION,
+                    FlowKind::Exchange => EXCHANGE,
+                    _ => PRESS,
+                };
+                let to = f.at + f.momentum * (m.min(FLOW_MOST) / m * FLOW_SCALE);
+                overlay::arrow(shapes, at, self.to_screen(to), width, rgba(colour, 0.9));
+            }
         }
         if debug {
             let text = format!(
-                "v3.17 · {} · {}×{} cells · {} packets · phase {} · surfaces absorbed {:.1}",
+                "v3.18 · {} · {}×{} cells · {} packets · phase {} · surfaces absorbed {:.1}",
                 self.source.name(),
                 g.physics.columns,
                 g.physics.rows,
@@ -325,6 +398,18 @@ fn apply(physics: &mut Physics, own: &Physics, config: &Physics) {
     physics.rounds = if own.rounds != shipped.rounds { own.rounds } else { config.rounds };
     physics.bets = if own.bets != shipped.bets { own.bets } else { config.bets };
     physics.capacity = if own.capacity != shipped.capacity { own.capacity } else { config.capacity };
+}
+
+/// Speed as heat on a fixed scale: dim at rest, red, amber, white at max speed (1).
+fn heat(speed: f32) -> u32 {
+    let t = speed.clamp(0.0, 1.0) * 3.0;
+    if t < 1.0 {
+        overlay::mix(REST, 0xd0402a, t)
+    } else if t < 2.0 {
+        overlay::mix(0xd0402a, 0xffc23a, t - 1.0)
+    } else {
+        overlay::mix(0xffc23a, 0xffffff, t - 2.0)
+    }
 }
 
 /// Writes one line of readout in the corner, the `row`th from the top.
