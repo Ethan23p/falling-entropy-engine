@@ -1,116 +1,122 @@
-//! Falling Entropy Engine: the grid play field (`v3grid`: the grid and sub-cell model running a
-//! scene), the earlier packet play field, a lattice of nodes holding headless packets (`v3game`, on
-//! the GPU in `v3packets` or by the CPU reference), and the zoo of the grid model's entities
-//! (`v3zoo`).
+//! Falling Entropy Engine: the play field (`v3grid`: the grid and sub-cell model, an empty sandbox
+//! or a scene), with the player menu (`menu`: brush, scenes, pause, play and speed, saving and
+//! sharing scenes); and the zoo of the grid model's entities (`v3zoo`).
 //!
-//! The config panel picks the view, the grid scene, the packet play field and its packets, and the rules of colour
-//! meetings; Debug shows the readout of what's running.
+//! The player menu is player-facing; the config panel is the dev side: the view, every physics
+//! value, how the play field runs, and Debug's readout.
 //!
-//! Native: `cargo run -p sand [-- --demo]`; the harness: `cargo run -p sand -- strip ...`. Web: `trunk serve` from this folder, with `?demo` to
-//! start in the zoo.
+//! Native: `cargo run -p sand [-- --demo]`; the harness: `cargo run -p sand -- strip ...`. Web:
+//! `trunk serve` from this folder, with `?demo` to start in the zoo.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod harness;
+mod menu;
 mod overlay;
-mod v3game;
+mod snapshot;
 mod v3grid;
-mod v3packets;
 mod v3zoo;
 mod view;
 
-use std::sync::LazyLock;
+use engine::{App, Frame, Input, Schema, Screen, Shapes, Tunable, Tuner};
+use v3::grid::{AIR, CAPACITY, Physics, SAND, SLATE, WATER};
+use v3::scene::{AIR_COLOUR, SAND_COLOUR, SLATE_COLOUR, Scene, WATER_COLOUR};
 
-use engine::{App, Frame, Gpu, Input, Schema, Screen, Shapes, Tunable, Tuner, wgpu};
+use crate::menu::{Action, Menu};
+use crate::snapshot::Snapshot;
+use crate::v3grid::{GridGame, SPEEDS, Settings, Source};
 
-static LEVEL_NAMES: LazyLock<Vec<&'static str>> =
-    LazyLock::new(|| v3game::level_names().into_iter().map(|n| &*n.leak()).collect());
-static SCENE_NAMES: LazyLock<Vec<&'static str>> =
-    LazyLock::new(|| v3::scene::Scene::ALL.iter().map(|s| s.name()).collect());
-static DENSITY_NAMES: LazyLock<Vec<&'static str>> =
-    LazyLock::new(|| v3game::density_names().into_iter().map(|n| &*n.leak()).collect());
+/// The brush's matters: name, mass and colour.
+const BRUSHES: [(&str, f32, u32); 4] = [
+    ("Sand", SAND, SAND_COLOUR),
+    ("Water", WATER, WATER_COLOUR),
+    ("Air", AIR, AIR_COLOUR),
+    ("Slate", SLATE, SLATE_COLOUR),
+];
+const BRUSH_NAMES: [&str; 4] = ["Sand", "Water", "Air", "Slate"];
+const SPEED_NAMES: [&str; 5] = ["0.25x", "0.5x", "1x", "2x", "4x"];
 
 #[derive(Clone)]
 pub struct Config {
     pub view: usize,
-    pub scene: usize,
-    pub brush: usize,
-    pub version: usize,
-    pub v3_field: usize,
-    pub v3_level: usize,
-    pub v3_density: usize,
-    pub v3_passes: i32,
-    pub v3_convert: i32,
-    pub v3_collide: bool,
     pub shade: bool,
+    pub rate: f32,
+    pub brush_rate: i32,
+    pub brush_spread: f32,
+    pub gravity: f32,
+    pub burn: f32,
+    pub still: f32,
+    pub still_most: f32,
+    pub rounds: i32,
+    pub bets: i32,
     pub scatter: bool,
+    pub scatter_cone: f32,
+    pub scatter_at: f32,
     pub disperse_on: bool,
     pub disperse: i32,
     pub curl: i32,
     pub sensitivity: i32,
+    pub capacity: i32,
     pub debug: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
+        let p = Physics::new(SANDBOX_COLUMNS, SANDBOX_ROWS);
         Self {
             view: 0,
-            scene: 0,
-            brush: 0,
-            version: 0,
-            v3_field: 1,
-            v3_level: 3,
-            v3_density: 5,
-            v3_passes: 0,
-            v3_convert: 25,
-            v3_collide: true,
             shade: false,
+            rate: 30.0,
+            brush_rate: 3,
+            brush_spread: 0.7,
+            gravity: p.gravity,
+            burn: p.burn,
+            still: p.still,
+            still_most: p.still_most,
+            rounds: p.rounds as i32,
+            bets: p.bets as i32,
             scatter: true,
+            scatter_cone: p.scatter,
+            scatter_at: p.scatter_at,
             disperse_on: true,
-            disperse: (v3::grid::DISPERSE * 100.0).round() as i32,
-            curl: v3::grid::CURL.to_degrees().round() as i32,
-            sensitivity: (v3::grid::SENSITIVITY * 100.0).round() as i32,
+            disperse: (p.disperse * 100.0).round() as i32,
+            curl: p.curl.to_degrees().round() as i32,
+            sensitivity: (p.sensitivity * 100.0).round() as i32,
+            capacity: CAPACITY as i32,
             debug: false,
         }
     }
 }
 
+const SANDBOX_COLUMNS: u32 = v3grid::SANDBOX.0;
+const SANDBOX_ROWS: u32 = v3grid::SANDBOX.1;
+
 impl Config {
     /// Whether the view shows the zoo: the conceptual model's entities, from `v3`'s own data.
     pub fn zoo(&self) -> bool {
-        self.view == 2
+        self.view == 1
     }
 
-    /// Whether the view shows the grid play field (the grid model running a scene).
-    pub fn grid(&self) -> bool {
-        self.view == 0
-    }
-
-    /// The scene the grid play field runs.
-    pub fn scene(&self) -> v3::scene::Scene {
-        v3::scene::Scene::ALL[self.scene.min(v3::scene::Scene::ALL.len() - 1)]
-    }
-
-    /// The brush's matter: its mass and colour.
-    pub fn matter(&self) -> (f32, u32) {
-        use v3::grid::{AIR, SAND, SLATE, WATER};
-        use v3::scene::{AIR_COLOUR, SAND_COLOUR, SLATE_COLOUR, WATER_COLOUR};
-        [(SAND, SAND_COLOUR), (WATER, WATER_COLOUR), (AIR, AIR_COLOUR), (SLATE, SLATE_COLOUR)][self.brush.min(3)]
-    }
-
-    /// How packets show the momentum they carry.
-    /// The collision knobs the grid play field applies to whatever scene runs.
-    pub fn knobs(&self) -> v3grid::Knobs {
-        v3grid::Knobs {
-            scatter: self.scatter,
-            disperse: if self.disperse_on { self.disperse as f32 / 100.0 } else { 0.0 },
-            curl: (self.curl as f32).to_radians(),
-            sensitivity: self.sensitivity as f32 / 100.0,
+    /// The dev-side values the play field runs with.
+    pub fn settings(&self) -> Settings {
+        let mut p = Physics::new(SANDBOX_COLUMNS, SANDBOX_ROWS);
+        p.gravity = self.gravity;
+        p.burn = self.burn;
+        p.still = self.still;
+        p.still_most = self.still_most;
+        p.rounds = self.rounds.max(0) as usize;
+        p.bets = self.bets.max(0) as usize;
+        p.scatter = if self.scatter { self.scatter_cone } else { 0.0 };
+        p.scatter_at = self.scatter_at;
+        p.disperse = if self.disperse_on { self.disperse as f32 / 100.0 } else { 0.0 };
+        p.curl = (self.curl as f32).to_radians();
+        p.sensitivity = self.sensitivity as f32 / 100.0;
+        p.capacity = self.capacity.max(1) as usize;
+        Settings {
+            physics: p,
+            rate: self.rate.max(1.0),
+            brush_rate: self.brush_rate.max(0) as u32,
+            brush_spread: self.brush_spread,
         }
-    }
-
-    /// Whether the CPU reference runs the play field instead of the GPU.
-    pub fn cpu(&self) -> bool {
-        self.version == 1
     }
 }
 
@@ -118,21 +124,29 @@ impl Tunable for Config {
     const KEY: &'static str = "sand";
 
     fn schema(s: &mut Schema<Self>) {
-        s.group("View")
-            .choice("view", "View", &["Grid play field", "Packet play field (v3.07)", "Zoo"], |c| &mut c.view)
-            .choice("scene", "Grid scene (restarts)", &SCENE_NAMES, |c| &mut c.scene)
-            .choice(
-                "brush",
-                "Brush matter",
-                &["Sand (mass 2)", "Water (mass 1)", "Air (mass 0.5)", "Slate (static)"],
-                |c| &mut c.brush,
-            )
-            .toggle("shade", "Momentum shading: darker with none, lighter with the most on screen (up to 40%)", |c| {
-                &mut c.shade
-            })
-            .choice("version", "Packet play field runs on (rebuilds)", &["GPU", "CPU reference"], |c| &mut c.version);
-        s.group("Grid physics")
+        s.group("View").choice("view", "View", &["Play field", "Zoo"], |c| &mut c.view).toggle(
+            "shade",
+            "Momentum shading: darker with none, lighter with the most on screen (up to 40%)",
+            |c| &mut c.shade,
+        );
+        s.group("Play field")
+            .float("rate", "Phases a second at 1×", "/s", 1.0..=120.0, 1.0, |c| &mut c.rate)
+            .int("brush_rate", "Brush: packets a held touch adds each phase", "", 0..=12, |c| &mut c.brush_rate)
+            .float("brush_spread", "Brush: how far they spread", "cells", 0.0..=3.0, 0.1, |c| &mut c.brush_spread);
+        s.group("Physics (a scene's own values win)")
+            .float("gravity", "Gravity: velocity granted each phase", "", 0.0..=0.5, 0.01, |c| &mut c.gravity)
+            .float("burn", "Burn: drag and friction's master rate", "", 0.0..=1.0, 0.01, |c| &mut c.burn)
+            .float("still", "Contentment: content under this × mass", "", 0.0..=0.5, 0.01, |c| &mut c.still)
+            .float("still_most", "Contentment: at most, for any mass", "", 0.0..=2.0, 0.01, |c| &mut c.still_most)
+            .int("rounds", "Collisions: rounds the cells foresee a phase", "", 0..=12, |c| &mut c.rounds)
+            .int("bets", "Expected positions: times the cells settle their bets", "", 0..=8, |c| &mut c.bets)
+            .int("capacity", "Packets a cell can cache", "", 1..=128, |c| &mut c.capacity);
+        s.group("Collisions")
             .toggle("scatter", "Scatter: a strong collision's line swings within a cone", |c| &mut c.scatter)
+            .float("scatter_cone", "Scatter: the cone's half-width", "rad", 0.0..=1.5, 0.05, |c| &mut c.scatter_cone)
+            .float("scatter_at", "Scatter: strength that swings half the cone", "", 0.05..=4.0, 0.05, |c| {
+                &mut c.scatter_at
+            })
             .toggle("disperse_on", "Disperse: some collisions push along a swung line", |c| &mut c.disperse_on)
             .int("disperse", "Disperse: share of collisions swung", "%", 0..=100, |c| &mut c.disperse)
             .int("curl", "Curl: how far that line swings off the collision", "°", 0..=80, |c| &mut c.curl)
@@ -143,13 +157,6 @@ impl Tunable for Config {
                 0..=100,
                 |c| &mut c.sensitivity,
             );
-        s.group("Packet play field")
-            .choice("v3_field", "Play field (rebuilds)", &["Basic", "Bolt"], |c| &mut c.v3_field)
-            .steps("v3_density", "Density: nodes per unit of space (rebuilds)", &DENSITY_NAMES, |c| &mut c.v3_density)
-            .steps("v3_level", "Packets (rebuilds)", &LEVEL_NAMES, |c| &mut c.v3_level)
-            .int("v3_passes", "Passes per frame (0 = as many as keep frames smooth)", "", 0..=64, |c| &mut c.v3_passes)
-            .int("v3_convert", "odds a packet takes the next colour, among it", "%", 0..=100, |c| &mut c.v3_convert)
-            .toggle("v3_collide", "packets turn away from other colours", |c| &mut c.v3_collide);
         s.group("Debug").toggle("debug", "Show the readout: what's running, how fast, what was lost", |c| &mut c.debug);
     }
 }
@@ -159,10 +166,12 @@ struct Game {
     /// The zoo and where it sits.
     zoo: v3zoo::Zoo3,
     zoo_areas: Option<v3zoo::Areas>,
-    /// The grid play field.
-    grid: v3grid::GridGame,
-    /// The packet play field.
-    game: v3game::Game3,
+    /// The play field, and the player menu beside it.
+    grid: GridGame,
+    menu: Menu,
+    brush: usize,
+    /// The scenes saved on this device.
+    saved: Vec<Snapshot>,
     screen: Screen,
 }
 
@@ -172,8 +181,10 @@ impl Game {
             tuner,
             zoo: v3zoo::Zoo3::default(),
             zoo_areas: None,
-            grid: v3grid::GridGame::default(),
-            game: v3game::Game3::default(),
+            grid: GridGame::default(),
+            menu: Menu::default(),
+            brush: 0,
+            saved: snapshot::saved(),
             screen: Screen::new(engine::glam::Vec2::new(800.0, 600.0), 1.0),
         }
     }
@@ -182,6 +193,63 @@ impl Game {
         self.screen = frame.screen();
         if self.tuner.current.zoo() {
             self.zoo_areas = Some(self.zoo.areas(self.screen));
+        }
+    }
+
+    /// Every scene the player can load: the sandbox, the troubleshooting scenes, then saved ones.
+    fn sources(&self) -> Vec<Source> {
+        let mut out = vec![Source::Sandbox];
+        out.extend(Scene::ALL.iter().map(|&s| Source::Scene(s)));
+        out.extend(self.saved.iter().cloned().map(Source::Saved));
+        out
+    }
+
+    fn act(&mut self, action: Action) {
+        let g = &mut self.grid;
+        match action {
+            Action::Pause => g.paused = !g.paused,
+            Action::Speed => g.speed = (g.speed + 1) % SPEEDS.len(),
+            Action::Restart => g.restart(),
+            Action::Loop => g.looping = !g.looping,
+            Action::Brush(k) => self.brush = k.min(BRUSHES.len() - 1),
+            Action::Scenes => self.menu.scenes_open = !self.menu.scenes_open,
+            Action::Load(k) => {
+                if let Some(source) = self.sources().into_iter().nth(k) {
+                    self.grid.load(source);
+                    self.menu.scenes_open = false;
+                }
+            }
+            Action::Save => {
+                if let Some(s) = g.snapshot() {
+                    let name = snapshot::save(s);
+                    self.saved = snapshot::saved();
+                    if let Some(s) = self.saved.iter().find(|s| s.name == name) {
+                        self.grid.source = Source::Saved(s.clone());
+                    }
+                    self.menu.note = Some((format!("Saved as {name}"), 2.0));
+                }
+            }
+            Action::Copy => {
+                if let Some(s) = g.snapshot() {
+                    snapshot::copy(&s.to_text());
+                    self.menu.note = Some(("Copied the scene".into(), 2.0));
+                }
+            }
+            Action::Paste => match snapshot::paste().as_deref().and_then(Snapshot::from_text) {
+                Some(s) => {
+                    self.menu.note = Some((format!("Loaded {}", s.name), 2.0));
+                    self.grid.load(Source::Saved(s));
+                }
+                None => self.menu.note = Some(("That isn't a scene".into(), 2.0)),
+            },
+            Action::Forget => {
+                if let Source::Saved(s) = &g.source {
+                    snapshot::forget(&s.name);
+                    self.saved = snapshot::saved();
+                    self.menu.note = Some((format!("Forgot {}", s.name), 2.0));
+                    self.grid.load(Source::Sandbox);
+                }
+            }
         }
     }
 }
@@ -197,12 +265,13 @@ impl App for Game {
             }
             return;
         }
-        let grid = self.tuner.current.grid();
         match input {
-            Input::Pointer(p) if grid => self.grid.pointer(p),
-            Input::Secondary(_) if grid => self.grid.cancel(),
-            Input::Pointer(p) => self.game.pointer(p),
-            Input::Secondary(_) => self.game.cancel(),
+            Input::Pointer(p) => match self.menu.pointer(p) {
+                Some(Some(action)) => self.act(action),
+                Some(None) => {}
+                None => self.grid.pointer(p),
+            },
+            Input::Secondary(_) => self.grid.cancel(),
             _ => {}
         }
     }
@@ -211,50 +280,41 @@ impl App for Game {
         let c = &self.tuner.current;
         if c.zoo() {
             self.zoo.advance(dt);
-        } else if c.grid() {
-            self.grid.advance(c.scene(), c.matter(), c.knobs(), dt);
+            return;
         }
+        let (_, mass, colour) = BRUSHES[self.brush];
+        let settings = c.settings();
+        self.grid.advance((mass, colour), settings, dt);
+        self.menu.tick(dt);
     }
 
     fn frame(&mut self, frame: &Frame, shapes: &mut Shapes) {
         self.arrange(frame);
+        let s = self.screen;
         if self.tuner.current.zoo() {
-            let a = self.zoo_areas.unwrap_or_else(|| self.zoo.areas(self.screen));
-            self.zoo.draw(shapes, &a, self.screen);
+            let a = self.zoo_areas.unwrap_or_else(|| self.zoo.areas(s));
+            self.zoo.draw(shapes, &a, s);
             return;
         }
-        if self.tuner.current.grid() {
-            self.grid.draw(shapes, self.screen, self.tuner.current.debug, self.tuner.current.shade);
-            return;
-        }
-        self.game.draw(shapes, self.screen, self.tuner.current.debug);
-    }
-
-    fn gpu_frame(
-        &mut self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        frame: &Frame,
-    ) -> bool {
-        self.arrange(frame);
-        let c = &self.tuner.current;
-        if c.zoo() || c.grid() {
-            // The zoo and the grid play field draw only shapes.
-            return false;
-        }
-        let setup = v3game::Setup {
-            field: c.v3_field,
-            level: c.v3_level,
-            density: v3::play::DENSITIES[c.v3_density.min(v3::play::DENSITIES.len() - 1)],
-            cpu: c.cpu(),
-            portrait: frame.size.y > frame.size.x,
+        let area = self.menu.field_area(s);
+        let (debug, shade) = (self.tuner.current.debug, self.tuner.current.shade);
+        self.grid.draw(shapes, area, s, debug, shade);
+        let sources = self.sources();
+        let names: Vec<String> = sources.iter().map(Source::name).collect();
+        let current = sources.iter().position(|x| *x == self.grid.source);
+        let scene = self.grid.source.name();
+        let state = menu::State {
+            paused: self.grid.paused,
+            speed: SPEED_NAMES[self.grid.speed.min(SPEED_NAMES.len() - 1)],
+            looping: self.grid.looping,
+            brushes: &BRUSH_NAMES,
+            brush: self.brush,
+            scene: &scene,
+            scenes: &names,
+            current,
+            saved: matches!(self.grid.source, Source::Saved(_)),
         };
-        let rules =
-            v3::colour::Rules { convert: (c.v3_convert.clamp(0, 100) as u32 * 65536) / 100, collide: c.v3_collide };
-        let passes = c.v3_passes.max(0) as u32;
-        self.game.gpu_frame(gpu, encoder, target, frame.size, self.screen, setup, rules, passes, frame.dt);
-        true
+        self.menu.draw(shapes, s, &state);
     }
 
     fn config(&mut self) -> Option<&mut dyn engine::tune::Config> {
@@ -292,7 +352,7 @@ fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     let demo = std::env::args().any(|a| a == "--demo");
     if demo {
-        tuner.current.view = 2;
+        tuner.current.view = 1;
     }
     engine::run(Game::new(tuner));
 }

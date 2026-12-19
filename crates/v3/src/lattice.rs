@@ -1,8 +1,18 @@
-//! The node lattice by arithmetic: where a node sits, its six neighbours, and the three nodes
+//! The cell lattice by arithmetic: where a cell sits, its six neighbours, and the three cells
 //! nearest a point.
 
 use crate::Pos;
-use crate::physics::ROW;
+
+/// Row height of offset rows: each cell sits one unit from its six adjacent cells.
+pub const ROW: f32 = 0.866_025_4;
+
+/// A well-mixed hash of `x`: the universe's only source of randomness, fed position, phase and salt.
+pub fn splitmix(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
 
 /// The six neighbour offsets of node (r, c), in a fixed order: left, right, then the two above
 /// and the two below.
