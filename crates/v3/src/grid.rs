@@ -316,6 +316,30 @@ pub struct Grid {
     pub stamped: usize,
     /// The energy ledger: what entered and left the system, and what nothing explains.
     pub ledger: Ledger,
+    /// The last phase's transfers of momentum, for observers (nothing reads them back).
+    pub flows: Vec<Flow>,
+}
+
+/// One transfer of momentum in a phase, kept for observers: where it happened, and the momentum
+/// (mass x velocity) it moved, pointing the way it went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flow {
+    pub at: Pos,
+    pub momentum: Pos,
+    pub kind: FlowKind,
+}
+
+/// What carried a [`Flow`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowKind {
+    /// A collision impulse the cells foresaw, taken up by the packet at `at`.
+    Collision,
+    /// A collision made after stepping (one packet held the other back), taken up by the packet.
+    Exchange,
+    /// Momentum a surface (or slate) took off the packet at `at`, pointing into the surface.
+    Surface,
+    /// Momentum the packet at `at` burned into its energy, pointing the way it was going.
+    Burn,
 }
 
 /// The momentum books, kept by the observer over passes (momentum, per its direction). Gravity
@@ -433,7 +457,7 @@ impl Grid {
                 });
             }
         }
-        let mut grid = Grid { physics, cells, destroyed: 0, stamped: 0, ledger: Ledger::default() };
+        let mut grid = Grid { physics, cells, destroyed: 0, stamped: 0, ledger: Ledger::default(), flows: Vec::new() };
         for i in 0..grid.cells.len() {
             grid.cells[i].boundary = grid.boundary_field(i);
         }
@@ -1206,8 +1230,18 @@ impl Grid {
         }
         let mut stepped = Vec::with_capacity(steps.len());
         let mut taken = vec![0.0; self.cells.len()];
-        for (_, s) in &steps {
+        let mut flows = Vec::new();
+        for (p, s) in &steps {
             let q = s.packet;
+            if s.mediated != zero {
+                flows.push(Flow { at: p.position, momentum: s.mediated, kind: FlowKind::Collision });
+            }
+            if s.burned != zero {
+                flows.push(Flow { at: q.position, momentum: s.burned, kind: FlowKind::Burn });
+            }
+            for &(_, t) in &s.taken {
+                flows.push(Flow { at: q.position, momentum: t, kind: FlowKind::Surface });
+            }
             mediated = mediated + s.mediated;
             cancelled += s.cancelled;
             granted = granted + s.granted;
@@ -1250,6 +1284,9 @@ impl Grid {
             let mu = ma * mb / (ma + mb);
             stepped[a].velocity = pa.velocity - n * ((1.0 + e) * mu * c / ma);
             stepped[b].velocity = pb.velocity + n * ((1.0 + e) * mu * c / mb);
+            let given = n * ((1.0 + e) * mu * c);
+            flows.push(Flow { at: pa.position, momentum: given * -1.0, kind: FlowKind::Exchange });
+            flows.push(Flow { at: pb.position, momentum: given, kind: FlowKind::Exchange });
             stepped[a].energy += 0.25 * (1.0 - e) * mu * c;
             stepped[b].energy += 0.25 * (1.0 - e) * mu * c;
         }
@@ -1260,6 +1297,7 @@ impl Grid {
             c.phase += 1;
             c.absorbed += t;
         }
+        self.flows = flows;
         self.mutate_distance(source);
         let dropped = self.cache(&stepped);
         self.destroyed += dropped.len();
