@@ -77,7 +77,7 @@ pub fn keep(mass: f32) -> f32 {
 }
 /// How many rounds of collisions the cells foresee in a phase: each packet makes at most one
 /// exchange a round, with the packet it would meet first.
-pub const ROUNDS: usize = 4;
+pub const ROUNDS: usize = 16;
 
 /// How many times over the cells settle their bets on where packets will end a phase, each against
 /// the last.
@@ -261,10 +261,9 @@ pub struct Physics {
     /// pair's average keep.
     pub equal_keep: f32,
     pub unequal_keep: f32,
-    /// Whether scatter and disperse also redirect what comes back off a surface (or slate), and the
-    /// exchanges made after stepping, not only the cells' foreseen collisions.
+    /// Whether scatter and disperse also redirect what comes back off a surface (or slate), not
+    /// only the cells' collisions.
     pub redirect_surfaces: bool,
-    pub redirect_exchanges: bool,
 }
 
 impl Physics {
@@ -328,7 +327,6 @@ impl Physics {
             equal_keep: -1.0,
             unequal_keep: -1.0,
             redirect_surfaces: false,
-            redirect_exchanges: false,
         }
     }
 }
@@ -362,8 +360,6 @@ pub struct Flow {
 pub enum FlowKind {
     /// A collision impulse the cells foresaw, taken up by the packet at `at`.
     Collision,
-    /// A collision made after stepping (one packet held the other back), taken up by the packet.
-    Exchange,
     /// Momentum a surface (or slate) took off the packet at `at`, pointing into the surface.
     Surface,
     /// Momentum the packet at `at` burned into its energy, pointing the way it was going.
@@ -1119,15 +1115,7 @@ impl Grid {
         if is_static(p.mass) {
             // Slate: nothing moves it, and it takes nothing up.
             let packet = Packet { phase: p.phase + 1, velocity: zero, intention: p.position, ..*p };
-            return Stepped {
-                packet,
-                cancelled: 0.0,
-                granted: zero,
-                burned: zero,
-                taken: Vec::new(),
-                mediated: zero,
-                handed: Vec::new(),
-            };
+            return Stepped { packet, cancelled: 0.0, granted: zero, burned: zero, taken: Vec::new(), mediated: zero };
         }
         let mut held = p.velocity;
         let mut pulled = 0.0;
@@ -1165,15 +1153,7 @@ impl Grid {
                 energy: p.energy + spent,
                 ..Packet::new(p.mass, p.position, held, p.colour)
             };
-            return Stepped {
-                packet,
-                cancelled,
-                granted,
-                burned: zero,
-                taken: Vec::new(),
-                mediated: impulse * mass,
-                handed: Vec::new(),
-            };
+            return Stepped { packet, cancelled, granted, burned: zero, taken: Vec::new(), mediated: impulse * mass };
         }
         let travel = travel(held);
         let (at, into_packets, surfaces, into_surfaces) = self.settle(p.position, travel, &touching, surfaces);
@@ -1232,23 +1212,13 @@ impl Grid {
                 taken.push((i, t));
             }
         }
-        let mut handed = Vec::new();
-        for (k, &(q, _, mq, vq)) in touching.iter().enumerate() {
-            if is_static(mq) {
-                // Into slate: as off a surface, all of it comes back (less the burn), and the
-                // slate's cell takes the change.
-                if let Some(t) = bounce(&mut velocity, into_packets[k]) {
-                    taken.push((self.nearest(q)[0], t));
-                }
-            } else {
-                // Into a packet: a collision the cells' rounds didn't come to, made once the pair
-                // has stepped (see [`Grid::pass`]).
-                let len = into_packets[k].length();
-                if len < 1e-9 {
-                    continue;
-                }
-                let _ = vq;
-                handed.push((q, into_packets[k] * (1.0 / len)));
+        // Into slate: as off a surface, all of it comes back (less the burn), and the slate's cell
+        // takes the change. Between packets, momentum passes only through the cells' collisions.
+        for (k, &(q, _, mq, _)) in touching.iter().enumerate() {
+            if is_static(mq)
+                && let Some(t) = bounce(&mut velocity, into_packets[k])
+            {
+                taken.push((self.nearest(q)[0], t));
             }
         }
         let packet = Packet {
@@ -1256,7 +1226,7 @@ impl Grid {
             energy: p.energy + energy + spent,
             ..Packet::new(p.mass, at, velocity, p.colour)
         };
-        Stepped { packet, cancelled, granted, burned, taken, mediated: impulse * mass, handed }
+        Stepped { packet, cancelled, granted, burned, taken, mediated: impulse * mass }
     }
 
     /// One phase of the update cycle, for every cell: give feedback, step packets (each takes up
@@ -1302,73 +1272,6 @@ impl Grid {
             }
             stepped.push(q);
         }
-        // The collisions the cells' rounds didn't come to: each pair where one held the other back
-        // and they still close along the line it pressed in makes one whole exchange (split by
-        // mass, restitution the pair's average keep), taken up next phase. Any cell can work out
-        // every packet's step from what's published, so the cell caching a packet knows these.
-        let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
-        for (k, (p, _)) in steps.iter().enumerate() {
-            at.entry((p.position.x.to_bits(), p.position.y.to_bits())).or_insert(k);
-        }
-        let mut pairs: Vec<(usize, usize, Pos)> = Vec::new();
-        for (a, (_, s)) in steps.iter().enumerate() {
-            for &(to, n) in &s.handed {
-                let Some(&b) = at.get(&(to.x.to_bits(), to.y.to_bits())) else { continue };
-                if b == a || pairs.iter().any(|&(x, y, _)| (x, y) == (a.min(b), a.max(b))) {
-                    continue;
-                }
-                pairs.push(if a < b { (a, b, n) } else { (b, a, n * -1.0) });
-            }
-        }
-        for (a, b, n) in pairs {
-            let (pa, pb) = (stepped[a], stepped[b]);
-            if is_static(pa.mass) || is_static(pb.mass) {
-                continue;
-            }
-            let mut n = n;
-            if self.physics.redirect_exchanges {
-                let c0 = (pa.velocity - pb.velocity).dot(n).max(0.0);
-                let near: Vec<Packet> = stepped
-                    .iter()
-                    .filter(|r| {
-                        !is_static(r.mass)
-                            && !same(r, &pa)
-                            && !same(r, &pb)
-                            && ((r.position - pa.position).length() < 2.0 * RADIUS + 0.5
-                                || (r.position - pb.position).length() < 2.0 * RADIUS + 0.5)
-                    })
-                    .copied()
-                    .collect();
-                let ahead = |from: &Packet, way: Pos| -> f32 {
-                    near.iter()
-                        .map(|r| {
-                            let d = r.position - from.position;
-                            let len = d.length();
-                            if !(1e-6..=2.0 * RADIUS + 0.5).contains(&len) {
-                                return 0.0;
-                            }
-                            r.mass * r.velocity.length() * (d.dot(way) / len).max(0.0)
-                        })
-                        .sum()
-                };
-                let load = |u: Pos| ahead(&pb, u) + ahead(&pa, u * -1.0);
-                n = redirected(&self.physics, n, c0, pair_hash(&pa, &pb), load);
-            }
-            let c = (pa.velocity - pb.velocity).dot(n);
-            if c <= 0.0 {
-                continue;
-            }
-            let (ma, mb) = (pa.mass.max(MASS_FLOOR), pb.mass.max(MASS_FLOOR));
-            let e = self.physics.restitution(ma, mb);
-            let mu = ma * mb / (ma + mb);
-            stepped[a].velocity = pa.velocity - n * ((1.0 + e) * mu * c / ma);
-            stepped[b].velocity = pb.velocity + n * ((1.0 + e) * mu * c / mb);
-            let given = n * ((1.0 + e) * mu * c);
-            flows.push(Flow { at: pa.position, momentum: given * -1.0, kind: FlowKind::Exchange });
-            flows.push(Flow { at: pb.position, momentum: given, kind: FlowKind::Exchange });
-            stepped[a].energy += 0.25 * (1.0 - e) * mu * c;
-            stepped[b].energy += 0.25 * (1.0 - e) * mu * c;
-        }
         for q in &mut stepped {
             q.intention = q.position + self.intends(q);
         }
@@ -1412,8 +1315,6 @@ struct Stepped {
     taken: Vec<(usize, Pos)>,
     /// The momentum the cells' collision impulses handed it.
     mediated: Pos,
-    /// The packets that held it back (by where each is), with the direction it pressed into each.
-    handed: Vec<(Pos, Pos)>,
 }
 
 /// A hash of a pair of packets this phase, the same seen from either end.

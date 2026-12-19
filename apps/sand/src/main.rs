@@ -59,7 +59,6 @@ pub struct Config {
     pub scatter_at: f32,
     pub disperse_on: bool,
     pub redirect_surfaces: bool,
-    pub redirect_exchanges: bool,
     pub disperse: i32,
     pub curl: i32,
     pub sensitivity: i32,
@@ -94,7 +93,6 @@ impl Default for Config {
             scatter_at: p.scatter_at,
             disperse_on: true,
             redirect_surfaces: false,
-            redirect_exchanges: false,
             disperse: (p.disperse * 100.0).round() as i32,
             curl: p.curl.to_degrees().round() as i32,
             sensitivity: (p.sensitivity * 100.0).round() as i32,
@@ -133,7 +131,6 @@ impl Config {
         p.curl = (self.curl as f32).to_radians();
         p.sensitivity = self.sensitivity as f32 / 100.0;
         p.redirect_surfaces = self.redirect_surfaces;
-        p.redirect_exchanges = self.redirect_exchanges;
         p.capacity = self.capacity.max(1) as usize;
         Settings {
             physics: p,
@@ -160,7 +157,6 @@ impl Tunable for Config {
                 &mut c.look.velocity_reach
             })
             .toggle("flow_collisions", "Flow: foreseen collisions (cyan)", |c| &mut c.look.collisions)
-            .toggle("flow_exchanges", "Flow: exchanges after stepping (magenta)", |c| &mut c.look.exchanges)
             .toggle("flow_surfaces", "Flow: presses into surfaces (amber)", |c| &mut c.look.surfaces)
             .toggle("flow_burn", "Flow: burn (red dots)", |c| &mut c.look.burn)
             .float("flow_scale", "Flow: arrow length per unit of momentum", "cells", 0.1..=5.0, 0.1, |c| {
@@ -206,9 +202,11 @@ impl Tunable for Config {
                 0..=100,
                 |c| &mut c.sensitivity,
             );
-        s.group("Redirect (scatter and disperse beyond the foreseen collisions)")
-            .toggle("redirect_surfaces", "Bounces off surfaces and slate swing too", |c| &mut c.redirect_surfaces)
-            .toggle("redirect_exchanges", "Exchanges after stepping swing too", |c| &mut c.redirect_exchanges);
+        s.group("Redirect (scatter and disperse beyond the cells' collisions)").toggle(
+            "redirect_surfaces",
+            "Bounces off surfaces and slate swing too",
+            |c| &mut c.redirect_surfaces,
+        );
         s.group("Debug").toggle("debug", "Show the readout: what's running, how fast, what was lost", |c| &mut c.debug);
     }
 }

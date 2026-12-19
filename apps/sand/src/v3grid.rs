@@ -30,7 +30,6 @@ const REST: u32 = 0x3c4150;
 const VELOCITY: u32 = 0x9fd8ff;
 /// The flow layer: what carried each transfer.
 const COLLISION: u32 = 0x4fd1e6;
-const EXCHANGE: u32 = 0xd86ad8;
 const PRESS: u32 = 0xffa23a;
 const BURN: u32 = 0xe5484d;
 
@@ -44,7 +43,6 @@ pub struct Look {
     pub velocity_reach: f32,
     /// Flow: which transfers to draw.
     pub collisions: bool,
-    pub exchanges: bool,
     pub surfaces: bool,
     pub burn: bool,
     /// Flow: arrow length per unit of momentum (cell spacings), the most momentum an arrow shows,
@@ -64,7 +62,6 @@ impl Default for Look {
             velocity_lines: true,
             velocity_reach: 1.0,
             collisions: true,
-            exchanges: true,
             surfaces: true,
             burn: true,
             scale: 1.0,
@@ -372,14 +369,13 @@ impl GridGame {
         }
         if self.flow {
             // The last phase's transfers, on a fixed scale (one cell spacing per unit of momentum,
-            // at most two): collision impulses taken up, exchanges after stepping, presses into
+            // at most two): collision impulses taken up, presses into
             // surfaces (pointing into them), and burn (a dot, by how much).
             let width = (scale * look.width).max(1.0);
             for f in &g.flows {
                 let m = f.momentum.length();
                 let shown = match f.kind {
                     FlowKind::Collision => look.collisions,
-                    FlowKind::Exchange => look.exchanges,
                     FlowKind::Surface => look.surfaces,
                     FlowKind::Burn => look.burn,
                 };
@@ -394,7 +390,6 @@ impl GridGame {
                 }
                 let colour = match f.kind {
                     FlowKind::Collision => COLLISION,
-                    FlowKind::Exchange => EXCHANGE,
                     _ => PRESS,
                 };
                 let to = f.at + f.momentum * (m.min(look.most) / m * look.scale);
@@ -452,11 +447,6 @@ fn apply(physics: &mut Physics, own: &Physics, config: &Physics) {
         own.redirect_surfaces
     } else {
         config.redirect_surfaces
-    };
-    physics.redirect_exchanges = if own.redirect_exchanges != shipped.redirect_exchanges {
-        own.redirect_exchanges
-    } else {
-        config.redirect_exchanges
     };
     physics.bets = if own.bets != shipped.bets { own.bets } else { config.bets };
     physics.capacity = if own.capacity != shipped.capacity { own.capacity } else { config.capacity };
