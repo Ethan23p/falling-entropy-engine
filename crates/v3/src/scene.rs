@@ -511,7 +511,6 @@ impl Scene {
             ("momentum", ps.iter().filter(|p| !is_static(p.mass)).map(|p| p.mass * p.velocity.x).sum()),
             ("absorbed", g.absorbed()),
             ("drift", g.ledger.drift.length()),
-            ("redirected", g.ledger.redirected_last),
             ("overlap", spacing(g).0),
             ("spacing", spacing(g).1),
             // At rest: the share of moving matter that's content, and the mean speed it holds.

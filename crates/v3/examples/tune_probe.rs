@@ -63,7 +63,12 @@ fn main() {
             spacing(&g).0
         );
         if sc == Scene::Straw {
-            out += &format!(" pipe {:.0} over {:+.2} out {:.2}", pipe / pn, get(&m, "sand over water"), get(&m, "outside"));
+            out += &format!(
+                " pipe {:.0} over {:+.2} out {:.2}",
+                pipe / pn,
+                get(&m, "sand over water"),
+                get(&m, "outside")
+            );
         }
         if sc == Scene::Pour {
             out += &format!(" h {:.2}", get(&m, "height"));

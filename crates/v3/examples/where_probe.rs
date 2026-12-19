@@ -18,7 +18,7 @@ fn main() {
                 g.pass(0);
                 phase += 1;
             }
-            let (mut grant, mut burn, mut surf, mut coll, mut moved, mut redir) = (0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0);
+            let (mut grant, mut burn, mut surf, mut coll, mut moved, redir) = (0.0f32, 0.0, 0.0, 0.0, 0.0, 0.0);
             let n = (b - a) as f32;
             while phase < b {
                 sc.feed(&mut g, phase);
@@ -29,7 +29,7 @@ fn main() {
                 let e1: f32 = ps.iter().filter(|p| !p.mass.is_infinite()).map(|p| p.energy).sum();
                 grant += (g.ledger.granted - gr0).length();
                 burn += e1 - e0;
-                redir += g.ledger.redirected_last;
+
                 for f in &g.flows {
                     match f.kind {
                         FlowKind::Surface => surf += f.momentum.length(),
