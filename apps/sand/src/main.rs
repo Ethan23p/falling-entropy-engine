@@ -84,7 +84,7 @@ impl Default for Config {
             bets: p.bets as i32,
             surface_keep_on: false,
             surface_keep: 1.0,
-            equal_keep_on: false,
+            equal_keep_on: true,
             equal_keep: 1.0,
             unequal_keep_on: false,
             unequal_keep: 1.0,

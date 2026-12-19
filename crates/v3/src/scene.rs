@@ -14,7 +14,7 @@
 //!   each landing away, and the heavier sand works its way down.
 //! - **Billiards:** water packets flying about a box with no gravity and no losses (no drag,
 //!   burn, turning cost or scatter): billiard balls in space. With pure redirection their motion
-//!   keeps up and no momentum cancels.
+//!   keeps up.
 //! - **Silo:** a slate silo full of sand, held up in the middle of the field, with a leak in its
 //!   bottom: the sand drains through it and piles on the floor.
 //! - **Straw:** sand poured down a long slate straw into a slate pipe of water along the floor, open
@@ -441,7 +441,7 @@ impl Scene {
             ],
             Scene::Billiards => &[
                 "pure redirection: packets bounce off each other and the walls and keep moving",
-                "the motion (kinetic energy) holds steady and no momentum cancels",
+                "the motion (kinetic energy) holds steady",
             ],
             Scene::Silo => &[
                 "the slate holds still and holds the sand: none passes through a wall",
@@ -511,9 +511,17 @@ impl Scene {
             ("momentum", ps.iter().filter(|p| !is_static(p.mass)).map(|p| p.mass * p.velocity.x).sum()),
             ("absorbed", g.absorbed()),
             ("drift", g.ledger.drift.length()),
-            ("cancelled", g.ledger.cancelled_last),
             ("overlap", spacing(g).0),
             ("spacing", spacing(g).1),
+            // At rest: the share of moving matter that's content, and the mean speed it holds.
+            ("content", {
+                let m: Vec<&Packet> = ps.iter().filter(|p| !is_static(p.mass)).collect();
+                m.iter().filter(|p| g.content(p)).count() as f32 / m.len().max(1) as f32
+            }),
+            ("held", {
+                let m: Vec<&Packet> = ps.iter().filter(|p| !is_static(p.mass)).collect();
+                m.iter().map(|p| p.velocity.length()).sum::<f32>() / m.len().max(1) as f32
+            }),
         ];
         if self == Scene::Billiards {
             let moving = || ps.iter().filter(|p| !is_static(p.mass));
@@ -623,8 +631,6 @@ impl Scene {
                     (end - start).abs() < 0.05 * start,
                     format!("the motion holds: {start:.3} at the start, {end:.3} at the end"),
                 ));
-                let worst = series.iter().map(|(_, m)| get(m, "cancelled")).fold(0.0, f32::max);
-                out.push((worst < 1e-3, format!("no momentum cancels (at most {worst:.4} in a phase)")));
             }
             Scene::Silo => {
                 let last = &series[series.len() - 1].1;

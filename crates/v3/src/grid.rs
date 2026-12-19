@@ -42,7 +42,7 @@ pub const RADIUS: f32 = 0.25;
 /// halt keeps `1 / (1 + BURN × mass)` ([`Physics::keep`]): off a surface that much comes back;
 /// between packets it is their restitution. Light matter carries momentum on; heavy matter burns
 /// it where it lands.
-pub const BURN: f32 = 0.1;
+pub const BURN: f32 = 0.05;
 /// Scatter: momentum propagated into a packet spreads in a cone instead of going straight on, the
 /// stronger the wider: it swings up to `SCATTER` radians either way (which way, by the hash of the
 /// two packets' positions and the phase), toward `SCATTER` as its strength passes `SCATTER_AT`. The
@@ -312,7 +312,7 @@ impl Physics {
             density: 1.0,
             capacity: CAPACITY,
             boundary: (Pos::new(-0.5, -0.5), max),
-            gravity: 0.12,
+            gravity: 0.06,
             burn: BURN,
             scatter: SCATTER,
             disperse: DISPERSE,
@@ -324,7 +324,7 @@ impl Physics {
             rounds: ROUNDS,
             bets: BETS,
             surface_keep: -1.0,
-            equal_keep: -1.0,
+            equal_keep: 1.0,
             unequal_keep: -1.0,
             redirect_surfaces: false,
         }
@@ -384,11 +384,6 @@ pub struct Ledger {
     pub mediated: Pos,
     /// What the books don't explain: should stay at nothing.
     pub drift: Pos,
-    /// Not a book of momentum but a gauge: how much momentum met momentum pointing the other way and
-    /// cancelled out, as packets took up what came to them (gravity's grant, what neighbours
-    /// propagated), summed as magnitudes over all phases; and over the last phase alone.
-    pub cancelled: f32,
-    pub cancelled_last: f32,
 }
 
 impl Default for Ledger {
@@ -402,8 +397,6 @@ impl Default for Ledger {
             destroyed: zero,
             mediated: zero,
             drift: zero,
-            cancelled: 0.0,
-            cancelled_last: 0.0,
         }
     }
 }
@@ -1115,10 +1108,9 @@ impl Grid {
         if is_static(p.mass) {
             // Slate: nothing moves it, and it takes nothing up.
             let packet = Packet { phase: p.phase + 1, velocity: zero, intention: p.position, ..*p };
-            return Stepped { packet, cancelled: 0.0, granted: zero, burned: zero, taken: Vec::new(), mediated: zero };
+            return Stepped { packet, granted: zero, burned: zero, taken: Vec::new(), mediated: zero };
         }
-        let mut held = p.velocity;
-        let mut pulled = 0.0;
+        let mut pull = zero;
         let mut impulse = zero;
         let mut spent = 0.0;
         let mut surfaces = Vec::new();
@@ -1127,8 +1119,7 @@ impl Grid {
             // Feedback depends only on the packet's state, so packets in the same state get the
             // same feedback from a cell: take that cell's feedback for this state once.
             if let Some(f) = self.cells[i].feedback.iter().find(|f| f.position == p.position && f.phase == p.phase) {
-                held = held + f.pull;
-                pulled += f.pull.length();
+                pull = pull + f.pull;
                 impulse = impulse + f.impulse * f.weight;
                 spent += f.spent * f.weight;
                 if let Some(s) = f.constraint {
@@ -1142,10 +1133,10 @@ impl Grid {
             }
         }
         let mass = p.mass.max(MASS_FLOOR);
-        let granted = (held - p.velocity) * mass;
-        // What gravity's grant cancelled of what the packet held (or the other way round).
-        let cancelled = (p.velocity.length() + pulled - held.length()).max(0.0) * mass;
-        let held = held + impulse;
+        // Velocity is the joystick: what comes to the packet adds to it, and a swing from one way
+        // to the other runs through zero (the packet turning is movement too).
+        let granted = pull * mass;
+        let held = p.velocity + pull + impulse;
         if self.content(p) {
             // Content: it stays put, holding what came to it; nothing moved, so nothing burns.
             let packet = Packet {
@@ -1153,13 +1144,13 @@ impl Grid {
                 energy: p.energy + spent,
                 ..Packet::new(p.mass, p.position, held, p.colour)
             };
-            return Stepped { packet, cancelled, granted, burned: zero, taken: Vec::new(), mediated: impulse * mass };
+            return Stepped { packet, granted, burned: zero, taken: Vec::new(), mediated: impulse * mass };
         }
         let travel = travel(held);
         let (at, into_packets, surfaces, into_surfaces) = self.settle(p.position, travel, &touching, surfaces);
-        // Drag: moving burns the same share of what it intended with, whatever its mass, moved or
-        // held back by a constraint.
-        let drag = travel * self.physics.moving();
+        // Drag: moving burns the same share of how far the packet moved, whatever its mass. What a
+        // constraint held back didn't travel, so it burns nothing.
+        let drag = (at - p.position) * self.physics.moving();
         let mut velocity = held - drag;
         let burned = drag * mass;
         let mut energy = drag.length() * mass;
@@ -1226,7 +1217,7 @@ impl Grid {
             energy: p.energy + energy + spent,
             ..Packet::new(p.mass, at, velocity, p.colour)
         };
-        Stepped { packet, cancelled, granted, burned, taken, mediated: impulse * mass }
+        Stepped { packet, granted, burned, taken, mediated: impulse * mass }
     }
 
     /// One phase of the update cycle, for every cell: give feedback, step packets (each takes up
@@ -1241,7 +1232,6 @@ impl Grid {
         // This phase's books, summed here first (small numbers keep their precision), then added.
         let (mut granted, mut burned, mut surfaces, mut destroyed) = (zero, zero, zero, zero);
         let mut mediated = zero;
-        let mut cancelled = 0.0;
         let mut steps = Vec::new();
         for c in &self.cells {
             for p in &c.cached {
@@ -1263,7 +1253,6 @@ impl Grid {
                 flows.push(Flow { at: q.position, momentum: t, kind: FlowKind::Surface });
             }
             mediated = mediated + s.mediated;
-            cancelled += s.cancelled;
             granted = granted + s.granted;
             burned = burned + s.burned;
             for &(i, t) in &s.taken {
@@ -1294,8 +1283,6 @@ impl Grid {
         l.surfaces = l.surfaces + surfaces;
         l.destroyed = l.destroyed + destroyed;
         l.mediated = l.mediated + mediated;
-        l.cancelled += cancelled;
-        l.cancelled_last = cancelled;
         let after = self.momentum();
         self.ledger.drift = self.ledger.drift + (granted + mediated - burned - surfaces - destroyed) - (after - before);
         self.give_feedback();
@@ -1308,8 +1295,6 @@ impl Grid {
 /// it.
 struct Stepped {
     packet: Packet,
-    /// Momentum cancelled as it took up gravity's grant.
-    cancelled: f32,
     granted: Pos,
     burned: Pos,
     taken: Vec<(usize, Pos)>,
