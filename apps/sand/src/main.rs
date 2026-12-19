@@ -23,7 +23,7 @@ use v3::scene::{AIR_COLOUR, SAND_COLOUR, SLATE_COLOUR, Scene, WATER_COLOUR};
 
 use crate::menu::{Action, Menu};
 use crate::snapshot::Snapshot;
-use crate::v3grid::{GridGame, SPEEDS, Settings, Source};
+use crate::v3grid::{GridGame, Look, SPEEDS, Settings, Source};
 
 /// The brush's matters: name, mass and colour.
 const BRUSHES: [(&str, f32, u32); 4] = [
@@ -56,6 +56,7 @@ pub struct Config {
     pub curl: i32,
     pub sensitivity: i32,
     pub capacity: i32,
+    pub look: Look,
     pub debug: bool,
 }
 
@@ -82,6 +83,7 @@ impl Default for Config {
             curl: p.curl.to_degrees().round() as i32,
             sensitivity: (p.sensitivity * 100.0).round() as i32,
             capacity: CAPACITY as i32,
+            look: Look::default(),
             debug: false,
         }
     }
@@ -129,6 +131,24 @@ impl Tunable for Config {
             "Momentum shading: darker with none, lighter with the most on screen (up to 40%)",
             |c| &mut c.shade,
         );
+        s.group("Momentum view (menu: Motion, Flow)")
+            .float("white_at", "Motion: speed drawn white", "cells/phase", 0.05..=2.0, 0.05, |c| &mut c.look.white_at)
+            .toggle("velocity_lines", "Motion: velocity lines", |c| &mut c.look.velocity_lines)
+            .float("velocity_reach", "Motion: velocity lines reach", "phases", 0.5..=8.0, 0.5, |c| {
+                &mut c.look.velocity_reach
+            })
+            .toggle("flow_collisions", "Flow: foreseen collisions (cyan)", |c| &mut c.look.collisions)
+            .toggle("flow_exchanges", "Flow: exchanges after stepping (magenta)", |c| &mut c.look.exchanges)
+            .toggle("flow_surfaces", "Flow: presses into surfaces (amber)", |c| &mut c.look.surfaces)
+            .toggle("flow_burn", "Flow: burn (red dots)", |c| &mut c.look.burn)
+            .float("flow_scale", "Flow: arrow length per unit of momentum", "cells", 0.1..=5.0, 0.1, |c| {
+                &mut c.look.scale
+            })
+            .float("flow_most", "Flow: most momentum an arrow shows", "", 0.1..=10.0, 0.1, |c| &mut c.look.most)
+            .float("flow_least", "Flow: least momentum worth drawing", "", 0.0..=1.0, 0.005, |c| &mut c.look.least)
+            .float("flow_width", "Flow: arrow width", "cells", 0.01..=0.3, 0.01, |c| &mut c.look.width)
+            .float("flow_opacity", "Flow: opacity", "", 0.1..=1.0, 0.05, |c| &mut c.look.opacity)
+            .float("flow_burn_size", "Flow: burn dot size", "", 0.05..=1.0, 0.05, |c| &mut c.look.burn_size);
         s.group("Play field")
             .float("rate", "Phases a second at 1×", "/s", 1.0..=120.0, 1.0, |c| &mut c.rate)
             .int("brush_rate", "Brush: packets a held touch adds each phase", "", 0..=12, |c| &mut c.brush_rate)
@@ -301,8 +321,9 @@ impl App for Game {
             return;
         }
         let area = self.menu.field_area(s);
-        let (debug, shade) = (self.tuner.current.debug, self.tuner.current.shade);
-        self.grid.draw(shapes, area, s, debug, shade);
+        let c = &self.tuner.current;
+        let (debug, shade, look) = (c.debug, c.shade, c.look);
+        self.grid.draw(shapes, area, s, debug, shade, look);
         let sources = self.sources();
         let names: Vec<String> = sources.iter().map(Source::name).collect();
         let current = sources.iter().position(|x| *x == self.grid.source);

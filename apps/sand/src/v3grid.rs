@@ -33,9 +33,49 @@ const COLLISION: u32 = 0x4fd1e6;
 const EXCHANGE: u32 = 0xd86ad8;
 const PRESS: u32 = 0xffa23a;
 const BURN: u32 = 0xe5484d;
-/// Arrow length per unit of momentum (cell spacings), and the most momentum an arrow shows.
-const FLOW_SCALE: f32 = 1.0;
-const FLOW_MOST: f32 = 2.0;
+
+/// How the Motion and Flow views draw (the config's "Momentum view" group).
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    /// Motion: the speed drawn white (max speed is 1 cell spacing a phase).
+    pub white_at: f32,
+    /// Motion: velocity lines, and how many phases ahead they reach.
+    pub velocity_lines: bool,
+    pub velocity_reach: f32,
+    /// Flow: which transfers to draw.
+    pub collisions: bool,
+    pub exchanges: bool,
+    pub surfaces: bool,
+    pub burn: bool,
+    /// Flow: arrow length per unit of momentum (cell spacings), the most momentum an arrow shows,
+    /// the least worth drawing, the arrows' width (cell spacings) and opacity, and burn dots' size.
+    pub scale: f32,
+    pub most: f32,
+    pub least: f32,
+    pub width: f32,
+    pub opacity: f32,
+    pub burn_size: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            white_at: 1.0,
+            velocity_lines: true,
+            velocity_reach: 1.0,
+            collisions: true,
+            exchanges: true,
+            surfaces: true,
+            burn: true,
+            scale: 1.0,
+            most: 2.0,
+            least: 0.01,
+            width: 0.07,
+            opacity: 0.9,
+            burn_size: 0.25,
+        }
+    }
+}
 /// The sandbox: an empty landscape field, 4:3 (32.5 wide by 24.4 high).
 pub const SANDBOX: (u32, u32) = (32, 28);
 /// The speeds the player can pick, as multiples of the phase rate.
@@ -284,7 +324,8 @@ impl GridGame {
         self.place = (origin, scale);
     }
 
-    pub fn draw(&mut self, shapes: &mut Shapes, area: Rect, s: Screen, debug: bool, shade: bool) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, shapes: &mut Shapes, area: Rect, s: Screen, debug: bool, shade: bool, look: Look) {
         self.arrange(area, s);
         shapes.rect(s.size * 0.5, s.size, rgba(ENVIRONMENT, 1.0));
         let Some(g) = self.grid.as_ref() else { return };
@@ -316,9 +357,10 @@ impl GridGame {
                     continue;
                 }
                 let speed = p.velocity.length();
-                shapes.circle(at, radius * 0.8, rgba(heat(speed), 1.0));
-                if speed > 0.02 {
-                    overlay::line(shapes, at, self.to_screen(p.position + p.velocity), width, rgba(VELOCITY, 0.8));
+                shapes.circle(at, radius * 0.8, rgba(heat(speed / look.white_at.max(1e-3)), 1.0));
+                if look.velocity_lines && speed > 0.02 {
+                    let to = self.to_screen(p.position + p.velocity * look.velocity_reach);
+                    overlay::line(shapes, at, to, width, rgba(VELOCITY, 0.8));
                 }
             }
         } else {
@@ -332,15 +374,22 @@ impl GridGame {
             // The last phase's transfers, on a fixed scale (one cell spacing per unit of momentum,
             // at most two): collision impulses taken up, exchanges after stepping, presses into
             // surfaces (pointing into them), and burn (a dot, by how much).
-            let width = (scale * 0.07).max(1.2);
+            let width = (scale * look.width).max(1.0);
             for f in &g.flows {
                 let m = f.momentum.length();
-                if m < 0.01 {
+                let shown = match f.kind {
+                    FlowKind::Collision => look.collisions,
+                    FlowKind::Exchange => look.exchanges,
+                    FlowKind::Surface => look.surfaces,
+                    FlowKind::Burn => look.burn,
+                };
+                if !shown || m < look.least.max(1e-6) {
                     continue;
                 }
                 let at = self.to_screen(f.at);
                 if f.kind == FlowKind::Burn {
-                    shapes.circle(at, (scale * 0.25 * m.sqrt()).clamp(1.0, radius), rgba(BURN, 0.55));
+                    let r = (scale * look.burn_size * m.sqrt()).clamp(1.0, radius);
+                    shapes.circle(at, r, rgba(BURN, 0.6 * look.opacity));
                     continue;
                 }
                 let colour = match f.kind {
@@ -348,8 +397,8 @@ impl GridGame {
                     FlowKind::Exchange => EXCHANGE,
                     _ => PRESS,
                 };
-                let to = f.at + f.momentum * (m.min(FLOW_MOST) / m * FLOW_SCALE);
-                overlay::arrow(shapes, at, self.to_screen(to), width, rgba(colour, 0.9));
+                let to = f.at + f.momentum * (m.min(look.most) / m * look.scale);
+                overlay::arrow(shapes, at, self.to_screen(to), width, rgba(colour, look.opacity));
             }
         }
         if debug {
