@@ -7,8 +7,8 @@
 //! packet's 3 nearest cells are the corners of the triangle holding it.
 
 use crate::Pos;
+use crate::lattice::ROW;
 use crate::lattice::{around, nearest3, spot};
-use crate::physics::ROW;
 
 /// Matter is a packet's mass and nothing else: rules act on mass, never on names (a smallest mass
 /// stands in where a rule would divide by none).
@@ -82,6 +82,9 @@ pub const ROUNDS: usize = 4;
 /// How many times over the cells settle their bets on where packets will end a phase, each against
 /// the last.
 pub const BETS: usize = 3;
+
+/// How many packets a cell can cache: a constant of the universe (a cell's perception is finite).
+pub const CAPACITY: usize = 32;
 
 /// Max speed: a packet moves at most one cell spacing per phase.
 pub const MAX_SPEED: f32 = 1.0;
@@ -241,8 +244,16 @@ pub struct Physics {
     pub disperse: f32,
     pub curl: f32,
     pub sensitivity: f32,
-    /// The magnitude of momentum under which a packet is content, per unit of its mass ([`STILL`]).
+    /// The magnitude of momentum under which a packet is content, per unit of its mass ([`STILL`]),
+    /// and the most for any mass ([`STILL_MOST`]).
     pub still: f32,
+    pub still_most: f32,
+    /// How strong a collision must be to swing its line half the scatter cone ([`SCATTER_AT`]).
+    pub scatter_at: f32,
+    /// Rounds of collisions the cells foresee a phase ([`ROUNDS`]), and how many times over they
+    /// settle their bets on where packets end ([`BETS`]).
+    pub rounds: usize,
+    pub bets: usize,
 }
 
 impl Physics {
@@ -267,7 +278,7 @@ impl Physics {
     /// The magnitude of momentum under which a packet of this mass is content: `still × mass`, up to
     /// `STILL_MOST` so the heaviest still get moving.
     pub fn still_at(&self, mass: f32) -> f32 {
-        (self.still * mass).min(STILL_MOST)
+        (self.still * mass).min(self.still_most)
     }
 
     /// A `columns` by `rows` lattice, its outer boundary half a spacing outside the outer cells.
@@ -277,7 +288,7 @@ impl Physics {
             columns,
             rows,
             density: 1.0,
-            capacity: crate::packet::CAPACITY,
+            capacity: CAPACITY,
             boundary: (Pos::new(-0.5, -0.5), max),
             gravity: 0.12,
             burn: BURN,
@@ -286,6 +297,10 @@ impl Physics {
             curl: CURL,
             sensitivity: SENSITIVITY,
             still: STILL,
+            still_most: STILL_MOST,
+            scatter_at: SCATTER_AT,
+            rounds: ROUNDS,
+            bets: BETS,
         }
     }
 }
@@ -674,7 +689,7 @@ impl Grid {
         let canon = if flip { line * -1.0 } else { line };
         let side = (pair_hash(a, b) & 0xffff) as f32 / 32768.0 - 1.0;
         let closing = (a.velocity - b.velocity).dot(line).max(0.0);
-        let angle = self.physics.scatter * closing / (closing + SCATTER_AT) * side;
+        let angle = self.physics.scatter * closing / (closing + self.physics.scatter_at) * side;
         let swung = rotate(canon, angle);
         let line = if flip { swung * -1.0 } else { swung };
         let c = (a.velocity - b.velocity).dot(line);
@@ -749,7 +764,7 @@ impl Grid {
         }
         let mut velocity: Vec<Pos> = ps.iter().map(|p| p.velocity).collect();
         let mut spent = vec![0.0; ps.len()];
-        for _ in 0..ROUNDS {
+        for _ in 0..self.physics.rounds {
             // Each packet's first meeting still closing, with the momentum the last round left.
             let first: Vec<Option<(usize, Pos, f32)>> = (0..ps.len())
                 .map(|a| {
@@ -864,7 +879,7 @@ impl Grid {
             sets.push((goes, surfaces));
         }
         let mut ends: Vec<Pos> = ps.iter().zip(&sets).map(|(p, (goes, _))| p.position + *goes).collect();
-        for _ in 0..BETS {
+        for _ in 0..self.physics.bets {
             ends = (0..ps.len())
                 .map(|k| {
                     let (goes, surfaces) = &sets[k];
@@ -1288,7 +1303,7 @@ struct Stepped {
 fn pair_hash(a: &Packet, b: &Packet) -> u64 {
     let key = |p: Pos| (p.x.to_bits(), p.y.to_bits());
     let (lo, hi) = if key(a.position) < key(b.position) { (a.position, b.position) } else { (b.position, a.position) };
-    crate::packet::splitmix(
+    crate::lattice::splitmix(
         (lo.x.to_bits() as u64) << 32
             ^ lo.y.to_bits() as u64
             ^ (hi.x.to_bits() as u64) << 16

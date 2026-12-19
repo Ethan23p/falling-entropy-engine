@@ -21,10 +21,11 @@
 //!   at both ends: a controlled look at where the sand's push goes in the water.
 
 use crate::Pos;
-use crate::colour::PALETTE;
+
+/// Five colours that tell packets apart where a scene wants them told apart.
+pub const PALETTE: [u32; 5] = [0xe8a23a, 0xa5c45a, 0x4fb3a9, 0x8f7ad8, 0xd9546a];
 use crate::grid::{Grid, Packet, Physics, RADIUS, SAND, SLATE, SLATE_SPACING, WATER, is_static};
-use crate::packet::splitmix;
-use crate::physics::ROW;
+use crate::lattice::{ROW, splitmix};
 
 /// The colour of sand.
 pub const SAND_COLOUR: u32 = 0xe0a030;

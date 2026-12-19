@@ -16,8 +16,8 @@ use std::cell::{Cell, RefCell};
 use engine::glam::Vec2;
 use engine::{Input, Pointer, Screen, Shapes, rgba};
 use v3::Pos;
-use v3::colour::PALETTE;
 use v3::grid::{AIR, DISTANCE, FIELDS, Grid, MAX_SPEED, Packet, Physics, SAND};
+use v3::scene::PALETTE;
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -1100,7 +1100,7 @@ impl Zoo3 {
                 shapes
                     .rounded_rect(swatch, Vec2::splat(size * 2.0), size * 0.3, rgba(p.colour, 1.0))
                     .outline(s.em(0.08), rgba(INK, 0.9));
-                let name = v3::colour::hue(p.colour).map_or("other", |k| COLOUR_NAMES[k]);
+                let name = hue(p.colour).map_or("other", |k| COLOUR_NAMES[k]);
                 shapes.text(swatch + Vec2::new(0.0, size * 1.5), size * 0.8, name, rgba(INK, 1.0));
                 // The cycle: each colour taken over by the next, the packet's ringed.
                 let step = size * 1.3;
@@ -1255,10 +1255,7 @@ impl Zoo3 {
                     (
                         Item::PacketColour,
                         "colour",
-                        vec![
-                            v3::colour::hue(p.colour)
-                                .map_or("other".into(), |k| format!("{}, {} of 5", COLOUR_NAMES[k], k + 1)),
-                        ],
+                        vec![hue(p.colour).map_or("other".into(), |k| format!("{}, {} of 5", COLOUR_NAMES[k], k + 1))],
                     ),
                     (Item::PacketPhase, "phase", vec![p.phase.to_string()]),
                 ]
@@ -1448,4 +1445,9 @@ impl Flow {
         }
         self.y += h;
     }
+}
+
+/// Which of the palette's colours `colour` is, if it is one.
+fn hue(colour: u32) -> Option<usize> {
+    PALETTE.iter().position(|&c| c == colour)
 }
