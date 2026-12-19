@@ -445,6 +445,9 @@ fn apply(physics: &mut Physics, own: &Physics, config: &Physics) {
     physics.curl = pick(own.curl, shipped.curl, config.curl);
     physics.sensitivity = pick(own.sensitivity, shipped.sensitivity, config.sensitivity);
     physics.rounds = if own.rounds != shipped.rounds { own.rounds } else { config.rounds };
+    physics.surface_keep = pick(own.surface_keep, shipped.surface_keep, config.surface_keep);
+    physics.equal_keep = pick(own.equal_keep, shipped.equal_keep, config.equal_keep);
+    physics.unequal_keep = pick(own.unequal_keep, shipped.unequal_keep, config.unequal_keep);
     physics.bets = if own.bets != shipped.bets { own.bets } else { config.bets };
     physics.capacity = if own.capacity != shipped.capacity { own.capacity } else { config.capacity };
 }

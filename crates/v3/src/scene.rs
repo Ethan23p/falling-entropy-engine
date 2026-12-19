@@ -547,6 +547,14 @@ impl Scene {
             // The water outside the pipe: its mean height, which rises if the pipe pushes water out.
             let level: Vec<f32> = water().filter(outside).map(|p| floor - p.position.y).collect();
             out.push(("outside", level.iter().sum::<f32>() / level.len().max(1) as f32));
+            // Displacement in the pipe: the water left in it, and the sand's mean height there less the
+            // water's (below zero: the sand lies under the water).
+            let in_pipe = |p: &&Packet| p.position.x > s.left && p.position.x < s.right && p.position.y > s.ceiling;
+            out.push(("water in pipe", water().filter(in_pipe).count() as f32));
+            let mean = |h: Vec<f32>| if h.is_empty() { 0.0 } else { h.iter().sum::<f32>() / h.len() as f32 };
+            let sand_h = mean(sand().filter(in_pipe).map(|p| floor - p.position.y).collect());
+            let water_h = mean(water().filter(in_pipe).map(|p| floor - p.position.y).collect());
+            out.push(("sand over water", if sand().filter(in_pipe).count() > 0 { sand_h - water_h } else { 0.0 }));
             // Water pushed up the straw, above the pipe's ceiling.
             out.push(("up straw", water().filter(in_straw).filter(|p| p.position.y < s.ceiling).count() as f32));
             // Sand on the wrong side of the straw's walls, above the pipe (the straw runs to the top).

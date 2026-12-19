@@ -166,6 +166,13 @@ fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
             "disperse" => p.disperse = *v,
             "curl" => p.curl = v.to_radians(),
             "sensitivity" => p.sensitivity = *v,
+            "scatter_at" => p.scatter_at = *v,
+            "still_most" => p.still_most = *v,
+            "rounds" => p.rounds = *v as usize,
+            "bets" => p.bets = *v as usize,
+            "surface_keep" => p.surface_keep = *v,
+            "equal_keep" => p.equal_keep = *v,
+            "unequal_keep" => p.unequal_keep = *v,
             other => return Err(format!("no physics value `{other}`")),
         }
     }

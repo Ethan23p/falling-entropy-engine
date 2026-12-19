@@ -48,6 +48,12 @@ pub struct Config {
     pub still_most: f32,
     pub rounds: i32,
     pub bets: i32,
+    pub surface_keep_on: bool,
+    pub surface_keep: f32,
+    pub equal_keep_on: bool,
+    pub equal_keep: f32,
+    pub unequal_keep_on: bool,
+    pub unequal_keep: f32,
     pub scatter: bool,
     pub scatter_cone: f32,
     pub scatter_at: f32,
@@ -75,6 +81,12 @@ impl Default for Config {
             still_most: p.still_most,
             rounds: p.rounds as i32,
             bets: p.bets as i32,
+            surface_keep_on: false,
+            surface_keep: 1.0,
+            equal_keep_on: false,
+            equal_keep: 1.0,
+            unequal_keep_on: false,
+            unequal_keep: 1.0,
             scatter: true,
             scatter_cone: p.scatter,
             scatter_at: p.scatter_at,
@@ -107,6 +119,10 @@ impl Config {
         p.still_most = self.still_most;
         p.rounds = self.rounds.max(0) as usize;
         p.bets = self.bets.max(0) as usize;
+        let set = |on: bool, v: f32| if on { v.clamp(0.0, 1.0) } else { -1.0 };
+        p.surface_keep = set(self.surface_keep_on, self.surface_keep);
+        p.equal_keep = set(self.equal_keep_on, self.equal_keep);
+        p.unequal_keep = set(self.unequal_keep_on, self.unequal_keep);
         p.scatter = if self.scatter { self.scatter_cone } else { 0.0 };
         p.scatter_at = self.scatter_at;
         p.disperse = if self.disperse_on { self.disperse as f32 / 100.0 } else { 0.0 };
@@ -161,6 +177,13 @@ impl Tunable for Config {
             .int("rounds", "Collisions: rounds the cells foresee a phase", "", 0..=12, |c| &mut c.rounds)
             .int("bets", "Expected positions: times the cells settle their bets", "", 0..=8, |c| &mut c.bets)
             .int("capacity", "Packets a cell can cache", "", 1..=128, |c| &mut c.capacity);
+        s.group("Restitution (off: by mass, the keep)")
+            .toggle("surface_keep_on", "Surfaces: set how much comes back", |c| &mut c.surface_keep_on)
+            .float("surface_keep", "Surfaces: share that comes back", "", 0.0..=1.0, 0.05, |c| &mut c.surface_keep)
+            .toggle("equal_keep_on", "Equal masses: set the restitution", |c| &mut c.equal_keep_on)
+            .float("equal_keep", "Equal masses: restitution", "", 0.0..=1.0, 0.05, |c| &mut c.equal_keep)
+            .toggle("unequal_keep_on", "Unequal masses: set the restitution", |c| &mut c.unequal_keep_on)
+            .float("unequal_keep", "Unequal masses: restitution", "", 0.0..=1.0, 0.05, |c| &mut c.unequal_keep);
         s.group("Collisions")
             .toggle("scatter", "Scatter: a strong collision's line swings within a cone", |c| &mut c.scatter)
             .float("scatter_cone", "Scatter: the cone's half-width", "rad", 0.0..=1.5, 0.05, |c| &mut c.scatter_cone)

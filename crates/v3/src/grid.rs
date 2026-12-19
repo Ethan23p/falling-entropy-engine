@@ -254,12 +254,31 @@ pub struct Physics {
     /// settle their bets on where packets end ([`BETS`]).
     pub rounds: usize,
     pub bets: usize,
+    /// Restitution off a surface (or slate): the share of a packet's momentum into it that comes
+    /// back. Negative: by the packet's mass ([`Physics::keep`]).
+    pub surface_keep: f32,
+    /// Restitution of a collision between equal masses, and between unequal ones. Negative: the
+    /// pair's average keep.
+    pub equal_keep: f32,
+    pub unequal_keep: f32,
 }
 
 impl Physics {
     /// The share of deflected or propagated momentum a packet of this mass keeps.
     pub fn keep(&self, mass: f32) -> f32 {
         1.0 / (1.0 + self.burn * mass)
+    }
+
+    /// The restitution of a collision between packets of masses `a` and `b`: the pair's average
+    /// keep, unless set for equal or unequal masses.
+    pub fn restitution(&self, a: f32, b: f32) -> f32 {
+        let set = if (a - b).abs() <= 1e-3 * a.max(b) { self.equal_keep } else { self.unequal_keep };
+        if set >= 0.0 { set.min(1.0) } else { (self.keep(a) + self.keep(b)) * 0.5 }
+    }
+
+    /// The restitution off a surface for a packet of this mass.
+    pub fn surface_restitution(&self, mass: f32) -> f32 {
+        if self.surface_keep >= 0.0 { self.surface_keep.min(1.0) } else { self.keep(mass) }
     }
 
     /// The share of what a packet of this mass spends intending that burns: what a halt doesn't
@@ -301,6 +320,9 @@ impl Physics {
             scatter_at: SCATTER_AT,
             rounds: ROUNDS,
             bets: BETS,
+            surface_keep: -1.0,
+            equal_keep: -1.0,
+            unequal_keep: -1.0,
         }
     }
 }
@@ -817,7 +839,7 @@ impl Grid {
                 any = true;
                 let (p, q) = (&ps[a], &ps[b]);
                 let (ma, mb) = (p.mass.max(MASS_FLOOR), q.mass.max(MASS_FLOOR));
-                let e = (self.physics.keep(ma) + self.physics.keep(mb)) * 0.5;
+                let e = self.physics.restitution(ma, mb);
                 // One whole exchange along `line`, closing at `c` along it.
                 let exchange = |line: Pos, c: f32| {
                     (line * (-(1.0 + e) * mb / (ma + mb) * c), 0.5 * (1.0 - e) * ma * mb / (ma + mb) * c)
@@ -1156,7 +1178,7 @@ impl Grid {
         let burned = drag * mass;
         let mut energy = drag.length() * mass;
         let mut taken = Vec::new();
-        let keep_p = self.physics.keep(mass);
+        let keep_p = self.physics.surface_restitution(mass);
         // A halt off a surface (or slate) refuses all the packet holds into it: the whole of its
         // momentum along the surface's normal, which comes back reflected (less the burn). Each
         // surface met reflects what the last left, so a corner of two turns the packet twice and
@@ -1280,7 +1302,7 @@ impl Grid {
                 continue;
             }
             let (ma, mb) = (pa.mass.max(MASS_FLOOR), pb.mass.max(MASS_FLOOR));
-            let e = (self.physics.keep(ma) + self.physics.keep(mb)) * 0.5;
+            let e = self.physics.restitution(ma, mb);
             let mu = ma * mb / (ma + mb);
             stepped[a].velocity = pa.velocity - n * ((1.0 + e) * mu * c / ma);
             stepped[b].velocity = pb.velocity + n * ((1.0 + e) * mu * c / mb);
