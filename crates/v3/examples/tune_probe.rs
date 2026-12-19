@@ -41,25 +41,31 @@ fn main() {
         let (mut pipe, mut pn) = (0.0f32, 0.0f32);
         for phase in 0..440u32 {
             sc.feed(&mut g, phase);
+            // How far each packet actually moves this phase (its step is a function of published state).
+            let watch = phase >= 400 || (matches!(sc, Scene::Drop(_)) && phase >= 64);
+            let moves: Vec<(f32, f32)> = if watch {
+                g.packets()
+                    .iter()
+                    .filter(|p| !p.mass.is_infinite())
+                    .map(|p| (p.mass, (g.step_packet(p).position - p.position).length()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             g.pass(0);
             if sc == Scene::Straw && phase >= 240 && phase % 10 == 0 {
                 pipe += get(&sc.measure(&g), "water in pipe");
                 pn += 1.0;
             }
             if matches!(sc, Scene::Drop(_)) && phase >= 64 {
-                let ps = g.packets();
-                let m: Vec<&Packet> = ps.iter().filter(|p| !p.mass.is_infinite() && p.mass < 2.0).collect();
-                let f = m.iter().filter(|p| (p.intention - p.position).length() > 0.25).count() as f32
-                    / m.len().max(1) as f32;
+                let m: Vec<f32> = moves.iter().filter(|m| m.0 < 2.0).map(|m| m.1).collect();
+                let f = m.iter().filter(|&&d| d > 0.25).count() as f32 / m.len().max(1) as f32;
                 peak = peak.max(f);
             }
             if phase >= 400 {
                 h.push(get(&sc.measure(&g), "height"));
-                let ps = g.packets();
-                let m: Vec<&Packet> = ps.iter().filter(|p| !p.mass.is_infinite()).collect();
-                speed += m.iter().map(|p| (p.intention - p.position).length()).sum::<f32>() / m.len().max(1) as f32;
-                fly += m.iter().filter(|p| (p.intention - p.position).length() > 0.25).count() as f32
-                    / m.len().max(1) as f32;
+                speed += moves.iter().map(|m| m.1).sum::<f32>() / moves.len().max(1) as f32;
+                fly += moves.iter().filter(|m| m.1 > 0.25).count() as f32 / moves.len().max(1) as f32;
                 n += 1.0;
             }
         }
