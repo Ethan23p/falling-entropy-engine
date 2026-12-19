@@ -409,13 +409,13 @@ impl GridGame {
             line(shapes, s, 0, &text, TEXT);
             let l = g.ledger;
             let ledger = format!(
-                "momentum: held {:.1} · granted {:.1} · burned {:.1} · surfaces absorbed {:.1} · drift {:.3} · cancelled {:.1}/phase",
+                "momentum: held {:.1} · granted {:.1} · burned {:.1} · surfaces absorbed {:.1} · drift {:.3} · redirected {:.1}/phase",
                 g.momentum().length(),
                 l.granted.length(),
                 l.burned.length(),
                 l.surfaces.length(),
                 l.drift.length(),
-                l.cancelled_last
+                l.redirected_last
             );
             line(shapes, s, 1, &ledger, TEXT);
             if g.destroyed > 0 {

@@ -384,11 +384,11 @@ pub struct Ledger {
     pub mediated: Pos,
     /// What the books don't explain: should stay at nothing.
     pub drift: Pos,
-    /// Not a book of momentum but a gauge: how much momentum met momentum pointing the other way and
-    /// cancelled out, as packets took up what came to them (gravity's grant, what neighbours
-    /// propagated), summed as magnitudes over all phases; and over the last phase alone.
-    pub cancelled: f32,
-    pub cancelled_last: f32,
+    /// What gravity's grant added past the plain sum of vectors, as packets took it up without
+    /// cancelling (see [`take_up`]): the grant redirects what they hold rather than annul it.
+    pub redirected: Pos,
+    /// A gauge, not a book: the magnitude redirected over the last phase.
+    pub redirected_last: f32,
 }
 
 impl Default for Ledger {
@@ -402,8 +402,8 @@ impl Default for Ledger {
             destroyed: zero,
             mediated: zero,
             drift: zero,
-            cancelled: 0.0,
-            cancelled_last: 0.0,
+            redirected: zero,
+            redirected_last: 0.0,
         }
     }
 }
@@ -412,6 +412,31 @@ impl Default for Ledger {
 pub fn unit(v: Pos) -> Pos {
     let len = v.length();
     if len > 1e-9 { v * (1.0 / len) } else { Pos::new(0.0, 0.0) }
+}
+
+/// Momentum `v` taking up `c` (both per unit mass) without either cancelling the other: the
+/// magnitudes add, pointing where the two together point. Opposing momentum redirects rather than
+/// annuls; where they meet exactly head on, they turn aside, to a side picked by `seed`.
+pub fn take_up(v: Pos, c: Pos, seed: u64) -> Pos {
+    let size = v.length() + c.length();
+    if size < 1e-9 {
+        return v + c;
+    }
+    let sum = v + c;
+    let len = sum.length();
+    if len > 1e-6 * size {
+        return sum * (size / len);
+    }
+    let side = if seed & 1 == 0 { 1.0 } else { -1.0 };
+    let u = unit(if v.length() > 0.0 { v } else { c });
+    Pos::new(-u.y, u.x) * (side * size)
+}
+
+/// A packet's own seed for this phase, from its position and phase.
+fn seed(p: &Packet) -> u64 {
+    crate::lattice::splitmix(
+        (p.position.x.to_bits() as u64) << 32 ^ p.position.y.to_bits() as u64 ^ (p.phase as u64) << 17 ^ 0x7a6e,
+    )
 }
 
 /// Where momentum `v` (per unit mass) intends to move a packet this phase: all of it, at most max
@@ -920,7 +945,7 @@ impl Grid {
             let goes = if is_static(p.mass) || self.content(p) {
                 Pos::new(0.0, 0.0)
             } else {
-                travel(p.velocity + Pos::new(0.0, self.physics.gravity) + hits[k].0)
+                travel(take_up(p.velocity, Pos::new(0.0, self.physics.gravity), seed(p)) + hits[k].0)
             };
             let surfaces =
                 self.nearest(p.intention).into_iter().filter_map(|j| self.cells[j].boundary.map(|s| (j, s))).collect();
@@ -1115,10 +1140,16 @@ impl Grid {
         if is_static(p.mass) {
             // Slate: nothing moves it, and it takes nothing up.
             let packet = Packet { phase: p.phase + 1, velocity: zero, intention: p.position, ..*p };
-            return Stepped { packet, cancelled: 0.0, granted: zero, burned: zero, taken: Vec::new(), mediated: zero };
+            return Stepped {
+                packet,
+                redirected: zero,
+                granted: zero,
+                burned: zero,
+                taken: Vec::new(),
+                mediated: zero,
+            };
         }
-        let mut held = p.velocity;
-        let mut pulled = 0.0;
+        let mut pull = zero;
         let mut impulse = zero;
         let mut spent = 0.0;
         let mut surfaces = Vec::new();
@@ -1127,8 +1158,7 @@ impl Grid {
             // Feedback depends only on the packet's state, so packets in the same state get the
             // same feedback from a cell: take that cell's feedback for this state once.
             if let Some(f) = self.cells[i].feedback.iter().find(|f| f.position == p.position && f.phase == p.phase) {
-                held = held + f.pull;
-                pulled += f.pull.length();
+                pull = pull + f.pull;
                 impulse = impulse + f.impulse * f.weight;
                 spent += f.spent * f.weight;
                 if let Some(s) = f.constraint {
@@ -1142,9 +1172,10 @@ impl Grid {
             }
         }
         let mass = p.mass.max(MASS_FLOOR);
-        let granted = (held - p.velocity) * mass;
-        // What gravity's grant cancelled of what the packet held (or the other way round).
-        let cancelled = (p.velocity.length() + pulled - held.length()).max(0.0) * mass;
+        // Gravity's grant: taken up without cancelling, so it redirects what the packet holds.
+        let held = take_up(p.velocity, pull, seed(p));
+        let granted = pull * mass;
+        let redirect_added = (held - p.velocity - pull) * mass;
         let held = held + impulse;
         if self.content(p) {
             // Content: it stays put, holding what came to it; nothing moved, so nothing burns.
@@ -1153,7 +1184,14 @@ impl Grid {
                 energy: p.energy + spent,
                 ..Packet::new(p.mass, p.position, held, p.colour)
             };
-            return Stepped { packet, cancelled, granted, burned: zero, taken: Vec::new(), mediated: impulse * mass };
+            return Stepped {
+                packet,
+                redirected: redirect_added,
+                granted,
+                burned: zero,
+                taken: Vec::new(),
+                mediated: impulse * mass,
+            };
         }
         let travel = travel(held);
         let (at, into_packets, surfaces, into_surfaces) = self.settle(p.position, travel, &touching, surfaces);
@@ -1226,7 +1264,7 @@ impl Grid {
             energy: p.energy + energy + spent,
             ..Packet::new(p.mass, at, velocity, p.colour)
         };
-        Stepped { packet, cancelled, granted, burned, taken, mediated: impulse * mass }
+        Stepped { packet, redirected: redirect_added, granted, burned, taken, mediated: impulse * mass }
     }
 
     /// One phase of the update cycle, for every cell: give feedback, step packets (each takes up
@@ -1241,7 +1279,8 @@ impl Grid {
         // This phase's books, summed here first (small numbers keep their precision), then added.
         let (mut granted, mut burned, mut surfaces, mut destroyed) = (zero, zero, zero, zero);
         let mut mediated = zero;
-        let mut cancelled = 0.0;
+        let mut redirected = zero;
+        let mut redirected_size = 0.0;
         let mut steps = Vec::new();
         for c in &self.cells {
             for p in &c.cached {
@@ -1263,7 +1302,8 @@ impl Grid {
                 flows.push(Flow { at: q.position, momentum: t, kind: FlowKind::Surface });
             }
             mediated = mediated + s.mediated;
-            cancelled += s.cancelled;
+            redirected = redirected + s.redirected;
+            redirected_size += s.redirected.length();
             granted = granted + s.granted;
             burned = burned + s.burned;
             for &(i, t) in &s.taken {
@@ -1294,10 +1334,11 @@ impl Grid {
         l.surfaces = l.surfaces + surfaces;
         l.destroyed = l.destroyed + destroyed;
         l.mediated = l.mediated + mediated;
-        l.cancelled += cancelled;
-        l.cancelled_last = cancelled;
+        l.redirected = l.redirected + redirected;
+        l.redirected_last = redirected_size;
         let after = self.momentum();
-        self.ledger.drift = self.ledger.drift + (granted + mediated - burned - surfaces - destroyed) - (after - before);
+        self.ledger.drift =
+            self.ledger.drift + (granted + redirected + mediated - burned - surfaces - destroyed) - (after - before);
         self.give_feedback();
         stepped
     }
@@ -1308,8 +1349,8 @@ impl Grid {
 /// it.
 struct Stepped {
     packet: Packet,
-    /// Momentum cancelled as it took up gravity's grant.
-    cancelled: f32,
+    /// What taking up gravity's grant without cancelling added past the plain sum.
+    redirected: Pos,
     granted: Pos,
     burned: Pos,
     taken: Vec<(usize, Pos)>,
