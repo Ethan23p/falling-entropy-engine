@@ -25,8 +25,8 @@ const SURFACE_COLD: u32 = 0x7a7f96;
 const SURFACE_LIT: u32 = 0xffc23a;
 const TEXT: u32 = 0xb8bcc8;
 const LOUD: u32 = 0xe5484d;
-/// The sandbox: an empty landscape field.
-pub const SANDBOX: (u32, u32) = (36, 20);
+/// The sandbox: an empty landscape field, 4:3 (32.5 wide by 24.4 high).
+pub const SANDBOX: (u32, u32) = (32, 28);
 /// The speeds the player can pick, as multiples of the phase rate.
 pub const SPEEDS: [f32; 5] = [0.25, 0.5, 1.0, 2.0, 4.0];
 /// How often a loaded scene that never starts over of its own loops, in phases.
