@@ -173,6 +173,8 @@ fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
             "surface_keep" => p.surface_keep = *v,
             "equal_keep" => p.equal_keep = *v,
             "unequal_keep" => p.unequal_keep = *v,
+            "redirect_surfaces" => p.redirect_surfaces = *v != 0.0,
+            "redirect_exchanges" => p.redirect_exchanges = *v != 0.0,
             other => return Err(format!("no physics value `{other}`")),
         }
     }

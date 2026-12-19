@@ -261,6 +261,10 @@ pub struct Physics {
     /// pair's average keep.
     pub equal_keep: f32,
     pub unequal_keep: f32,
+    /// Whether scatter and disperse also redirect what comes back off a surface (or slate), and the
+    /// exchanges made after stepping, not only the cells' foreseen collisions.
+    pub redirect_surfaces: bool,
+    pub redirect_exchanges: bool,
 }
 
 impl Physics {
@@ -323,6 +327,8 @@ impl Physics {
             surface_keep: -1.0,
             equal_keep: -1.0,
             unequal_keep: -1.0,
+            redirect_surfaces: false,
+            redirect_exchanges: false,
         }
     }
 }
@@ -1179,6 +1185,7 @@ impl Grid {
         let mut energy = drag.length() * mass;
         let mut taken = Vec::new();
         let keep_p = self.physics.surface_restitution(mass);
+        let redirect = self.physics.redirect_surfaces;
         // A halt off a surface (or slate) refuses all the packet holds into it: the whole of its
         // momentum along the surface's normal, which comes back reflected (less the burn). Each
         // surface met reflects what the last left, so a corner of two turns the packet twice and
@@ -1194,7 +1201,28 @@ impl Grid {
                 return None;
             }
             let refused = n * c;
-            let back = refused * -keep_p;
+            let mut back = refused * -keep_p;
+            if redirect {
+                // Redirected: the reflection swings off the normal, toward less momentum around.
+                let seed = crate::lattice::splitmix(
+                    (p.position.x.to_bits() as u64) << 32
+                        ^ p.position.y.to_bits() as u64
+                        ^ (p.phase as u64) << 17
+                        ^ 0x5eed,
+                );
+                let load = |u: Pos| -> f32 {
+                    touching
+                        .iter()
+                        .filter(|t| !is_static(t.2))
+                        .map(|t| {
+                            let d = t.0 - p.position;
+                            let len = d.length();
+                            if len < 1e-6 { 0.0 } else { t.2 * t.3.length() * (d.dot(u) / len).max(0.0) }
+                        })
+                        .sum()
+                };
+                back = redirected(&self.physics, n * -1.0, c, seed, load) * (keep_p * c);
+            }
             *velocity = *velocity - refused + back;
             energy += c * (1.0 - keep_p) * mass;
             Some((refused - back) * mass)
@@ -1297,6 +1325,35 @@ impl Grid {
             if is_static(pa.mass) || is_static(pb.mass) {
                 continue;
             }
+            let mut n = n;
+            if self.physics.redirect_exchanges {
+                let c0 = (pa.velocity - pb.velocity).dot(n).max(0.0);
+                let near: Vec<Packet> = stepped
+                    .iter()
+                    .filter(|r| {
+                        !is_static(r.mass)
+                            && !same(r, &pa)
+                            && !same(r, &pb)
+                            && ((r.position - pa.position).length() < 2.0 * RADIUS + 0.5
+                                || (r.position - pb.position).length() < 2.0 * RADIUS + 0.5)
+                    })
+                    .copied()
+                    .collect();
+                let ahead = |from: &Packet, way: Pos| -> f32 {
+                    near.iter()
+                        .map(|r| {
+                            let d = r.position - from.position;
+                            let len = d.length();
+                            if !(1e-6..=2.0 * RADIUS + 0.5).contains(&len) {
+                                return 0.0;
+                            }
+                            r.mass * r.velocity.length() * (d.dot(way) / len).max(0.0)
+                        })
+                        .sum()
+                };
+                let load = |u: Pos| ahead(&pb, u) + ahead(&pa, u * -1.0);
+                n = redirected(&self.physics, n, c0, pair_hash(&pa, &pb), load);
+            }
             let c = (pa.velocity - pb.velocity).dot(n);
             if c <= 0.0 {
                 continue;
@@ -1373,6 +1430,27 @@ fn pair_hash(a: &Packet, b: &Packet) -> u64 {
 }
 
 /// `v` turned by `angle` radians (counterclockwise in x right, y down screen terms: toward +y from +x).
+/// Redirect: the direction `way` (a unit vector) a push of strength `c` goes, swung as the foreseen
+/// collisions swing theirs: by scatter (within the cone, more for stronger pushes, to the side the
+/// `seed` picks), or for disperse's share of seeds wholly by curl, to the side where `load` finds
+/// less momentum ahead (by sensitivity) or the seed's side.
+fn redirected(physics: &Physics, way: Pos, c: f32, seed: u64, load: impl Fn(Pos) -> f32) -> Pos {
+    let unit16 = |shift: u32| ((seed >> shift) & 0xffff) as f32 / 65536.0;
+    if unit16(4) < physics.disperse.clamp(0.0, 1.0) {
+        let curl = physics.curl.clamp(0.0, CURL_MOST);
+        let random = if (seed >> 40) & 1 == 0 { 1.0 } else { -1.0 };
+        let sign = if unit16(20) < physics.sensitivity.clamp(0.0, 1.0) {
+            if load(rotate(way, curl)) <= load(rotate(way, -curl)) { 1.0 } else { -1.0 }
+        } else {
+            random
+        };
+        return rotate(way, sign * curl);
+    }
+    let side = unit16(48) * 2.0 - 1.0;
+    let angle = physics.scatter.clamp(0.0, CURL_MOST) * c / (c + physics.scatter_at.max(1e-6)) * side;
+    rotate(way, angle)
+}
+
 fn rotate(v: Pos, angle: f32) -> Pos {
     let (sin, cos) = angle.sin_cos();
     Pos::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)

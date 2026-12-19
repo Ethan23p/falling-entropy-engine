@@ -58,6 +58,8 @@ pub struct Config {
     pub scatter_cone: f32,
     pub scatter_at: f32,
     pub disperse_on: bool,
+    pub redirect_surfaces: bool,
+    pub redirect_exchanges: bool,
     pub disperse: i32,
     pub curl: i32,
     pub sensitivity: i32,
@@ -91,6 +93,8 @@ impl Default for Config {
             scatter_cone: p.scatter,
             scatter_at: p.scatter_at,
             disperse_on: true,
+            redirect_surfaces: false,
+            redirect_exchanges: false,
             disperse: (p.disperse * 100.0).round() as i32,
             curl: p.curl.to_degrees().round() as i32,
             sensitivity: (p.sensitivity * 100.0).round() as i32,
@@ -128,6 +132,8 @@ impl Config {
         p.disperse = if self.disperse_on { self.disperse as f32 / 100.0 } else { 0.0 };
         p.curl = (self.curl as f32).to_radians();
         p.sensitivity = self.sensitivity as f32 / 100.0;
+        p.redirect_surfaces = self.redirect_surfaces;
+        p.redirect_exchanges = self.redirect_exchanges;
         p.capacity = self.capacity.max(1) as usize;
         Settings {
             physics: p,
@@ -200,6 +206,9 @@ impl Tunable for Config {
                 0..=100,
                 |c| &mut c.sensitivity,
             );
+        s.group("Redirect (scatter and disperse beyond the foreseen collisions)")
+            .toggle("redirect_surfaces", "Bounces off surfaces and slate swing too", |c| &mut c.redirect_surfaces)
+            .toggle("redirect_exchanges", "Exchanges after stepping swing too", |c| &mut c.redirect_exchanges);
         s.group("Debug").toggle("debug", "Show the readout: what's running, how fast, what was lost", |c| &mut c.debug);
     }
 }
