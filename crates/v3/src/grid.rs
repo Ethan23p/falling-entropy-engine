@@ -42,7 +42,7 @@ pub const RADIUS: f32 = 0.25;
 /// halt keeps `1 / (1 + BURN × mass)` ([`Physics::keep`]): off a surface that much comes back;
 /// between packets it is their restitution. Light matter carries momentum on; heavy matter burns
 /// it where it lands.
-pub const BURN: f32 = 0.1;
+pub const BURN: f32 = 0.14;
 /// Scatter: momentum propagated into a packet spreads in a cone instead of going straight on, the
 /// stronger the wider: it swings up to `SCATTER` radians either way (which way, by the hash of the
 /// two packets' positions and the phase), toward `SCATTER` as its strength passes `SCATTER_AT`. The
@@ -312,7 +312,7 @@ impl Physics {
             density: 1.0,
             capacity: CAPACITY,
             boundary: (Pos::new(-0.5, -0.5), max),
-            gravity: 0.02,
+            gravity: 0.008,
             burn: BURN,
             scatter: SCATTER,
             disperse: DISPERSE,
