@@ -146,7 +146,7 @@ pub struct Feedback {
     pub weight: f32,
     /// The momentum (per unit mass) this cell's gravity field grants the packet: its share of
     /// gravity.
-    pub pull: Pos,
+    pub gravity: Pos,
     /// The cell's hard surface, if the cell is at a boundary: a point the packet must not pass,
     /// whatever other feedback the packet receives. What the packet spends past it comes back
     /// deflected.
@@ -373,11 +373,14 @@ pub enum FlowKind {
 /// What propagates between packets only changes holder (less its burn).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ledger {
-    pub granted: Pos,
-    pub added: Pos,
+    /// Granted by gravity.
+    pub gravity: Pos,
+    /// External: brought in by the brush (or a scene's start) with the packets it places.
+    pub external: Pos,
     /// Burned into packets' energy by moving and by halts (off surfaces, and exchanges between packets).
     pub burned: Pos,
-    pub surfaces: Pos,
+    /// Absorbed by surfaces and slate.
+    pub absorbed: Pos,
     pub destroyed: Pos,
     /// What the cells' collision impulses added up to, as packets blended their three cells'
     /// views: nothing where the cells agree.
@@ -390,10 +393,10 @@ impl Default for Ledger {
     fn default() -> Ledger {
         let zero = Pos::new(0.0, 0.0);
         Ledger {
-            granted: zero,
-            added: zero,
+            gravity: zero,
+            external: zero,
             burned: zero,
-            surfaces: zero,
+            absorbed: zero,
             destroyed: zero,
             mediated: zero,
             drift: zero,
@@ -515,14 +518,14 @@ impl Grid {
 
     /// Book the packets cached now as brought in from outside (a scene's start).
     pub fn book_start(&mut self) {
-        self.ledger.added = self.ledger.added + self.momentum();
+        self.ledger.external = self.ledger.external + self.momentum();
     }
 
     /// The books' balance: what they say the packets should hold, less what they hold (drift is
     /// kept phase by phase; this is the long way round, for a look).
     pub fn balance(&self) -> Pos {
         let l = self.ledger;
-        l.granted + l.added - l.burned - l.surfaces - l.destroyed - self.momentum()
+        l.gravity + l.external - l.burned - l.absorbed - l.destroyed - self.momentum()
     }
 
     /// Place a packet from outside the system (a brush), into the cell whose region holds it, if
@@ -534,7 +537,7 @@ impl Grid {
         }
         let p = Packet { phase: self.cells[home].phase, ..p };
         if !is_static(p.mass) {
-            self.ledger.added = self.ledger.added + p.velocity * p.mass;
+            self.ledger.external = self.ledger.external + p.velocity * p.mass;
         }
         self.cells[home].cached.push(p);
         self.stamped += 1;
@@ -941,7 +944,7 @@ impl Grid {
                 let p = &ps[a];
                 let (n, w) = self.weights(p.intention);
                 let Some(k) = n.iter().position(|&c| c == i) else { continue };
-                let pull = self.cells[i].gravity.slope * -w[k];
+                let gravity = self.cells[i].gravity.slope * -w[k];
                 let touching = around
                     .iter()
                     .filter(|&&b| {
@@ -954,7 +957,7 @@ impl Grid {
                     position: p.position,
                     phase: p.phase,
                     weight: w[k],
-                    pull,
+                    gravity,
                     constraint: self.cells[i].boundary,
                     touching,
                     impulse: hits[a].0,
@@ -1110,7 +1113,7 @@ impl Grid {
             let packet = Packet { phase: p.phase + 1, velocity: zero, intention: p.position, ..*p };
             return Stepped { packet, granted: zero, burned: zero, taken: Vec::new(), mediated: zero };
         }
-        let mut pull = zero;
+        let mut gravity = zero;
         let mut impulse = zero;
         let mut spent = 0.0;
         let mut surfaces = Vec::new();
@@ -1119,7 +1122,7 @@ impl Grid {
             // Feedback depends only on the packet's state, so packets in the same state get the
             // same feedback from a cell: take that cell's feedback for this state once.
             if let Some(f) = self.cells[i].feedback.iter().find(|f| f.position == p.position && f.phase == p.phase) {
-                pull = pull + f.pull;
+                gravity = gravity + f.gravity;
                 impulse = impulse + f.impulse * f.weight;
                 spent += f.spent * f.weight;
                 if let Some(s) = f.constraint {
@@ -1135,8 +1138,8 @@ impl Grid {
         let mass = p.mass.max(MASS_FLOOR);
         // Velocity is the joystick: what comes to the packet adds to it, and a swing from one way
         // to the other runs through zero (the packet turning is movement too).
-        let granted = pull * mass;
-        let held = p.velocity + pull + impulse;
+        let granted = gravity * mass;
+        let held = p.velocity + gravity + impulse;
         if self.content(p) {
             // Content: it stays put, holding what came to it; nothing moved, so nothing burns.
             let packet = Packet {
@@ -1220,11 +1223,13 @@ impl Grid {
         Stepped { packet, granted, burned, taken, mediated: impulse * mass }
     }
 
-    /// One phase of the update cycle, for every cell: give feedback, step packets (each takes up
-    /// what other packets transferred to it: any cell can work out every packet's step from what's
-    /// published, so the cell caching a packet knows what its neighbours hand it), then cache; and
-    /// mutate fields (the distance field, from `source`). The packets every cell stepped, in the
-    /// order cached.
+    /// One phase of the update cycle, for every cell: resolve the feedback for each packet it
+    /// caches and set the packet's position, then set its intention; give feedback; cache; and
+    /// mutate fields (the distance field, from `source`). The feedback resolved is the last phase's
+    /// (given again first, for packets the brush placed since). Feedback is keyed by position and
+    /// phase, never by which cell caches a packet, so giving it before or after caching publishes
+    /// the same; it's worked out after caching, where each cell reads the packets around it. The
+    /// packets every cell stepped, in the order cached.
     pub fn pass(&mut self, source: usize) -> Vec<Packet> {
         self.give_feedback();
         let before = self.momentum();
@@ -1269,7 +1274,6 @@ impl Grid {
             c.absorbed += t;
         }
         self.flows = flows;
-        self.mutate_distance(source);
         let dropped = self.cache(&stepped);
         self.destroyed += dropped.len();
         for p in &dropped {
@@ -1278,14 +1282,15 @@ impl Grid {
             }
         }
         let l = &mut self.ledger;
-        l.granted = l.granted + granted;
+        l.gravity = l.gravity + granted;
         l.burned = l.burned + burned;
-        l.surfaces = l.surfaces + surfaces;
+        l.absorbed = l.absorbed + surfaces;
         l.destroyed = l.destroyed + destroyed;
         l.mediated = l.mediated + mediated;
         let after = self.momentum();
         self.ledger.drift = self.ledger.drift + (granted + mediated - burned - surfaces - destroyed) - (after - before);
         self.give_feedback();
+        self.mutate_distance(source);
         stepped
     }
 }
@@ -1446,7 +1451,7 @@ mod tests {
         let p = Packet::new(SAND, Pos::new(3.3, 2.1), Pos::new(0.2, 0.1), 0);
         g.cache(&[p]);
         g.give_feedback();
-        let total = g.cells.iter().flat_map(|c| &c.feedback).fold(Pos::new(0.0, 0.0), |s, f| s + f.pull);
+        let total = g.cells.iter().flat_map(|c| &c.feedback).fold(Pos::new(0.0, 0.0), |s, f| s + f.gravity);
         let expected = g.physics.gravity;
         assert!(total.x.abs() < 1e-5 && (total.y - expected).abs() < 1e-5, "{total:?}");
         assert_eq!(g.cells.iter().filter(|c| !c.feedback.is_empty()).count(), 3);

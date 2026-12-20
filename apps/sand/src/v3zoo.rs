@@ -974,7 +974,7 @@ impl Zoo3 {
                 let r = self.radius(a, p);
                 shapes.circle(ghost, r, rgba(p.colour, 0.2)).outline(s.em(0.05), rgba(p.colour, 0.8));
                 overlay::line(shapes, c, ghost, s.em(0.03), rgba(lit, 0.45));
-                let to = to_screen(a, p.intention + f.pull * IMPULSE_SCALE);
+                let to = to_screen(a, p.intention + f.gravity * IMPULSE_SCALE);
                 overlay::arrow(shapes, ghost, to, s.em(0.08), rgba(0xff8a2a, 1.0));
                 overlay::badge(shapes, from + Vec2::new(-r * 1.4, -r * 1.4), &letter(k), s.em(0.75), Some(lit));
             }
@@ -1328,7 +1328,7 @@ impl Zoo3 {
                                 let to = self.packets.iter().find(|p| p.position == f.position);
                                 let mut chips = vec![format!("{} to {}", self.cell_name(self.cell), letter(k))];
                                 chips.extend(to.map(|p| format!("intends {}", pt(p.intention))));
-                                chips.push(format!("feedback {:.3} down", f.pull.length()));
+                                chips.push(format!("feedback {:.3} down", f.gravity.length()));
                                 chips
                             })
                             .collect(),

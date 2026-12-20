@@ -878,7 +878,7 @@ mod tests {
         }
         println!("sum of heights: phase 500 {:.3}, phase 1000 {:.3}; books {:?}", at[0], at[1], g.ledger);
         assert!((at[1] - at[0]).abs() < 2.0, "{at:?}");
-        assert!(g.ledger.drift.length() < 1e-5 * g.ledger.surfaces.length() + 1e-3, "{:?}", g.ledger);
+        assert!(g.ledger.drift.length() < 1e-5 * g.ledger.absorbed.length() + 1e-3, "{:?}", g.ledger);
     }
 
     #[test]
