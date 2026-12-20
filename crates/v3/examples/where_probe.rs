@@ -24,10 +24,10 @@ fn main() {
                 sc.feed(&mut g, phase);
                 let before: Vec<Packet> = g.packets();
                 let e0: f32 = before.iter().filter(|p| !p.mass.is_infinite()).map(|p| p.energy).sum();
-                let gr0 = g.ledger.granted;
+                let gr0 = g.ledger.gravity;
                 let ps = g.pass(0);
                 let e1: f32 = ps.iter().filter(|p| !p.mass.is_infinite()).map(|p| p.energy).sum();
-                grant += (g.ledger.granted - gr0).length();
+                grant += (g.ledger.gravity - gr0).length();
                 burn += e1 - e0;
 
                 for f in &g.flows {
