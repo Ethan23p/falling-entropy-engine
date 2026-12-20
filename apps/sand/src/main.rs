@@ -134,7 +134,7 @@ impl Config {
         p.capacity = self.capacity.max(1) as usize;
         Settings {
             physics: p,
-            rate: self.rate.max(1.0),
+            rate: self.rate.max(0.1),
             brush_rate: self.brush_rate.max(0) as u32,
             brush_spread: self.brush_spread,
         }
@@ -151,45 +151,49 @@ impl Tunable for Config {
             |c| &mut c.shade,
         );
         s.group("Momentum view (menu: Motion, Flow)")
-            .float("white_at", "Motion: speed drawn white", "cells/phase", 0.05..=2.0, 0.05, |c| &mut c.look.white_at)
+            .float("white_at", "Motion: speed drawn white", "cells/phase", 0.005..=10.0, 0.005, |c| {
+                &mut c.look.white_at
+            })
             .toggle("velocity_lines", "Motion: velocity lines", |c| &mut c.look.velocity_lines)
-            .float("velocity_reach", "Motion: velocity lines reach", "phases", 0.5..=8.0, 0.5, |c| {
+            .float("velocity_reach", "Motion: velocity lines reach", "phases", 0.1..=30.0, 0.1, |c| {
                 &mut c.look.velocity_reach
             })
             .toggle("flow_collisions", "Flow: foreseen collisions (cyan)", |c| &mut c.look.collisions)
             .toggle("flow_surfaces", "Flow: presses into surfaces (amber)", |c| &mut c.look.surfaces)
             .toggle("flow_burn", "Flow: burn (red dots)", |c| &mut c.look.burn)
-            .float("flow_scale", "Flow: arrow length per unit of momentum", "cells", 0.1..=5.0, 0.1, |c| {
+            .float("flow_scale", "Flow: arrow length per unit of momentum", "cells", 0.01..=20.0, 0.01, |c| {
                 &mut c.look.scale
             })
-            .float("flow_most", "Flow: most momentum an arrow shows", "", 0.1..=10.0, 0.1, |c| &mut c.look.most)
-            .float("flow_least", "Flow: least momentum worth drawing", "", 0.0..=1.0, 0.005, |c| &mut c.look.least)
-            .float("flow_width", "Flow: arrow width", "cells", 0.01..=0.3, 0.01, |c| &mut c.look.width)
-            .float("flow_opacity", "Flow: opacity", "", 0.1..=1.0, 0.05, |c| &mut c.look.opacity)
-            .float("flow_burn_size", "Flow: burn dot size", "", 0.05..=1.0, 0.05, |c| &mut c.look.burn_size);
+            .float("flow_most", "Flow: most momentum an arrow shows", "", 0.01..=100.0, 0.01, |c| &mut c.look.most)
+            .float("flow_least", "Flow: least momentum worth drawing", "", 0.0..=5.0, 0.001, |c| &mut c.look.least)
+            .float("flow_width", "Flow: arrow width", "cells", 0.002..=1.0, 0.002, |c| &mut c.look.width)
+            .float("flow_opacity", "Flow: opacity", "", 0.0..=1.0, 0.01, |c| &mut c.look.opacity)
+            .float("flow_burn_size", "Flow: burn dot size", "", 0.01..=3.0, 0.01, |c| &mut c.look.burn_size);
         s.group("Play field")
-            .float("rate", "Phases a second at 1×", "/s", 1.0..=120.0, 1.0, |c| &mut c.rate)
-            .int("brush_rate", "Brush: packets a held touch adds each phase", "", 0..=12, |c| &mut c.brush_rate)
-            .float("brush_spread", "Brush: how far they spread", "cells", 0.0..=3.0, 0.1, |c| &mut c.brush_spread);
+            .float("rate", "Phases a second at 1×", "/s", 0.1..=240.0, 0.1, |c| &mut c.rate)
+            .int("brush_rate", "Brush: packets a held touch adds each phase", "", 0..=50, |c| &mut c.brush_rate)
+            .float("brush_spread", "Brush: how far they spread", "cells", 0.0..=10.0, 0.05, |c| &mut c.brush_spread);
         s.group("Physics (a scene's own values win)")
-            .float("gravity", "Gravity: velocity granted each phase", "", 0.0..=0.5, 0.01, |c| &mut c.gravity)
-            .float("burn", "Burn: drag and friction's master rate", "", 0.0..=1.0, 0.01, |c| &mut c.burn)
-            .float("still", "Contentment: content under this × mass", "", 0.0..=0.5, 0.01, |c| &mut c.still)
-            .float("still_most", "Contentment: at most, for any mass", "", 0.0..=2.0, 0.01, |c| &mut c.still_most)
-            .int("rounds", "Collisions: rounds the cells foresee a phase", "", 0..=12, |c| &mut c.rounds)
-            .int("bets", "Expected positions: times the cells settle their bets", "", 0..=8, |c| &mut c.bets)
-            .int("capacity", "Packets a cell can cache", "", 1..=128, |c| &mut c.capacity);
+            .float("gravity", "Gravity: velocity granted each phase", "", 0.0..=2.0, 0.001, |c| &mut c.gravity)
+            .float("burn", "Burn: drag and friction's master rate", "", 0.0..=10.0, 0.005, |c| &mut c.burn)
+            .float("still", "Contentment: content under this × mass", "", 0.0..=5.0, 0.005, |c| &mut c.still)
+            .float("still_most", "Contentment: at most, for any mass", "", 0.0..=10.0, 0.005, |c| &mut c.still_most)
+            .int("rounds", "Collisions: rounds the cells foresee a phase", "", 0..=64, |c| &mut c.rounds)
+            .int("bets", "Expected positions: times the cells settle their bets", "", 0..=32, |c| &mut c.bets)
+            .int("capacity", "Packets a cell can cache", "", 1..=512, |c| &mut c.capacity);
         s.group("Restitution (off: by mass, the keep)")
             .toggle("surface_keep_on", "Surfaces: set how much comes back", |c| &mut c.surface_keep_on)
-            .float("surface_keep", "Surfaces: share that comes back", "", 0.0..=1.0, 0.05, |c| &mut c.surface_keep)
+            .float("surface_keep", "Surfaces: share that comes back", "", 0.0..=1.0, 0.01, |c| &mut c.surface_keep)
             .toggle("equal_keep_on", "Equal masses: set the restitution", |c| &mut c.equal_keep_on)
-            .float("equal_keep", "Equal masses: restitution", "", 0.0..=1.0, 0.05, |c| &mut c.equal_keep)
+            .float("equal_keep", "Equal masses: restitution", "", 0.0..=1.0, 0.01, |c| &mut c.equal_keep)
             .toggle("unequal_keep_on", "Unequal masses: set the restitution", |c| &mut c.unequal_keep_on)
-            .float("unequal_keep", "Unequal masses: restitution", "", 0.0..=1.0, 0.05, |c| &mut c.unequal_keep);
+            .float("unequal_keep", "Unequal masses: restitution", "", 0.0..=1.0, 0.01, |c| &mut c.unequal_keep);
         s.group("Collisions")
             .toggle("scatter", "Scatter: a strong collision's line swings within a cone", |c| &mut c.scatter)
-            .float("scatter_cone", "Scatter: the cone's half-width", "rad", 0.0..=1.5, 0.05, |c| &mut c.scatter_cone)
-            .float("scatter_at", "Scatter: strength that swings half the cone", "", 0.05..=4.0, 0.05, |c| {
+            .float("scatter_cone", "Scatter: the cone's half-width", "rad", 0.0..=std::f32::consts::PI, 0.01, |c| {
+                &mut c.scatter_cone
+            })
+            .float("scatter_at", "Scatter: strength that swings half the cone", "", 0.001..=20.0, 0.005, |c| {
                 &mut c.scatter_at
             })
             .toggle("disperse_on", "Disperse: some collisions push along a swung line", |c| &mut c.disperse_on)
