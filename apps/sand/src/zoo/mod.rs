@@ -526,7 +526,7 @@ impl Zoo {
             so_far.held = p.momentum * one;
             so_far.entered += p.outcome.entered * one;
             so_far.moved += p.outcome.moving.length() * one;
-            so_far.burned += p.outcome.burned * one;
+            so_far.burned += (p.outcome.turning + p.outcome.dropped) * one;
             so_far.last = p.outcome;
             so_far.one = one;
             Some(so_far)
@@ -1043,6 +1043,7 @@ impl Zoo {
                 row("this phase: gravity grants", text(b.last.granted.y * b.one));
                 row("moving costs", format!("{:.2}", b.last.moving.length() * b.one));
                 row("the boundary pushes back", text(b.last.pushed.y * b.one));
+                row("changing velocity costs", format!("{:.2}", b.last.turning * b.one));
                 row(
                     "so far: put in by gravity",
                     format!(
@@ -1055,10 +1056,13 @@ impl Zoo {
                 );
                 row("counted in", "what gravity grants it in one phase".into());
                 let c = p.constants;
-                let back = 1.0 - c.friction;
                 row(
                     "my placeholders",
-                    format!("moving costs {} of what it holds, the boundary reflects {}", c.drag, num(back)),
+                    format!(
+                        "moving costs {} of what it holds, changing velocity {} of the change",
+                        c.drag,
+                        num(c.friction)
+                    ),
                 );
             }
             One => {
@@ -1126,7 +1130,7 @@ impl Zoo {
                 let now = shown.last().map_or(p, |s| &s.u.physics);
                 let text = match self.selected {
                     Drag => format!("{} of its momentum a phase", now.constants.drag),
-                    Friction => format!("{} of its momentum into the wall", num(now.constants.friction)),
+                    Friction => format!("changing velocity costs {} of the change", num(now.constants.friction)),
                     _ => format!("{} cells per second x mass", num(now.constants.contentment * RATE)),
                 };
                 row("my placeholder", text);
@@ -1137,7 +1141,7 @@ impl Zoo {
                 row("gravity", format!("{} x mass of momentum, each phase", shipped.constants.gravity));
                 row("too dense", format!("{} x mass", num(shipped.constants.dense)));
                 row("drag", format!("{} of its momentum a phase", num(shipped.constants.drag)));
-                row("friction", format!("{} of its momentum into something", num(shipped.constants.friction)));
+                row("friction", format!("changing velocity costs {} of the change", num(shipped.constants.friction)));
                 row("contentment", format!("{} x mass", shipped.constants.contentment));
                 row("these numbers", "are my placeholders".into());
             }

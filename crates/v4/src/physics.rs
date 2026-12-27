@@ -196,8 +196,8 @@ pub struct Constants {
     pub dense: f32,
     /// The efficiency of movement: the share of its momentum a packet spends on a phase's move.
     pub drag: f32,
-    /// The efficiency of transfer between entities: the share of its momentum into something that
-    /// is burned there; the rest is reflected back at it.
+    /// The efficiency of transfer between entities: what changing a velocity costs, as a share of
+    /// the momentum it is changed by. Turning all the way around is a change of twice what it held.
     pub friction: f32,
     /// The dead zone, per unit of mass: a packet slower than this comes to rest.
     pub contentment: f32,
@@ -209,7 +209,7 @@ impl Physics {
     }
 
     pub fn of(space: Space) -> Physics {
-        let constants = Constants { gravity: 0.0033, dense: 0.6, drag: 0.005, friction: 0.4, contentment: 0.0005 };
+        let constants = Constants { gravity: 0.0033, dense: 0.6, drag: 0.005, friction: 0.2, contentment: 0.0005 };
         Physics { space, constants }
     }
 
