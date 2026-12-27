@@ -116,12 +116,7 @@ fn gravity_counts_once_however_many_cells_signal_it() {
     let i = physics.space.region(p.position);
     assert_eq!(u.feedback_for(i, 0).iter().filter(|f| f.impulses.len() == 1).count(), 3);
     u.advance();
-    assert!(
-        (u.packets().next().unwrap().velocity().y
-            - physics.constants.gravity * (1.0 - physics.constants.friction).sqrt())
-        .abs()
-            < 1e-7
-    );
+    assert!((u.packets().next().unwrap().impulse.y - 2.0 * physics.constants.gravity).abs() < 1e-7);
 }
 
 #[test]
@@ -223,7 +218,11 @@ fn momentum_has_an_origin_and_a_destination() {
             let burned = o.turning + o.dropped;
             let sum = b.held() + o.entered - o.moving - burned;
             assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
-            assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0 && o.moving >= 0.0);
+            assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0, "{b:?} to {a:?}");
+            assert!(o.moving > -1e-9, "{b:?} to {a:?}");
+            // An impulse gives by how far the packet actually went along it, and nothing else.
+            assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+            assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
         }
         before = after;
@@ -235,17 +234,21 @@ fn momentum_has_an_origin_and_a_destination() {
 fn momentum_falling_gains_more_than_moving_costs() {
     let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
     let falling = path.iter().take_while(|p| p.outcome.pushed == Pos::default());
-    assert!(falling.skip(1).all(|p| 0.0 < p.outcome.moving && p.outcome.moving < p.outcome.entered));
+    assert!(falling.skip(2).all(|p| 0.0 < p.outcome.moving && p.outcome.moving < p.outcome.entered));
 }
 
 #[test]
-fn momentum_gravity_gives_by_how_far_the_packet_falls() {
+fn momentum_and_position_are_one_statement() {
     let physics = Physics::of(Space::column(7));
     let path = alone(physics, packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
-    let landed = path.iter().position(|p| p.outcome.pushed != Pos::default()).unwrap();
-    let given = |to: usize| path[..to].iter().map(|p| p.outcome.entered).sum::<f32>();
     let weight = 2.0 * physics.constants.gravity;
-    assert!((given(landed) / (weight * path[landed].position.y) - 1.0).abs() < 0.05, "{}", given(landed) / weight);
+    let (mut moved, mut burned) = (0.0, 0.0);
+    for p in &path {
+        moved += p.outcome.moving;
+        burned += p.outcome.turning + p.outcome.dropped;
+        let fallen = (p.held() + moved + burned) / weight;
+        assert!((fallen - p.position.y).abs() < 1e-3, "{fallen} for {p:?}");
+    }
 }
 
 #[test]
@@ -260,29 +263,15 @@ fn momentum_turning_around_pays_for_the_whole_swing() {
 }
 
 #[test]
-fn momentum_rest_is_an_equilibrium_of_tiny_swings() {
+fn momentum_rest_is_an_intention_that_covers_nothing() {
     // By itself, without contentment's dead zone.
     let physics = Physics::of(Space::column(7)).with(|c| c.contentment = 0.0);
     let path = alone(physics, packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
-    let landing = path.iter().map(|p| p.outcome.turning).fold(0.0, f32::max);
     for p in &path[440..] {
-        let o = p.outcome;
-        // Down, turned slightly up, and back down as it was, all smaller than one grant.
-        assert!(o.turned.y < 0.0 && p.momentum.y > 0.0 && p.momentum.y < o.granted.y, "{p:?}");
-        assert!((p.momentum.y - path[439].momentum.y).abs() < 1e-3 * o.granted.y);
-        assert!((p.position.y - 6.5).abs() < 1e-3);
-        // Hardly any movement, so hardly anything given, and all of it goes into the turning.
-        assert!(o.entered < 1e-3 * landing && (o.entered - o.turning).abs() < 1e-3 * o.entered, "{p:?}");
+        assert!(p.intention.y > p.position.y, "it still means to go down: {p:?}");
+        assert!(p.outcome.covered == Pos::default() && p.outcome.entered == 0.0 && p.outcome.moving == 0.0, "{p:?}");
+        assert!(p.velocity().length() < 1e-3 * physics.constants.gravity, "{p:?}");
     }
-}
-
-#[test]
-fn momentum_rest_without_friction_exchanges_nothing() {
-    let physics = frictionless(Physics::of(Space::column(3))).with(|c| c.gravity = 0.0033);
-    // Half a grant down: the boundary turns it to half a grant up, and gravity turns it back.
-    let path = alone(physics, packet(2.0, 0.0, 2.5, 0.0, 0.0033 / 2.0), 200);
-    let fall = 2.0 * 0.0033;
-    assert!(path[1..].iter().all(|p| p.outcome.entered.abs() < 1e-5 * fall && p.position.y > 2.499), "{:?}", path[1]);
 }
 
 /// A packet of `mass` thrown at a cell holding four packets of `into`.

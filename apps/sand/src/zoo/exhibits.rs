@@ -78,7 +78,7 @@ pub const MENU: &[Entry] = &[
         Momentum,
         0,
         "Momentum",
-        "One formula: energy exchanged = push x movement, less what the change in velocity costs. Falling, gravity (blue) gives a lot. At the boundary (red), the swing through zero costs a lot. At rest, both only turn it ever so slightly, so hardly anything is exchanged.",
+        "One formula: what is in its height + held + spent on moving + burned always adds up to the same. Moving down draws energy out of its height, and moving up puts it back. At rest it covers no distance, so gravity gives nothing. The blue ends exactly level with the packet.",
     ),
     e(
         Regions,
@@ -114,7 +114,7 @@ pub const MENU: &[Entry] = &[
         Intend,
         0,
         "Intention",
-        "A packet means to go where its velocity takes it, and the momentum it holds sets that: what it had, plus what its cells just granted. The ring is where it means to be, drawn ten times as far so it shows.",
+        "A packet means to go where its velocity takes it, and the momentum it holds sets that: what it has, plus half of what its cells just pushed it with, since that builds up over the way. The ring is where it means to be, drawn ten times as far so it shows.",
     ),
     e(
         Walls,
@@ -538,12 +538,12 @@ pub fn build(item: Item) -> Stage {
         }
         Pit => pit(),
         Momentum => {
-            // Room on the right for its momentum over time.
-            let s = columns(5, &[("", stacked(&[CYAN]))]);
+            // Room for its energy on the right, and its velocity under that.
+            let s = columns(4, &[("", stacked(&[CYAN]))]);
             let physics = s.panes[0].frames[0].physics.with(|c| c.contentment = 0.0);
             let packets = [mark(packet(CYAN, 0.0, 0.0))];
             let panes = vec![Pane { frames: run(physics, &packets, PLAYED), offset: Pos::default(), caption: "" }];
-            Stage { panes, most: Pos::new(4.7, s.most.y), ..s }
+            Stage { panes, most: Pos::new(4.7, s.most.y + 1.6), ..s }
         }
         One => columns(7, &[("", stacked(&[CYAN]))]),
         ManyColors => columns(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))]),
