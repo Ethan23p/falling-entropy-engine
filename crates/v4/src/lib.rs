@@ -7,8 +7,8 @@
 //! - `physics`: the controller. Space (the lattice, the play field's shape) and the constants.
 //! - `field`: the terrain. A value, a slope and an origin, read by its mode.
 //! - `packet`: the physics bodies, and how one resolves its cells' feedback into its next place.
-//! - `cell`: the environment, and the steps of its update.
-//! - `universe`: every cell, and the phase check that lets them update in any order.
+//! - `cell`: the environment, and its update, worked out from itself and its neighbours alone.
+//! - `universe`: every cell, and which ones are neighbours.
 //!
 //! A packet publishes where it means to go; the cells around it answer with the hard constraints on
 //! the way there and the impulses their fields impose; the packet decides.
@@ -24,7 +24,7 @@ mod universe;
 
 pub use cell::{Cell, Constraint, Feedback, Impulse, Obstruction, STEPS, Step};
 pub use field::{Field, Kind, Mode};
-pub use packet::Packet;
-pub use physics::{Lattice, Physics, ROW, Space};
+pub use packet::{Locale, Packet};
+pub use physics::{Constants, Lattice, Physics, ROW, Space};
 pub use pos::Pos;
 pub use universe::Universe;

@@ -106,7 +106,8 @@ impl Space {
         self.around(i).all(|(r, c)| from.dot(self.lattice.spot(r, c) - self.spot(i)) <= 0.5 + 1e-3)
     }
 
-    /// A packet's locale: the triangle of cells around `p`, nearest first. They are the three
+    /// For looking at the universe from outside, as `region` is: a packet's own locale comes from the
+    /// cell holding it. The locale at `p`: the triangle of cells around `p`, nearest first. They are the three
     /// cells nearest `p`, except past the outermost cells, where the triangle is the nearest one
     /// whose cells are all adjacent: a locale only holds cells that can read each other. In a
     /// column it is the cell holding `p` and the ones above and below it.
@@ -124,7 +125,7 @@ impl Space {
         near
     }
 
-    /// The cell whose region holds `p`: the nearest one (ties by index).
+    /// The cell whose region holds `p`: the nearest one (ties by index). Places the first packets.
     pub fn region(&self, p: Pos) -> usize {
         let height = self.spot(self.len() - 1).y / (self.rows as f32 - 1.0).max(1.0);
         let r = ((p.y / height).floor() as i64).clamp(0, self.rows as i64 - 1);
@@ -156,10 +157,17 @@ impl Space {
     }
 }
 
-/// The controller: space, and the constants.
+/// The controller: space, and the constants. Space is for laying the cells out and for looking at
+/// them; a cell is only ever handed the constants.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Physics {
     pub space: Space,
+    pub constants: Constants,
+}
+
+/// What every cell knows alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Constants {
     /// The gravity field's one value: the velocity it gives a packet each phase, downward.
     pub gravity: f32,
     /// How dense is too dense: the local density a packet can't climb past, per unit of its mass.
@@ -179,9 +187,18 @@ impl Physics {
     }
 
     pub fn of(space: Space) -> Physics {
-        Physics { space, gravity: 0.0033, dense: 0.6, drag: 0.005, friction: 0.4, contentment: 0.0005 }
+        let constants = Constants { gravity: 0.0033, dense: 0.6, drag: 0.005, friction: 0.4, contentment: 0.0005 };
+        Physics { space, constants }
     }
 
+    /// The same space with some constants changed.
+    pub fn with(mut self, change: impl FnOnce(&mut Constants)) -> Physics {
+        change(&mut self.constants);
+        self
+    }
+}
+
+impl Constants {
     /// The local density a packet of `mass` can't climb past.
     pub fn limit(&self, mass: f32) -> f32 {
         self.dense * mass

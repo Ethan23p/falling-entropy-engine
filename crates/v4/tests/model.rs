@@ -30,7 +30,12 @@ fn alone(physics: Physics, start: Packet, phases: usize) -> Vec<Packet> {
 }
 
 fn frictionless(physics: Physics) -> Physics {
-    Physics { gravity: 0.0, drag: 0.0, friction: 0.0, contentment: 0.0, ..physics }
+    physics.with(|c| {
+        c.gravity = 0.0;
+        c.drag = 0.0;
+        c.friction = 0.0;
+        c.contentment = 0.0;
+    })
 }
 
 #[test]
@@ -69,6 +74,8 @@ fn cache_one_cell_per_packet_and_inside_the_field() {
         for (i, c) in u.cells.iter().enumerate() {
             for p in &c.cached {
                 assert_eq!(physics.space.region(p.position), i);
+                let locale = physics.space.locale(p.position);
+                assert!(p.locale.cells().eq(locale.iter().map(|&n| physics.space.spot(n))), "{p:?}");
                 assert_eq!(u.feedback_for(p).len(), 3, "{p:?}");
                 assert!(physics.space.holds(i, p.position), "{p:?}");
             }
@@ -104,9 +111,11 @@ fn boundary_two_sides_met_squarely_send_a_packet_straight_back() {
 fn gravity_counts_once_however_many_cells_signal_it() {
     let physics = Physics::new(6, 6);
     let p = packet(2.0, 2.2, 2.1, 0.0, 0.0);
-    let u = Universe::new(physics, &[p]);
-    assert_eq!(u.feedback_for(&p).iter().filter(|(_, f)| f.impulses.len() == 1).count(), 3);
-    assert!((u.resolve(&p).velocity.y - physics.gravity).abs() < 1e-7);
+    let mut u = Universe::new(physics, &[p]);
+    let p = *u.packets().next().unwrap();
+    assert_eq!(u.feedback_for(&p).iter().filter(|f| f.impulses.len() == 1).count(), 3);
+    u.advance();
+    assert!((u.packets().next().unwrap().velocity.y - physics.constants.gravity).abs() < 1e-7);
 }
 
 #[test]
@@ -119,7 +128,7 @@ fn velocity_persists_with_nothing_in_the_way() {
 
 #[test]
 fn boundary_deflects_and_friction_burns() {
-    let physics = Physics { friction: 0.4, ..frictionless(Physics::new(4, 4)) };
+    let physics = frictionless(Physics::new(4, 4)).with(|c| c.friction = 0.4);
     let path = alone(physics, packet(1.0, 1.0, 1.0, -0.2, 0.0), 30);
     let after = path.last().unwrap();
     assert!((after.velocity.x - 0.12).abs() < 1e-5 && after.energy > 0.0, "{after:?}");

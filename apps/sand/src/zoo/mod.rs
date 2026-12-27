@@ -338,7 +338,7 @@ impl Zoo {
         if l.fields {
             for c in &u.cells {
                 self.draw_fall(shapes, a, w, c.density());
-                if u.physics.gravity > 0.0 {
+                if u.physics.constants.gravity > 0.0 {
                     let foot = at(c.position) + Vec2::new(k * 0.38, 0.0);
                     let reach = Vec2::new(0.0, k * 0.08);
                     overlay::arrow(shapes, foot - reach, foot + reach, k * 0.015, rgba(PULL, 0.7));
@@ -392,7 +392,7 @@ impl Zoo {
     /// Hatches where it is too dense for `p`: past there it can't climb.
     fn draw_too_dense(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, p: &Packet) {
         let (least, most) = w.u.physics.space.extent();
-        let limit = w.u.physics.limit(p.mass);
+        let limit = w.u.physics.constants.limit(p.mass);
         let step = 0.12;
         let count = |d: f32| (d / step) as i32;
         for iy in 0..count(most.y - least.y) {
@@ -956,16 +956,16 @@ impl Zoo {
             }
             Dense | ByMass => {
                 each(&mut row, &|s, q| {
-                    let (here, limit) = (s.u.local_density(q.position), s.u.physics.limit(q.mass));
+                    let (here, limit) = (s.u.local_density(q.position), s.u.physics.constants.limit(q.mass));
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
-                row("my placeholder", format!("too dense = {} x mass", num(p.dense)));
+                row("my placeholder", format!("too dense = {} x mass", num(p.constants.dense)));
             }
             Walls => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity * RATE))),
             Pull => {
                 row(
                     "my placeholder",
-                    format!("every second, {} cells per second faster", num1(p.gravity * RATE * RATE)),
+                    format!("every second, {} cells per second faster", num1(p.constants.gravity * RATE * RATE)),
                 );
             }
             Intend => each(&mut row, &|_, q| format!("moving {} cells per second", pair(q.velocity * RATE))),
@@ -973,20 +973,20 @@ impl Zoo {
                 each(&mut row, &|_, q| format!("{:.1} cells per second", q.velocity.length() * RATE));
                 let now = shown.last().map_or(p, |s| &s.u.physics);
                 let text = match self.selected {
-                    Drag => format!("{} of its velocity a phase", now.drag),
-                    Friction => format!("{} of its velocity into the wall", num(now.friction)),
-                    _ => format!("{} cells per second x mass", num(now.contentment * RATE)),
+                    Drag => format!("{} of its velocity a phase", now.constants.drag),
+                    Friction => format!("{} of its velocity into the wall", num(now.constants.friction)),
+                    _ => format!("{} cells per second x mass", num(now.constants.contentment * RATE)),
                 };
                 row("my placeholder", text);
             }
             Regions | Value | Origin => {}
             Physics_ => {
                 let shipped = Physics::new(p.space.columns, p.space.rows);
-                row("gravity", format!("{} cells per phase, each phase", shipped.gravity));
-                row("too dense", format!("{} x mass", num(shipped.dense)));
-                row("drag", format!("{} of its velocity a phase", num(shipped.drag)));
-                row("friction", format!("{} of its velocity into something", num(shipped.friction)));
-                row("contentment", format!("{} x mass", shipped.contentment));
+                row("gravity", format!("{} cells per phase, each phase", shipped.constants.gravity));
+                row("too dense", format!("{} x mass", num(shipped.constants.dense)));
+                row("drag", format!("{} of its velocity a phase", num(shipped.constants.drag)));
+                row("friction", format!("{} of its velocity into something", num(shipped.constants.friction)));
+                row("contentment", format!("{} x mass", shipped.constants.contentment));
                 row("these numbers", "are my placeholders".into());
             }
             Lattice_ => {
