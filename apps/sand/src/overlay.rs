@@ -1,4 +1,4 @@
-//! Overlays: the small reusable pieces the v3 zoo draws data with, meant to return as targeted
+//! Overlays: the small reusable pieces the zoo draws data with, meant to return as targeted
 //! overlays in the full engine. A visual tag is data pointing at something (a chip on a leader
 //! line); a badge is data directly on something; a region is a field's soft extent.
 
@@ -94,13 +94,4 @@ pub fn chip(shapes: &mut Shapes, left: Vec2, text: &str, size: f32, ink: u32, li
     };
     shapes.text(c, size, text, rgba(ink, 1.0));
     w
-}
-
-/// A details panel's one pointing line: from its subject at `at` to the nearest point of the
-/// panel's edge (the rule from `a` to `b`), with that rule drawn along the edge.
-pub fn pointer(shapes: &mut Shapes, at: Vec2, a: Vec2, b: Vec2, width: f32, color: [f32; 4]) {
-    let d = b - a;
-    let t = if d.length_squared() > 0.0 { ((at - a).dot(d) / d.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
-    line(shapes, at, a + d * t, width, color);
-    line(shapes, a, b, width, color);
 }
