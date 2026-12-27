@@ -24,14 +24,16 @@ pub struct Packet {
     pub mass: f32,
     /// What the position field of the cell caching it reads where the packet is.
     pub position: Pos,
-    /// A vector, like a joystick: magnitude and directionality.
-    pub velocity: Pos,
+    /// What it holds to spend, and which way. Gravity grants it, moving costs it.
+    pub momentum: Pos,
     /// Where it means to be next phase. The cells answer it before it moves.
     pub intention: Pos,
     /// The cells that answer it.
     pub locale: Locale,
-    /// Free-flowing, like heat: the motion it has burned.
+    /// Free-flowing, like heat: the momentum it has burned.
     pub energy: f32,
+    /// What its last update came to.
+    pub outcome: Outcome,
     pub phase: u32,
     /// For telling packets apart, nothing else.
     pub colour: u32,
@@ -40,7 +42,8 @@ pub struct Packet {
 impl Packet {
     pub fn new(mass: f32, position: Pos, velocity: Pos, colour: u32) -> Packet {
         let intention = position + velocity.at_most(FARTHEST);
-        Packet { mass, position, velocity, intention, locale: Locale::default(), energy: 0.0, phase: 0, colour }
+        let (locale, outcome) = Default::default();
+        Packet { mass, position, momentum: velocity * mass, intention, locale, energy: 0.0, outcome, phase: 0, colour }
     }
 
     /// The same packet, read from somewhere its cell is `by` away.
@@ -63,41 +66,75 @@ impl Packet {
         out
     }
 
+    /// How it moves, a vector: magnitude and directionality, like a joystick. The momentum it holds
+    /// sets it, so nothing changes a velocity except momentum gained or spent.
+    pub fn velocity(&self) -> Pos {
+        self.momentum * (1.0 / self.mass)
+    }
+
     /// The packet's part of its cell's update. It moves toward its intention until something stops
-    /// it, deflects off whatever did, takes up its impulses, and sets its next intention.
+    /// it, and what it holds changes only through what `Outcome` lists.
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let stopped = self.stopped_by(feedback);
         next.position = stopped.first().map_or(self.intention, |c| c.point);
 
-        // Drag: the efficiency of movement, for as much of the way as it moved.
+        // Moving costs momentum, for as much of the way as it moved. Drag: the efficiency of movement.
         let path = self.intention.distance(self.position);
         let moved = if path > 0.0 { next.position.distance(self.position) / path } else { 0.0 };
-        next.velocity = next.velocity * (1.0 - constants.drag * moved);
+        let moving = self.momentum * (constants.drag * moved);
+        next.momentum -= moving;
 
-        // Deflect. Several constraints at one point deflect as one, each by how squarely it is met.
-        // Friction: the efficiency of the transfer.
-        let met = stopped.iter().map(|c| c.toward * next.velocity.dot(c.toward).max(0.0));
+        // Whatever stopped it stops all the momentum heading into it, and reflects a share back the
+        // other way: the push is both, so the velocity swings through zero. Friction, the efficiency
+        // of the transfer, burns the rest. Several constraints at one point push as one, each by how
+        // squarely it is met.
+        let met = stopped.iter().map(|c| c.toward * next.momentum.dot(c.toward).max(0.0));
         let toward = met.fold(Pos::default(), |a, b| a + b).unit();
-        next.velocity -= toward * (next.velocity.dot(toward).max(0.0) * (2.0 - constants.friction));
+        let into = next.momentum.dot(toward).max(0.0);
+        let pushed = toward * -(into * (2.0 - constants.friction));
+        let arrived = next.momentum.length();
+        next.momentum += pushed;
+        let mut burned = (arrived - next.momentum.length()).max(0.0);
 
         // Impulses: each kind once, however many cells signal it.
+        let left = next.momentum.length();
+        let mut granted = Pos::default();
         let all: Vec<&Impulse> = feedback.iter().flat_map(|f| &f.impulses).collect();
         for (n, i) in all.iter().enumerate() {
             if !all[..n].iter().any(|o| o.kind == i.kind) {
-                next.velocity += i.velocity;
+                granted += i.momentum;
             }
         }
+        next.momentum += granted;
+        let entered = next.momentum.length() - left;
 
         // Contentment: in the dead zone, the magnitude reverts to zero.
-        if next.velocity.length() < constants.contentment * self.mass {
-            next.velocity = Pos::default();
+        if next.velocity().length() < constants.contentment * self.mass {
+            burned += next.momentum.length();
+            next.momentum = Pos::default();
         }
 
-        let motion = |v: Pos| 0.5 * self.mass * v.dot(v);
-        next.energy += (motion(self.velocity) - motion(next.velocity)).max(0.0);
-        next.intention = next.position + next.velocity.at_most(FARTHEST);
+        next.energy += burned;
+        next.outcome = Outcome { granted, entered, moving, pushed, burned };
+        next.intention = next.position + next.velocity().at_most(FARTHEST);
         next.phase += 1;
         next
     }
+}
+
+/// Where a packet's momentum came from and went in its last update.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Outcome {
+    /// What the impulses granted: gravity's, every phase.
+    pub granted: Pos,
+    /// How much more the packet held for it. Less than granted, or below zero, where the grant went
+    /// against the way the packet was heading.
+    pub entered: f32,
+    /// Spent on moving: it became movement, and is gone.
+    pub moving: Pos,
+    /// What whatever was in the way pushed back with.
+    pub pushed: Pos,
+    /// Burned into energy, by friction or contentment.
+    pub burned: f32,
 }

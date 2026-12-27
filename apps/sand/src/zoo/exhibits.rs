@@ -23,6 +23,7 @@ const MARK: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
+    Momentum,
     Regions,
     Value,
     Origin,
@@ -74,6 +75,12 @@ const fn e(item: Item, depth: u8, name: &'static str, note: &'static str) -> Ent
 
 pub const MENU: &[Entry] = &[
     e(
+        Momentum,
+        0,
+        "Momentum",
+        "Gravity (blue) grants momentum every phase, and moving spends some. The boundary (red) stops what the packet holds and reflects a share, so it passes zero and heads up. Ideal: lower bounces, then rest, where the boundary gives back what gravity grants.",
+    ),
+    e(
         Regions,
         0,
         "Cells and their regions",
@@ -107,7 +114,7 @@ pub const MENU: &[Entry] = &[
         Intend,
         0,
         "Intention",
-        "A packet means to go where its velocity takes it: what it had, plus what its cells just gave it. The ring is where it means to be, drawn ten times as far so it shows.",
+        "A packet means to go where its velocity takes it, and the momentum it holds sets that: what it had, plus what its cells just granted. The ring is where it means to be, drawn ten times as far so it shows.",
     ),
     e(
         Walls,
@@ -131,13 +138,13 @@ pub const MENU: &[Entry] = &[
         Drag,
         0,
         "Drag",
-        "The efficiency of movement. Moving burns a little velocity: the lower packet has drag, the upper one doesn't. Stronger here than in the full scenes.",
+        "The efficiency of movement. Moving costs a little of the momentum a packet holds: the lower packet has drag, the upper one doesn't. Stronger here than in the full scenes.",
     ),
     e(
         Friction,
         0,
         "Friction",
-        "The efficiency of transfer. Deflecting burns some of the velocity: the lower packet has friction, the upper one doesn't.",
+        "The efficiency of transfer. What is in the way reflects some of the momentum and burns the rest: the lower packet has friction, the upper one doesn't.",
     ),
     e(
         Contentment,
@@ -273,6 +280,7 @@ pub const MENU: &[Entry] = &[
 /// Where an experiment comes from in Ethan's own words.
 pub fn source(item: Item) -> Option<&'static str> {
     let text = match item {
+        Momentum => "your messages here, Dec 27",
         Regions => "board, a cell's live state: cached packets",
         Value => "board, local density: sum of each packets' mass",
         Origin => "board, local density: find center of mass (origin)",
@@ -529,6 +537,14 @@ pub fn build(item: Item) -> Stage {
             )
         }
         Pit => pit(),
+        Momentum => {
+            // Room on the right for its momentum over time.
+            let s = columns(5, &[("", stacked(&[CYAN]))]);
+            let physics = s.panes[0].frames[0].physics.with(|c| c.contentment = 0.0);
+            let packets = [mark(packet(CYAN, 0.0, 0.0))];
+            let panes = vec![Pane { frames: run(physics, &packets, PLAYED), offset: Pos::default(), caption: "" }];
+            Stage { panes, most: Pos::new(4.7, s.most.y), ..s }
+        }
         One => columns(7, &[("", stacked(&[CYAN]))]),
         ManyColors => columns(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))]),
         TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))]),
@@ -608,7 +624,7 @@ mod tests {
         let end = |pane: &Pane, k: usize| pane.frames[k].packets().find(is_subject).unwrap();
         assert!((0..PLAYED).all(|k| end(&stage.panes[0], k).position.x < 3.0));
         let passed = end(&stage.panes[1], 300);
-        assert!(passed.position.x > 4.0 && passed.velocity.x > 0.0 && passed.velocity.y == 0.0, "{passed:?}");
+        assert!(passed.position.x > 4.0 && passed.velocity().x > 0.0 && passed.velocity().y == 0.0, "{passed:?}");
     }
 
     /// Most of the time some cell holds two, so that the sum and the center of mass show.
