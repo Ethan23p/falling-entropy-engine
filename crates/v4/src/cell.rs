@@ -10,8 +10,6 @@ use std::cmp::Ordering;
 pub enum Step {
     /// Update the cached packets from their feedback, and publish them.
     Packets,
-    /// Pass on what bounced off its field to the packets that made it.
-    Exchange,
     /// Cache the packets in the region, whichever neighbour published them.
     Cache,
     /// Publish new feedback for each packet in the cell's field.
@@ -20,7 +18,7 @@ pub enum Step {
     Fields,
 }
 
-pub const STEPS: [Step; 5] = [Step::Packets, Step::Exchange, Step::Cache, Step::Feedback, Step::Fields];
+pub const STEPS: [Step; 4] = [Step::Packets, Step::Cache, Step::Feedback, Step::Fields];
 
 /// A cell next to another, and the way there: a constant of the lattice, the same for every cell.
 #[derive(Clone, Copy)]
@@ -88,7 +86,6 @@ impl Cell {
         }
         let mut next = match STEPS[self.step] {
             Step::Packets => self.update_packets(neighbours, constants),
-            Step::Exchange => self.exchange(neighbours),
             Step::Cache => self.cache_packets(neighbours),
             Step::Feedback => self.publish_feedback(neighbours, constants),
             Step::Fields => self.update_fields(),
@@ -116,15 +113,17 @@ impl Cell {
         Cell { moved: self.cached.iter().map(resolve).collect(), ..self.clone() }
     }
 
-    /// What the cells of a cached packet's locale published for it, read from here.
+    /// What the cells of a cached packet's locale published for it, read from here. The cell it just
+    /// left has an answer for it too, if something bounced off the field it was part of there.
     pub fn feedback_for(&self, neighbours: &[Neighbour], packet: &Packet) -> Vec<Feedback> {
-        let read = |way: Pos| {
-            let cell = self.read(neighbours, way)?;
+        let read = |n: Neighbour| {
             // To that cell, the packet is in the cell the opposite way.
-            let answer = cell.feedback.iter().find(|f| f.from == way * -1.0 && f.packet == *packet)?;
-            Some(answer.shifted(way))
+            let answer = n.cell.feedback.iter().find(|f| f.from == n.way * -1.0 && f.packet == *packet)?;
+            Some(answer.shifted(n.way))
         };
-        packet.locale.cells().filter_map(read).collect()
+        let around = packet.locale.cells().filter_map(|way| self.and(neighbours).find(|n| n.way == way));
+        let left = self.and(neighbours).filter(|n| packet.locale.cells().all(|way| way != n.way));
+        around.chain(left).filter_map(read).collect()
     }
 
     /// Caches the packets positioned in this cell's region, out of what it and its neighbours
@@ -144,11 +143,8 @@ impl Cell {
     ///
     /// Two fields can meet with packets of both bouncing at once. That is one exchange, published from
     /// both sides, so it counts once: the greater of the two, less what the packet already did itself.
-    fn exchange(&self, neighbours: &[Neighbour]) -> Cell {
-        let mut moved = self.moved.clone();
-        for p in &mut moved {
-            p.passed = Pos::default();
-        }
+    fn pass_on(&self, neighbours: &[Neighbour]) -> Vec<Pos> {
+        let mut passed = vec![Pos::default(); self.moved.len()];
         for n in self.and(neighbours) {
             let own = n.way == Pos::default();
             for (k, p) in n.cell.moved.iter().enumerate() {
@@ -162,11 +158,20 @@ impl Cell {
                     } else {
                         went * -1.0
                     };
-                    moved[q].passed += once + went;
+                    passed[q] += once + went;
                 }
             }
         }
-        Cell { moved, ..self.clone() }
+        passed
+    }
+
+    /// Which of the packets this cell just published is the one that the cell `way` caches as `packet`.
+    fn published(&self, way: Pos, packet: &Packet) -> Option<usize> {
+        let seen = self.position().pair(way * -1.0);
+        self.moved.iter().position(|p| {
+            let p = p.shifted(seen);
+            Packet { locale: packet.locale, bounces: packet.bounces, ..p } == *packet
+        })
     }
 
     /// The way from this cell to the one whose region `p` is in: itself, or a neighbour. Everyone
@@ -188,17 +193,31 @@ impl Cell {
         Packet { locale: Locale([Some(Pos::default()), second, third]), bounces: Default::default(), ..*p }
     }
 
-    /// Feedback for every packet that has this cell in its locale.
+    /// Feedback for every packet that has this cell in its locale, and for those that were part of its
+    /// field when something bounced off it.
     pub fn publish_feedback(&self, neighbours: &[Neighbour], constants: &Constants) -> Cell {
-        let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().map(move |p| (n, p)));
-        let asking = around.filter(|(n, p)| p.locale.cells().any(|way| way == n.way * -1.0));
-        let answer = |(n, p): (Neighbour, &Packet)| Feedback {
-            from: n.way,
-            packet: *p,
-            slide: if n.way == Pos::default() { self.slide(neighbours, p, constants) } else { None },
-            ..self.feedback(neighbours, &self.sees(&n, p), constants)
+        let passed = if constants.transfer { self.pass_on(neighbours) } else { Vec::new() };
+        let owed = |n: &Neighbour, p: &Packet| {
+            let some = passed.iter().any(|by| *by != Pos::default());
+            some.then(|| self.published(n.way, p)).flatten().map_or(Pos::default(), |k| passed[k])
         };
-        Cell { feedback: asking.map(answer).collect(), ..self.clone() }
+        // Its field's packets as one, moving as they will with what this cell passes on to them.
+        let here = Neighbour { way: Pos::default(), cell: self };
+        let all = self.cached.iter().fold(Body::default(), |all, p| all.with(p, owed(&here, p), 1.0));
+        let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().map(move |p| (n, p)));
+        let answer = |(n, p): (Neighbour, &Packet)| {
+            let (passed, own) = (owed(&n, p), n.way == Pos::default());
+            if !p.locale.cells().any(|way| way == n.way * -1.0) {
+                let left = || Feedback { from: n.way, packet: *p, passed, ..Feedback::default() };
+                return (passed != Pos::default()).then(left);
+            }
+            let slide = if own { self.slide(neighbours, p, constants) } else { None };
+            // A packet meets the others in its cell's field, not itself.
+            let body = constants.transfer.then(|| if own { all.with(p, passed, -1.0) } else { all });
+            let rest = self.feedback(neighbours, &self.sees(&n, p), constants);
+            Some(Feedback { from: n.way, packet: *p, slide, body, passed, ..rest })
+        };
+        Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
     }
 
     /// Feedback for a packet, positioned from here.
@@ -211,7 +230,7 @@ impl Cell {
         let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
         let impulses =
             gravity.map(|f| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) }).collect();
-        Feedback { from: Pos::default(), packet: *packet, constraints, slide: None, impulses }
+        Feedback { constraints, impulses, ..Feedback::default() }
     }
 
     /// How a packet in this cell's region goes on from where it is stopped. An obstruction refuses
@@ -267,7 +286,6 @@ impl Cell {
                 }
                 let point = packet.position + path * clear;
                 let rises = |&(cell, field): &(Pos, Field)| {
-                    let body = self.read(neighbours, cell).map(|c| c.body(cell, packet)).unwrap_or_default();
                     let toward = (field.origin - point).unit();
                     let rising = field.at(point + path * (blocked - clear)) > 0.0 && toward.dot(path) > 0.0;
                     rising.then_some(Constraint {
@@ -275,7 +293,6 @@ impl Cell {
                         point,
                         toward,
                         along: clear,
-                        body: constants.transfer.then_some(body),
                     })
                 };
                 return known.iter().filter_map(rises).collect();
@@ -283,21 +300,6 @@ impl Cell {
             before = here;
         }
         Vec::new()
-    }
-
-    /// The packets in this cell's region as one body, as a packet meets it that sees this cell `way`
-    /// from its own: without itself, where it is one of them.
-    fn body(&self, way: Pos, packet: &Packet) -> Body {
-        let mut body = Body::default();
-        for p in &self.cached {
-            body.mass += p.mass;
-            body.momentum += p.momentum + p.passed;
-        }
-        if packet.locale.0[0].is_some_and(|home| home.distance(way) < 1e-3) {
-            body.mass -= packet.mass;
-            body.momentum = body.momentum - packet.momentum - packet.passed;
-        }
-        if body.mass > 1e-3 { body } else { Body::default() }
     }
 
     fn update_fields(&self) -> Cell {
@@ -342,7 +344,7 @@ fn boundary(field: &Field, packet: &Packet) -> Option<Constraint> {
     }
     let along = ((1.0 - from) / (to - from)).clamp(0.0, 1.0);
     let point = packet.position + (packet.intention - packet.position) * along;
-    Some(Constraint { obstruction: Obstruction::Boundary, point, toward: field.rises, along, body: None })
+    Some(Constraint { obstruction: Obstruction::Boundary, point, toward: field.rises, along })
 }
 
 /// The hard constraints that hold: every one at the first point on the trajectory where any does.
@@ -362,14 +364,21 @@ pub(crate) fn first_met(all: impl Iterator<Item = Constraint>) -> Vec<Constraint
 /// What a cell tells one packet: every obstruction it finds on the packet's trajectory, and every
 /// impulse, positioned from the cell that says it. Packets have no identity: the entry carries the
 /// published state it answers and the way to the cell that published it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feedback {
+    /// The way to the cell that says it.
+    pub by: Pos,
     pub from: Pos,
     pub packet: Packet,
     pub constraints: Vec<Constraint>,
     /// From the cell caching it: how it goes on along what stops it.
     pub slide: Option<Slide>,
     pub impulses: Vec<Impulse>,
+    /// What this cell's density field stands for: the packets making it. None if it stands as firm as
+    /// a boundary.
+    pub body: Option<Body>,
+    /// Momentum left with this cell's field by what bounced off it, for this packet's part in it.
+    pub passed: Pos,
 }
 
 impl Feedback {
@@ -381,7 +390,7 @@ impl Feedback {
             .slide
             .as_ref()
             .map(|s| Slide { to: s.to + by, stopped: s.stopped.iter().map(|c| c.shifted(by)).collect() });
-        Feedback { from: self.from + by, constraints, slide, ..self.clone() }
+        Feedback { by: self.by + by, from: self.from + by, constraints, slide, ..self.clone() }
     }
 
     /// The answer of a cell at `position`, with its packet, on the play field.
@@ -408,8 +417,6 @@ pub struct Constraint {
     pub toward: Pos,
     /// How far along the trajectory the point is, 0 to 1.
     pub along: f32,
-    /// What it stands for: the packets making a density field, or nothing that could budge.
-    pub body: Option<Body>,
 }
 
 /// The packets making a cell's density field, taken as one.
@@ -418,6 +425,15 @@ pub struct Body {
     pub mass: f32,
     /// Their momentum, together.
     pub momentum: Pos,
+}
+
+impl Body {
+    /// With this packet in it, or without it, and with what is being passed on to it.
+    fn with(self, packet: &Packet, passed: Pos, sign: f32) -> Body {
+        let mass = self.mass + packet.mass * sign;
+        let momentum = self.momentum + (packet.momentum + passed) * sign;
+        if mass > 1e-3 { Body { mass, momentum } } else { Body::default() }
+    }
 }
 
 impl Constraint {

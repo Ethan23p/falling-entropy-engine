@@ -775,18 +775,18 @@ impl Zoo {
                 tag(shapes, at(here) + Vec2::new(0.0, k * 0.12), text, k * 0.24, ink);
             }
             Update => match self.notch {
-                3 => {
+                2 => {
                     for p in &cell.cached {
                         ring(shapes, at(p.position), k * 0.32, rgba(CELL, 1.0), k * 0.03);
                     }
                 }
-                4 => {
+                3 => {
                     for f in &cell.feedback {
                         overlay::arrow(shapes, at(here), at(f.packet.position), k * 0.025, rgba(CELL, 0.9));
                     }
                 }
-                5 => self.draw_fall(shapes, a, w, cell.density()),
-                1 | 2 => {
+                4 => self.draw_fall(shapes, a, w, cell.density()),
+                1 => {
                     // Updated, but still in the cell that held them: where each one went.
                     for (p, m) in cell.cached.iter().zip(&cell.moved) {
                         self.draw_packet(shapes, a, w.offset, m, 0.6);
@@ -1201,8 +1201,10 @@ impl Zoo {
             }
             Passing | PassingFew => {
                 for (s, pane) in shown.iter().zip(&self.stage.panes) {
-                    let across =
-                        pane.frames[self.notch].packets().map(|q| q.momentum.x + q.passed.x).sum::<f32>() * RATE;
+                    // What a cell passes on is on its way until the packet takes it up.
+                    let now = &pane.frames[self.notch];
+                    let owed = now.cells.iter().flat_map(|c| &c.feedback).map(|f| f.passed.x);
+                    let across = now.packets().map(|q| q.momentum.x).chain(owed).sum::<f32>() * RATE;
                     let mut all: Vec<Packet> = s.u.packets().copied().collect();
                     all.sort_by_key(|q| !is_subject(q));
                     let each = all.iter().map(|q| format!("{:.2}", q.velocity().x * RATE)).collect::<Vec<_>>();
