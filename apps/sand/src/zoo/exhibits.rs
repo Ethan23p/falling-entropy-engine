@@ -155,7 +155,7 @@ pub const MENU: &[Entry] = &[
         Passing,
         0,
         "Passing motion on",
-        "A packet bounces off a field and publishes what it left there (red). The field's cell puts that in its feedback to the packets making the field, and they take it up one phase later (green). A field gives way by its mass. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. None of the motion is lost.",
+        "A packet bounces off a field and publishes what it left there (red). The field's cell puts that in its feedback to the packets making the field, and they take it up one phase later (green). The heavier a field is, the less it moves when something bounces off it. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. None of the motion is lost.",
     ),
     e(
         PassingFew,
