@@ -22,9 +22,14 @@ const CYAN_INK: u32 = 0x3cc8e0;
 const MARK: u32 = 1;
 
 /// Something to look at: one universe, and what is drawn over it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Pool,
+    Cradle,
+    OneColumn,
+    FiveColors,
+    TwoColors,
+    ThreeCells,
     Momentum,
     Floorless,
     Slant,
@@ -57,10 +62,118 @@ pub struct View {
     pub item: Item,
     pub label: &'static str,
     pub note: &'static str,
+    /// What can be tuned about it.
+    pub dials: &'static [Dial],
 }
 
-const fn v(item: Item, label: &'static str, note: &'static str) -> View {
-    View { item, label, note }
+const fn v(item: Item, label: &'static str, note: &'static str, dials: &'static [Dial]) -> View {
+    View { item, label, note, dials }
+}
+
+/// Something about an exhibit that can be tuned: what it sets, and the options, each with its value.
+pub struct Dial {
+    pub sets: Set,
+    pub name: &'static str,
+    pub options: &'static [(&'static str, f32)],
+    /// The option it opens on.
+    pub opens: usize,
+}
+
+/// What a dial sets: one of the constants, or how the exhibit starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Set {
+    Gravity,
+    Drag,
+    Friction,
+    Contentment,
+    /// Per unit of the packet's mass if above 0, or the same for every packet, its value negated.
+    Dense,
+    Transfer,
+    /// The mass of the outlined packet, and of the others.
+    Mass,
+    Others,
+    /// How fast the outlined packet starts, in cells per second.
+    Speed,
+    Count,
+    Apart,
+    Floor,
+    Size,
+    /// How fast it plays, as a share of the usual.
+    Pace,
+}
+
+const fn d(sets: Set, name: &'static str, options: &'static [(&'static str, f32)], opens: usize) -> Dial {
+    Dial { sets, name, options, opens }
+}
+
+const GRAVITY: Dial = d(Set::Gravity, "gravity", &[("0.0017", 0.00165), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1);
+const DRAG: Dial = d(Set::Drag, "drag", &[("0", 0.0), ("0.005", 0.005), ("0.02", 0.02)], 1);
+const FRICTION: Dial = d(Set::Friction, "friction", &[("0", 0.0), ("0.16", 0.16), ("0.4", 0.4)], 1);
+const CONTENT: &[(&str, f32)] = &[("off", 0.0), ("0.0005 x mass", 0.0005), ("0.002 x mass", 0.002)];
+const CONTENTMENT: Dial = d(Set::Contentment, "contentment", CONTENT, 1);
+const RESTLESS: Dial = d(Set::Contentment, "contentment", CONTENT, 0);
+const LIMITS: &[(&str, f32)] = &[
+    ("0.4 x mass", 0.4),
+    ("0.6 x mass", 0.6),
+    ("1 for all", -1.0),
+    ("1.5 for all", -1.5),
+    ("2 for all", -2.0),
+    ("3 for all", -3.0),
+];
+const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 1);
+const DENSE_FOR_ALL: Dial = d(Set::Dense, "too dense above", LIMITS, 2);
+const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
+const FIRM: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 1);
+const MASSES: &[(&str, f32)] = &[("1", YELLOW), ("2", CYAN), ("3", GREEN), ("4", PINK), ("5", VIOLET)];
+const fn mass(opens: usize) -> Dial {
+    d(Set::Mass, "mass of the outlined packet", MASSES, opens)
+}
+const fn others(opens: usize) -> Dial {
+    d(Set::Others, "mass of the others", MASSES, opens)
+}
+const fn speed(options: &'static [(&'static str, f32)]) -> Dial {
+    d(Set::Speed, "coming in at, cells per second", options, 1)
+}
+const NO_FRICTION: Dial = d(Set::Friction, "friction", FRICTION.options, 0);
+const FALLS: &[Dial] = &[mass(1), GRAVITY, DRAG, FRICTION, RESTLESS];
+const ALONE: &[Dial] = &[GRAVITY, DRAG, FRICTION, CONTENTMENT];
+const COLUMN: &[Dial] = &[DENSE, TRANSFER, GRAVITY, DRAG, FRICTION, CONTENTMENT];
+
+/// The options picked for a view's dials, in order.
+pub struct Picked<'a> {
+    pub dials: &'static [Dial],
+    pub picks: &'a [usize],
+}
+
+impl Picked<'_> {
+    /// What the dial for `sets` is on, if the view has one.
+    fn find(&self, sets: Set) -> Option<f32> {
+        let k = self.dials.iter().position(|d| d.sets == sets)?;
+        Some(self.dials[k].options[self.picks[k]].1)
+    }
+
+    fn get(&self, sets: Set) -> f32 {
+        self.find(sets).unwrap_or_else(|| panic!("no dial for {sets:?}"))
+    }
+
+    fn on(&self, sets: Set) -> bool {
+        self.get(sets) != 0.0
+    }
+
+    /// The physics with every constant that there is a dial for set to what the dial says.
+    fn tune(&self, physics: Physics) -> Physics {
+        physics.with(|c| {
+            let set = |to: &mut f32, sets| *to = self.find(sets).unwrap_or(*to);
+            set(&mut c.gravity, Set::Gravity);
+            set(&mut c.drag, Set::Drag);
+            set(&mut c.friction, Set::Friction);
+            set(&mut c.contentment, Set::Contentment);
+            if let Some(limit) = self.find(Set::Dense) {
+                (c.dense, c.by_mass) = (limit.abs(), limit > 0.0);
+            }
+            c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
+        })
+    }
 }
 
 const fn e(heading: &'static str, name: &'static str, views: &'static [View]) -> Exhibit {
@@ -80,7 +193,72 @@ pub const MENU: &[Exhibit] = &[
             Pool,
             "",
             "Every rule at once. What to look for: do they all come to rest, and does each have room of its own? A red ring marks packets that share a spot.",
+            &[
+                d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
+                DENSE,
+                TRANSFER,
+                CONTENTMENT,
+                d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
+                d(Set::Floor, "floor", &[("points", 0.0), ("flat", 1.0)], 0),
+                d(Set::Size, "size", &[("25 packets", 0.0), ("150 packets", 1.0)], 0),
+                GRAVITY,
+                DRAG,
+                FRICTION,
+            ],
         )],
+    ),
+    e(
+        MANY,
+        "Newton's cradle",
+        &[v(
+            Cradle,
+            "",
+            "A row at rest on the floor, and one packet coming in. What to look for: does the push travel through the row, so that the last one leaves and the others stay? Red is what a packet leaves with a field, green is what that field's cell passes on.",
+            &[
+                others(4),
+                mass(4),
+                speed(&[("3", 3.0), ("6", 6.0), ("9", 9.0)]),
+                DENSE_FOR_ALL,
+                TRANSFER,
+                d(Set::Count, "packets in the row", &[("1", 1.0), ("2", 2.0), ("4", 4.0), ("5", 5.0)], 2),
+                d(Set::Apart, "apart, in cells", &[("0.5", 0.5), ("1", 1.0)], 1),
+                d(Set::Gravity, "gravity", &[("0", 0.0), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1),
+                DRAG,
+                FRICTION,
+                CONTENTMENT,
+                d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),
+            ],
+        )],
+    ),
+    e(
+        MANY,
+        "Column",
+        &[
+            v(
+                OneColumn,
+                "one packet",
+                "Every rule, for one packet. It should bounce lower each time and come to rest.",
+                ALONE,
+            ),
+            v(
+                TwoColors,
+                "two colors",
+                "Pink (mass 4) and cyan (mass 2), taking turns. What to look for: does each come to rest with room of its own?",
+                COLUMN,
+            ),
+            v(
+                FiveColors,
+                "five colors",
+                "All five masses, out of order. What to look for: where does each one come to rest?",
+                COLUMN,
+            ),
+            v(
+                ThreeCells,
+                "three cells",
+                "One pink, two cyan and one yellow, from two starts. The ideal is the same end from both: pink at the bottom, cyan in the middle, yellow on top.",
+                COLUMN,
+            ),
+        ],
     ),
     e(
         ONE,
@@ -90,16 +268,19 @@ pub const MENU: &[Exhibit] = &[
                 Momentum,
                 "level floor",
                 "Falling gains momentum and rising gives it back. When something is in the way, momentum converts into a change of direction, with movement (a bounce) or without it (rest). The four colors always add up to the same height, and the blue ends level with the packet.",
+                FALLS,
             ),
             v(
                 Floorless,
                 "floor taken away",
                 "At rest a packet still means to go down, every phase. So when the floor goes, at 4.5 seconds, it falls at once.",
+                FALLS,
             ),
             v(
                 Slant,
                 "slanted floor",
                 "A surface refuses only the part of the movement heading into it (red) and turns that part around. The rest is travel along it, so the packet hops and runs downhill.",
+                FALLS,
             ),
         ],
     ),
@@ -110,22 +291,38 @@ pub const MENU: &[Exhibit] = &[
             Intend,
             "",
             "Where the packet means to be next phase: where its velocity takes it, plus half of gravity's push, since that builds up on the way. The ring shows it, drawn ten times as far.",
+            &[d(Set::Gravity, "gravity", &[("0", 0.0), ("0.0006", 0.0006), ("0.0012", 0.0012)], 1)],
         )],
     ),
     e(
         ONE,
         "Slowing down",
         &[
-            v(Drag, "drag", "Travel costs a little momentum. The lower packet has drag, the upper one doesn't."),
+            v(
+                Drag,
+                "drag",
+                "Travel costs a little momentum. The lower packet has drag, the upper one doesn't.",
+                &[d(Set::Drag, "drag", &[("0.005", 0.005), ("0.012", 0.012), ("0.03", 0.03)], 1)],
+            ),
             v(
                 Friction,
                 "friction",
                 "A change in velocity costs momentum, the most for turning around. The lower packet pays for it, the upper one doesn't.",
+                &[d(Set::Friction, "friction", &[("0.05", 0.05), ("0.16", 0.16), ("0.4", 0.4)], 1)],
             ),
             v(
                 Contentment,
                 "contentment",
                 "Prevents jittering: below a small speed, a packet's velocity goes to zero. The heavier the packet, the sooner.",
+                &[
+                    d(
+                        Set::Contentment,
+                        "contentment",
+                        &[("0.0008 x mass", 0.0008), ("0.0016 x mass", 0.0016), ("0.0032 x mass", 0.0032)],
+                        1,
+                    ),
+                    d(Set::Drag, "drag", &[("0.005", 0.005), ("0.012", 0.012), ("0.03", 0.03)], 1),
+                ],
             ),
         ],
     ),
@@ -136,6 +333,7 @@ pub const MENU: &[Exhibit] = &[
             Regions,
             "",
             "Each hexagon is a cell, lit while there are packets in its region. A cell reads only itself and its neighbors, and writes only itself.",
+            &[],
         )],
     ),
     e(
@@ -146,11 +344,13 @@ pub const MENU: &[Exhibit] = &[
                 Density,
                 "of a cell",
                 "A cell's packets make one field together. Its value is their mass added up (the number). Its origin is their center of mass (the cross), and it fades to 0 one cell away from there.",
+                &[mass(3)],
             ),
             v(
                 Local,
                 "at a packet",
                 "The density at any point is the average of the three nearest cells' fields there. The lines show what each of them reads at the outlined packet.",
+                &[mass(0)],
             ),
         ],
     ),
@@ -161,6 +361,7 @@ pub const MENU: &[Exhibit] = &[
             Pull,
             "",
             "One value and one direction, the same in every cell. A packet counts it once, and every mass falls the same.",
+            &[d(Set::Gravity, "gravity", &[("0", 0.0), ("0.00033", 0.00033), ("0.00066", 0.00066)], 1)],
         )],
     ),
     e(
@@ -170,6 +371,7 @@ pub const MENU: &[Exhibit] = &[
             Walls,
             "",
             "Every side of a cell with no neighbor is a wall. The packet stops where it meets one (the red line) and bounces off.",
+            &[d(Set::Drag, "drag", DRAG.options, 0), d(Set::Friction, "friction", FRICTION.options, 0)],
         )],
     ),
     e(
@@ -180,11 +382,13 @@ pub const MENU: &[Exhibit] = &[
                 Dense,
                 "a crowd",
                 "Yellow meets the field that four pink packets make. Where that is too dense for yellow (hatched), it can't go farther in and turns away.",
+                &[DENSE, mass(0), others(3), FIRM],
             ),
             v(
                 ByMass,
                 "by mass",
-                "The heavier a packet, the denser the space it can enter. Yellow turns back from the same cyan pair that violet goes straight through.",
+                "With a too-dense point that goes by mass, yellow turns back from the same cyan pair that violet goes straight through. With one point for all, the density alone decides.",
+                &[DENSE, others(1), FIRM],
             ),
         ],
     ),
@@ -196,11 +400,13 @@ pub const MENU: &[Exhibit] = &[
                 Passing,
                 "into one",
                 "A packet leaves momentum with the field it bounces off (red). One phase later that field's cell passes it to the packets making the field (green). Two alike trade places: one stops, the other goes on.",
+                &[DENSE, NO_FRICTION],
             ),
             v(
                 PassingFew,
                 "into three",
                 "The cell shares what was left with it by mass, so the three move off together, and the field with them.",
+                &[DENSE, mass(1), others(1), NO_FRICTION],
             ),
         ],
     ),
@@ -212,11 +418,13 @@ pub const MENU: &[Exhibit] = &[
                 Update,
                 "its steps",
                 "One update, a step per notch: update the packets, cache the ones now in the region, publish feedback for them, update the fields. Each step reads only what the neighbors have published.",
+                &[],
             ),
             v(
                 CheckPhases,
                 "its turn",
                 "A cell sleeps while any neighbor is behind it, and updates once none is. So cells can update in any order and agree.",
+                &[],
             ),
         ],
     ),
@@ -227,6 +435,7 @@ pub const MENU: &[Exhibit] = &[
             Modes,
             "",
             "How a field reads at a point. Gravity is uniform, density is radial, a boundary is linear, and where a packet is in its cell is 2d. None of them ends at the edge of the picture.",
+            &[],
         )],
     ),
 ];
@@ -236,23 +445,18 @@ pub fn exhibit(item: Item) -> &'static Exhibit {
     MENU.iter().find(|e| e.views.iter().any(|v| v.item == item)).expect("every item is on the menu")
 }
 
-pub fn note(item: Item) -> &'static str {
-    exhibit(item).views.iter().find(|v| v.item == item).map_or("", |v| v.note)
+/// The view of an item.
+pub fn view(item: Item) -> &'static View {
+    exhibit(item).views.iter().find(|v| v.item == item).expect("every item has a view")
 }
 
-/// What can be changed about the pool, and the options for each.
-pub const POOL: [(&str, [&str; 2]); 7] = [
-    ("packets", ["five masses", "all mass 5"]),
-    ("too dense above", ["0.6 x mass", "0.4 x mass"]),
-    ("passing momentum on", ["on", "off"]),
-    ("contentment", ["on", "off"]),
-    ("start", ["close", "spread out"]),
-    ("floor", ["points", "flat"]),
-    ("size", ["25 packets", "150 packets"]),
-];
+/// The options picked for a view's dials, in order.
+pub type Picks = Vec<usize>;
 
-/// The option picked for each of those.
-pub type Picks = [usize; POOL.len()];
+/// What a view's dials open on.
+pub fn opening(item: Item) -> Picks {
+    view(item).dials.iter().map(|d| d.opens).collect()
+}
 
 /// One universe over the notches of the slider.
 pub struct Pane {
@@ -274,6 +478,8 @@ pub struct Stage {
     pub most: Pos,
     /// The cell the exhibit is about.
     pub cell: usize,
+    /// How fast a play field runs, in phases per second.
+    pub rate: f32,
     /// The latest of a universe still being run, a few phases at a time.
     pub ahead: Option<Universe>,
 }
@@ -351,7 +557,7 @@ type Surface = (Pos, f32);
 
 /// The same with one packet and a surface laid across the field, gone from phase `until` on.
 fn run_on(physics: Physics, start: Packet, (point, slant): Surface, until: usize) -> Vec<Universe> {
-    let mut u = Universe::new(physics.with(|c| c.contentment = 0.0), &[mark(start)]);
+    let mut u = Universe::new(physics, &[mark(start)]);
     let (across, down) = slant.to_radians().sin_cos();
     u.lay(point, Pos::new(-across, down));
     let mut frames = vec![u.clone()];
@@ -369,10 +575,54 @@ fn run_on(physics: Physics, start: Packet, (point, slant): Surface, until: usize
 pub const GOES: usize = (RATE * 4.5) as usize;
 
 /// One packet at the top of a column of `rows` cells.
-fn column(rows: usize) -> Stage {
-    let physics = Physics::of(Space::column(rows)).with(|c| c.contentment = 0.0);
-    let s = play(physics, &[mark(packet(CYAN, 0.0, 0.0))]);
+fn column(rows: usize, on: &Picked) -> Stage {
+    let s = play(on.tune(Physics::of(Space::column(rows))), &[mark(packet(on.get(Set::Mass), 0.0, 0.0))]);
     Stage { least: Pos::new(-0.7, -0.6), most: Pos::new(0.7, rows as f32 - 0.4), ..s }
+}
+
+/// Columns of `rows` cells side by side, each with its own start.
+fn columns(rows: usize, starts: &[(&'static str, Vec<Packet>)], on: &Picked) -> Stage {
+    let physics = on.tune(Physics::of(Space::column(rows)));
+    let apart = 1.9;
+    let pane = |(k, (caption, packets)): (usize, &(&'static str, Vec<Packet>))| Pane {
+        frames: run(physics, packets, PLAYED),
+        offset: Pos::new(k as f32 * apart, 0.0),
+        caption,
+    };
+    let most = Pos::new((starts.len() - 1) as f32 * apart + 0.7, rows as f32 - 0.4);
+    let least = Pos::new(-0.7, if starts[0].0.is_empty() { -0.6 } else { -0.85 });
+    Stage { panes: starts.iter().enumerate().map(pane).collect(), least, most, ..play(physics, &[]) }
+}
+
+/// Packets of these masses one above the other, spaced apart, from the top of a column.
+fn stacked(masses: &[f32]) -> Vec<Packet> {
+    masses.iter().enumerate().map(|(k, &m)| packet(m, 0.0, 0.9 * k as f32)).collect()
+}
+
+/// A row of packets at rest on a flat floor, and one coming in along it.
+fn cradle(on: &Picked) -> Stage {
+    let physics = on.tune(Physics::new(11, 3));
+    // The floor runs through the middle of the second row of cells, and the packets lie on it.
+    let (floor, first) = (physics.space.spot(11).y, 3.5);
+    // In a colour of its own each, too close to one another's to see, to follow it by.
+    let row = |k: usize| {
+        let p = packet(on.get(Set::Others), first + on.get(Set::Apart) * k as f32, floor);
+        Packet { colour: p.colour & !0xf | (k as u32) << 1, ..p }
+    };
+    let mut packets: Vec<Packet> = (0..on.get(Set::Count) as usize).map(row).collect();
+    packets.push(mark(thrown(on.get(Set::Mass), first - 2.0, floor, on.get(Set::Speed) / RATE, 0.0)));
+    let mut u = Universe::new(physics, &packets);
+    u.lay(Pos::new(0.0, floor), Pos::new(0.0, 1.0));
+    let mut frames = vec![u.clone()];
+    let pace = on.get(Set::Pace);
+    for _ in 1..(PLAYED as f32 * pace) as usize {
+        u.advance();
+        frames.push(u.clone());
+    }
+    let mut s = stage(physics, &[], 0);
+    s.notches = vec![""; frames.len()];
+    s.panes[0].frames = frames;
+    Stage { live: true, opens: 0, rate: RATE * pace, ..s }
 }
 
 /// A play field.
@@ -398,27 +648,18 @@ fn cluster(physics: &Physics, cell: usize, mass: f32) -> Vec<Packet> {
 }
 
 /// Packets let go over a field of cells, in rows, for the whole model to deal with.
-fn pool(picks: Picks) -> Stage {
-    let [alike, roomy, alone, restless, spread, flat, large] = picks.map(|p| p == 1);
-    let masses = if alike { [VIOLET; 5] } else { [PINK, YELLOW, VIOLET, CYAN, GREEN] };
-    let (columns, rows, across, down) = if large { (16, 12, 15, 10) } else { (6, 6, 5, 5) };
-    let apart = if spread { 0.85 } else { 0.5 };
-    let physics = Physics::new(columns, rows).with(|c| {
-        c.transfer = !alone;
-        if roomy {
-            c.dense = 0.4;
-        }
-        if restless {
-            c.contentment = 0.0;
-        }
-    });
+fn pool(on: &Picked) -> Stage {
+    let masses = if on.on(Set::Mass) { [on.get(Set::Mass); 5] } else { [PINK, YELLOW, VIOLET, CYAN, GREEN] };
+    let (columns, rows, across, down) = if on.on(Set::Size) { (16, 12, 15, 10) } else { (6, 6, 5, 5) };
+    let apart = on.get(Set::Apart);
+    let physics = on.tune(Physics::new(columns, rows));
     let place = |k: usize| {
         let (row, column) = (k / across, k % across);
         let lean = 0.13 * (row % 2) as f32;
         packet(masses[(k * 3 + row * (across / 5 - 1)) % 5], 0.55 + column as f32 + lean, -0.2 + apart * row as f32)
     };
     let mut u = Universe::new(physics, &(0..across * down).map(place).collect::<Vec<_>>());
-    if flat {
+    if on.on(Set::Floor) {
         // Just above the points that the bottom row of cells ends in.
         let floor = physics.space.extent().1.y - 0.31;
         u.lay(Pos::new(0.0, floor), Pos::new(0.0, 1.0));
@@ -431,7 +672,17 @@ fn pool(picks: Picks) -> Stage {
 fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
     let (least, most) = physics.space.extent();
     let pane = Pane { frames: run(physics, packets, PHASES.len()), offset: Pos::default(), caption: "" };
-    Stage { panes: vec![pane], notches: PHASES.to_vec(), live: false, opens: 1, least, most, cell, ahead: None }
+    Stage {
+        panes: vec![pane],
+        notches: PHASES.to_vec(),
+        live: false,
+        opens: 1,
+        least,
+        most,
+        cell,
+        rate: RATE,
+        ahead: None,
+    }
 }
 
 /// Nothing pulls, burns or settles: only what an exhibit is about is turned on.
@@ -445,9 +696,9 @@ fn still(columns: usize, rows: usize) -> Physics {
 }
 
 /// A few packets drifting through each other: nothing is too dense for them.
-fn drifting() -> (Physics, Vec<Packet>) {
+fn drifting(outlined: f32) -> (Physics, Vec<Packet>) {
     let packets = vec![
-        mark(thrown(PINK, 0.4, 0.5, 0.0055, 0.0045)),
+        mark(thrown(outlined, 0.4, 0.5, 0.0055, 0.0045)),
         thrown(CYAN, 2.6, 2.3, -0.0035, -0.0025),
         thrown(YELLOW, 0.5, 2.5, 0.006, -0.004),
         thrown(CYAN, 2.9, 1.0, -0.0045, 0.003),
@@ -469,38 +720,55 @@ fn everyday() -> (Physics, Vec<Packet>) {
     (still(5, 4), packets)
 }
 
-pub fn build(item: Item, picks: Picks) -> Stage {
+pub fn build(item: Item, picks: &[usize]) -> Stage {
+    let on = &Picked { dials: view(item).dials, picks };
+    let still = |columns, rows| on.tune(still(columns, rows));
     let middle = |p: &Physics, r, c| p.space.at(r, c).expect("on the field");
     match item {
         Local => {
             // Past three others at rest, so that all three cells have something to say.
             let p = still(4, 4).with(|c| c.dense = f32::INFINITY);
             let packets = [
-                mark(thrown(YELLOW, 0.3, 1.25, 0.0062, 0.0)),
+                mark(thrown(on.get(Set::Mass), 0.3, 1.25, 0.0062, 0.0)),
                 packet(CYAN, 1.1, 1.75),
                 packet(GREEN, 1.75, 0.8),
                 packet(PINK, 2.5, 1.7),
             ];
             play(p, &packets)
         }
-        Pool => pool(picks),
+        Pool => pool(on),
+        Cradle => cradle(on),
+        OneColumn => columns(7, &[("", stacked(&[CYAN]))], on),
+        TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))], on),
+        FiveColors => columns(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))], on),
+        ThreeCells => {
+            let start = |cyan: f32, pink: f32| {
+                vec![
+                    packet(YELLOW, -0.1, 0.2),
+                    packet(CYAN, -0.2, cyan),
+                    packet(CYAN, 0.2, cyan + 0.1),
+                    packet(PINK, 0.05, pink),
+                ]
+            };
+            columns(3, &[("pink lowest", start(0.9, 2.1)), ("cyan lowest", start(2.1, 1.0))], on)
+        }
         Regions | Density => {
-            let (p, packets) = drifting();
+            let (p, packets) = drifting(on.find(Set::Mass).unwrap_or(PINK));
             play(p, &packets)
         }
         Pull => {
-            let p = still(4, 4).with(|c| c.gravity = Physics::new(2, 2).constants.gravity * 0.1);
+            let p = still(4, 4);
             play(p, &[packet(YELLOW, 0.5, -0.2), packet(PINK, 1.5, -0.2), packet(VIOLET, 2.5, -0.2)])
         }
         Intend => {
-            let p = still(5, 4).with(|c| c.gravity = 0.0006);
+            let p = still(5, 4);
             play(p, &[mark(thrown(CYAN, 0.5, 2.8, 0.016, -0.055))])
         }
         Walls => play(still(4, 4), &[mark(thrown(CYAN, 1.0, 1.2, 0.045, 0.03))]),
         Dense => {
             let p = still(5, 4);
-            let mut packets = cluster(&p, middle(&p, 2, 2), PINK);
-            packets.push(mark(thrown(YELLOW, 0.5, 0.2, 0.026, 0.017)));
+            let mut packets = cluster(&p, middle(&p, 2, 2), on.get(Set::Others));
+            packets.push(mark(thrown(on.get(Set::Mass), 0.5, 0.2, 0.026, 0.017)));
             play(p, &packets)
         }
         ByMass => {
@@ -508,8 +776,8 @@ pub fn build(item: Item, picks: Picks) -> Stage {
             let meeting = |mass| {
                 let c = p.space.spot(middle(&p, 0, 3));
                 vec![
-                    packet(CYAN, c.x - 0.15, c.y),
-                    packet(CYAN, c.x + 0.15, c.y),
+                    packet(on.get(Set::Others), c.x - 0.15, c.y),
+                    packet(on.get(Set::Others), c.x + 0.15, c.y),
                     mark(thrown(mass, 0.5, c.y, 0.013, 0.0)),
                 ]
             };
@@ -525,24 +793,21 @@ pub fn build(item: Item, picks: Picks) -> Stage {
             let p = still(7, 4).with(|c| c.transfer = true);
             let c = p.space.spot(middle(&p, 1, 3));
             let three = [(0.2, 0.05), (-0.12, 0.2), (-0.08, -0.25)];
-            let mut packets: Vec<Packet> = three.iter().map(|o| packet(CYAN, c.x + o.0, c.y + o.1)).collect();
-            packets.push(mark(thrown(CYAN, 0.2, c.y, 0.018, 0.0)));
+            let mut packets: Vec<Packet> =
+                three.iter().map(|o| packet(on.get(Set::Others), c.x + o.0, c.y + o.1)).collect();
+            packets.push(mark(thrown(on.get(Set::Mass), 0.2, c.y, 0.018, 0.0)));
             play(p, &packets)
         }
         Drag => {
             let start = [mark(thrown(CYAN, 0.0, 0.0, 0.03, 0.0))];
-            both(("no drag", still(6, 2), &start), ("drag", still(6, 2).with(|c| c.drag = 0.012), &start))
+            both(("no drag", still(6, 2).with(|c| c.drag = 0.0), &start), ("drag", still(6, 2), &start))
         }
         Friction => {
             let start = [mark(thrown(CYAN, 0.0, 0.0, 0.06, 0.0))];
-            let rough = still(4, 2).with(|c| c.friction = Physics::new(2, 2).constants.friction);
-            both(("no friction", still(4, 2), &start), ("friction", rough, &start))
+            both(("no friction", still(4, 2).with(|c| c.friction = 0.0), &start), ("friction", still(4, 2), &start))
         }
         Contentment => {
-            let p = still(6, 2).with(|c| {
-                c.drag = 0.012;
-                c.contentment = 0.0016;
-            });
+            let p = still(6, 2);
             both(
                 ("yellow, mass 1", p, &[mark(thrown(YELLOW, 0.0, 0.0, 0.05, 0.0))]),
                 ("violet, mass 5", p, &[mark(thrown(VIOLET, 0.0, 0.0, 0.05, 0.0))]),
@@ -550,20 +815,21 @@ pub fn build(item: Item, picks: Picks) -> Stage {
         }
         Momentum => {
             // Room for its energy on the right, and its velocity under that.
-            let s = column(4);
+            let s = column(4, on);
             Stage { most: Pos::new(4.7, s.most.y + 1.6), ..s }
         }
         Floorless => {
-            let mut s = column(6);
+            let mut s = column(6, on);
             let physics = s.panes[0].frames[0].physics;
-            s.panes[0].frames = run_on(physics, packet(CYAN, 0.0, 0.0), (Pos::new(0.0, 2.2), 0.0), GOES);
+            s.panes[0].frames = run_on(physics, packet(on.get(Set::Mass), 0.0, 0.0), (Pos::new(0.0, 2.2), 0.0), GOES);
             s
         }
         Slant => {
-            let (steep, gentle) = (Physics::new(7, 5), Physics::new(7, 3));
+            let (steep, gentle) = (on.tune(Physics::new(7, 5)), on.tune(Physics::new(7, 3)));
             let mut s = both(("steep", steep, &[]), ("gentle, starting at rest on it", gentle, &[]));
-            s.panes[0].frames = run_on(steep, packet(CYAN, 0.3, 0.0), (Pos::new(0.0, 0.7), 30.0), PLAYED);
-            s.panes[1].frames = run_on(gentle, packet(CYAN, 0.3, 0.7528), (Pos::new(0.0, 0.7), 10.0), PLAYED);
+            s.panes[0].frames = run_on(steep, packet(on.get(Set::Mass), 0.3, 0.0), (Pos::new(0.0, 0.7), 30.0), PLAYED);
+            s.panes[1].frames =
+                run_on(gentle, packet(on.get(Set::Mass), 0.3, 0.7528), (Pos::new(0.0, 0.7), 10.0), PLAYED);
             s
         }
         Modes => {
@@ -620,7 +886,7 @@ mod tests {
     /// The captions say so.
     #[test]
     fn exhibits_yellow_turns_back_and_violet_passes_through() {
-        let stage = build(Item::ByMass, Picks::default());
+        let stage = build(Item::ByMass, &opening(Item::ByMass));
         let end = |pane: &Pane, k: usize| pane.frames[k].packets().find(is_subject).unwrap();
         assert!((0..PLAYED).all(|k| end(&stage.panes[0], k).position.x < 3.0));
         let passed = end(&stage.panes[1], 300);
@@ -629,7 +895,7 @@ mod tests {
 
     #[test]
     fn exhibits_the_packet_rests_until_the_floor_goes_and_falls_at_once() {
-        let stage = build(Item::Floorless, Picks::default());
+        let stage = build(Item::Floorless, &opening(Item::Floorless));
         let y = |k: usize| stage.panes[0].frames[k].packets().next().unwrap().position.y;
         assert!((GOES - 60..=GOES).all(|k| (y(k) - 2.2).abs() < 1e-3), "{}", y(GOES));
         assert!((GOES..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
@@ -638,7 +904,7 @@ mod tests {
     /// Of two alike, one stops and the other goes on.
     #[test]
     fn exhibits_a_packet_passes_its_motion_on() {
-        let stage = build(Item::Passing, Picks::default());
+        let stage = build(Item::Passing, &opening(Item::Passing));
         let now: Vec<Packet> = stage.panes[0].frames[180].packets().collect();
         let speed = |subject: bool| now.iter().find(|p| is_subject(p) == subject).unwrap().velocity().x;
         assert!(speed(true).abs() < 1e-5 && (speed(false) - 0.018).abs() < 1e-5, "{now:?}");
@@ -647,8 +913,24 @@ mod tests {
     /// Most of the time some cell holds two, so that the sum and the center of mass show.
     #[test]
     fn exhibits_density_shows_cells_with_more_than_one_packet() {
-        let stage = build(Item::Density, Picks::default());
+        let stage = build(Item::Density, &opening(Item::Density));
         let shared = stage.panes[0].frames.iter().filter(|u| u.cells.iter().any(|c| c.cached.len() > 1)).count();
         assert!(shared * 3 > PLAYED, "{shared} of {PLAYED}");
+    }
+
+    /// Density is the fields' alone: with one too-dense point for every mass, a heavy row carries the
+    /// push to its far end, and a light one isn't dense enough to be met at all.
+    #[test]
+    fn exhibits_the_cradle_acts_differently_by_mass() {
+        let came = |others: usize, mass: usize| {
+            let mut picks = opening(Item::Cradle);
+            (picks[0], picks[1]) = (others, mass);
+            let stage = build(Item::Cradle, &picks);
+            let frames = &stage.panes[0].frames;
+            let far = |u: &Universe| u.packets().filter(|p| !is_subject(p)).map(|p| p.position.x).fold(0.0, f32::max);
+            far(&frames[frames.len() - 1]) - far(&frames[0])
+        };
+        assert!(came(4, 4) > 2.0, "{}", came(4, 4));
+        assert_eq!(came(0, 0), 0.0);
     }
 }
