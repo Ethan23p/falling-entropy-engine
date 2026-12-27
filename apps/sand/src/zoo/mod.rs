@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Screen, Shapes, rgba};
-use v4::{Constraint, Feedback, Field, Kind, Lattice, Mode, Obstruction, Packet, Physics, Pos, STEPS, Universe};
+use v4::{Constraint, Feedback, Field, Kind, Lattice, Map, Mode, Obstruction, Packet, Physics, Pos, STEPS};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -108,8 +108,8 @@ impl Areas {
 }
 
 /// The universe on show, where it is drawn, and its subject.
-struct Shown<'a> {
-    u: &'a Universe,
+struct Shown {
+    u: Map,
     offset: Pos,
     subject: Option<Packet>,
 }
@@ -268,10 +268,11 @@ impl Zoo {
         self.notch = (0..self.stage.notches.len()).min_by(|i, j| near(i).total_cmp(&near(j))).unwrap_or(0);
     }
 
-    fn shown(&self) -> impl Iterator<Item = Shown<'_>> {
+    fn shown(&self) -> impl Iterator<Item = Shown> {
         self.stage.panes.iter().map(|p| {
-            let u = &p.frames[self.notch.min(p.frames.len() - 1)];
-            Shown { u, offset: p.offset, subject: u.packets().find(|p| is_subject(p)).copied() }
+            let u = p.frames[self.notch.min(p.frames.len() - 1)].map();
+            let subject = u.packets().find(|p| is_subject(p)).copied();
+            Shown { u, offset: p.offset, subject }
         })
     }
 
@@ -302,7 +303,7 @@ impl Zoo {
     fn draw_universe(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let l = layers(self.selected);
         let k = a.scale;
-        let u = w.u;
+        let u = &w.u;
         let at = |p: Pos| a.px(p + w.offset);
         for c in &u.cells {
             cell_fill(shapes, u, at(c.position), k, overlay::mix(BACKDROP, SURFACE, 0.75));
@@ -351,7 +352,7 @@ impl Zoo {
             for back in 1..=5 {
                 let then = self.notch.checked_sub(back * 3);
                 for p in pane.zip(then).iter().flat_map(|(pane, then)| pane.frames[*then].packets()) {
-                    self.draw_packet(shapes, a, w.offset, p, 0.2 - back as f32 * 0.03);
+                    self.draw_packet(shapes, a, w.offset, &p, 0.2 - back as f32 * 0.03);
                 }
             }
         }
@@ -411,9 +412,14 @@ impl Zoo {
         const LASTS: usize = 24;
         let Some(pane) = self.stage.panes.iter().find(|p| p.offset == w.offset) else { return };
         for back in 0..LASTS.min(self.notch + 1) {
-            let then = &pane.frames[self.notch - back];
-            let stopped: Vec<Constraint> =
-                then.packets().filter(|p| is_subject(p)).flat_map(|p| then.stopped_by(p)).collect();
+            let then = pane.frames[self.notch - back].map();
+            let stopped: Vec<Constraint> = then
+                .cells
+                .iter()
+                .flat_map(|c| c.cached.iter().zip(&c.stopped))
+                .filter(|(p, _)| is_subject(p))
+                .flat_map(|(_, s)| s.clone())
+                .collect();
             if !stopped.is_empty() {
                 self.draw_constraints(shapes, a, w, &stopped, 1.0 - back as f32 / LASTS as f32);
                 return;
@@ -436,7 +442,7 @@ impl Zoo {
     fn draw_exhibit(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         use Item::*;
         let k = a.scale;
-        let u = w.u;
+        let u = &w.u;
         let at = |p: Pos| a.px(p + w.offset);
         let i = self.stage.cell;
         let cell = &u.cells[i];
@@ -556,7 +562,7 @@ impl Zoo {
                     let color = if behind { BLOCKED } else { DENSITY };
                     hex_outline(shapes, at(u.cells[n].position), k * 0.92, k * 0.03, rgba(color, 0.9));
                 }
-                let (text, ink) = if u.may_update(i) { ("update", DENSITY) } else { ("sleep", BLOCKED) };
+                let (text, ink) = if cell.ready { ("update", DENSITY) } else { ("sleep", BLOCKED) };
                 tag(shapes, at(here) + Vec2::new(0.0, k * 0.12), text, k * 0.24, ink);
             }
             Update => match self.notch {
@@ -616,7 +622,8 @@ impl Zoo {
                             );
                         }
                     }
-                    let text = if self.selected == PacketPhase { p.phase.to_string() } else { point(p.position) };
+                    let text =
+                        if self.selected == PacketPhase { p.phase.to_string() } else { reading(&w.u, p, p.position) };
                     tag(shapes, at(p.position) + Vec2::new(0.0, k * 0.38), &text, k * 0.17, INK);
                 }
             }
@@ -897,7 +904,7 @@ impl Zoo {
         let mut row = |name: &str, value: String| out.push((name.to_string(), value));
         let shown: Vec<Shown> = self.shown().collect();
         let w = &shown[0];
-        let u = w.u;
+        let u = &w.u;
         let p = &u.physics;
         let cell = &u.cells[self.stage.cell];
         // Each pane's subject, by the pane's caption.
@@ -1008,17 +1015,17 @@ impl Zoo {
             CellPhase => row("phase", cell.phase.to_string()),
             CellFields => {
                 for f in &cell.fields {
-                    row(kind(f.kind), field_text(f));
+                    row(kind(f.kind), field_text(&f.shifted(cell.position * -1.0)));
                 }
             }
             CellCached => {
                 for q in &cell.cached {
-                    row(name(q), format!("at {}", point(q.position)));
+                    row(name(q), format!("at {}", reading(u, q, q.position)));
                 }
             }
             CellFeedback => {
                 for f in &cell.feedback {
-                    let whose = if cell.cached.contains(&f.packet) { "cached here" } else { "cached by a neighbour" };
+                    let whose = if f.from == cell.position { "cached here" } else { "cached by a neighbour" };
                     row(&format!("{}, {whose}", name(&f.packet)), feedback_text(f));
                 }
             }
@@ -1037,11 +1044,11 @@ impl Zoo {
                 row("just done", done);
                 row("cached packets", cell.cached.len().to_string());
                 row("feedback entries", cell.feedback.len().to_string());
-                row("density", field_text(cell.density()));
+                row("density", field_text(&cell.density().shifted(cell.position * -1.0)));
             }
             PositionField => {
                 for f in cell.fields.iter().filter(|f| f.kind == Kind::Position) {
-                    row(kind(f.kind), field_text(f));
+                    row(kind(f.kind), field_text(&f.shifted(cell.position * -1.0)));
                     if let Some(q) = &w.subject {
                         row("at the outlined packet", pair(f.pair(q.position)));
                     }
@@ -1050,13 +1057,13 @@ impl Zoo {
             Packet_ => {
                 if let Some(q) = &w.subject {
                     row("mass", num(q.mass));
-                    row("position", point(q.position));
+                    row("position", reading(u, q, q.position));
                     row("phase", q.phase.to_string());
                     row("velocity", pair(q.velocity));
-                    row("intention", point(q.intention));
+                    row("intention", reading(u, q, q.intention));
                 }
             }
-            PacketPosition => each(&mut row, &|_, q| point(q.position)),
+            PacketPosition => each(&mut row, &|s, q| reading(&s.u, q, q.position)),
             PacketPhase => each(&mut row, &|_, q| q.phase.to_string()),
             Colour => row("packets", format!("{}", u.packets().count())),
             Modes => {}
@@ -1098,6 +1105,12 @@ fn num(v: f32) -> String {
     if text == "-0" { "0".into() } else { text.into() }
 }
 
+/// `at` as the position field of the cell caching `p` reads it, which is all a cell ever knows of it.
+fn reading(u: &Map, p: &Packet, at: Pos) -> String {
+    let cell = u.cells.iter().find(|c| c.cached.contains(p));
+    format!("({})", pair(cell.map_or(at, |c| at - c.position)))
+}
+
 fn point(p: Pos) -> String {
     format!("({:.2}, {:.2})", p.x, p.y)
 }
@@ -1110,7 +1123,7 @@ fn pair(p: Pos) -> String {
 fn field_text(f: &Field) -> String {
     match f.mode {
         Mode::Uniform => format!("uniform, {}", num(f.value)),
-        Mode::Radial => format!("radial, {} at {}", num(f.value), point(f.origin)),
+        Mode::Radial => format!("radial, {} at ({})", num(f.value), pair(f.origin)),
         Mode::Linear => {
             let up_down = if f.rises.y < 0.0 { "up" } else { "down" };
             let side = if f.rises.x < 0.0 { "left" } else { "right" };
@@ -1154,7 +1167,7 @@ fn hex_fill(shapes: &mut Shapes, c: Vec2, scale: f32, color: u32) {
     }
 }
 
-fn cell_fill(shapes: &mut Shapes, u: &Universe, c: Vec2, scale: f32, color: u32) {
+fn cell_fill(shapes: &mut Shapes, u: &Map, c: Vec2, scale: f32, color: u32) {
     match u.physics.space.lattice {
         Lattice::Aligned => {
             shapes.rect(c, Vec2::splat(scale), rgba(color, 1.0));
@@ -1164,7 +1177,7 @@ fn cell_fill(shapes: &mut Shapes, u: &Universe, c: Vec2, scale: f32, color: u32)
 }
 
 /// A cell's region: a square on the aligned lattice, a hexagon on the offset one.
-fn cell_outline(shapes: &mut Shapes, u: &Universe, c: Vec2, scale: f32, width: f32, color: [f32; 4]) {
+fn cell_outline(shapes: &mut Shapes, u: &Map, c: Vec2, scale: f32, width: f32, color: [f32; 4]) {
     match u.physics.space.lattice {
         Lattice::Aligned => {
             shapes.rect(c, Vec2::splat(scale), [color[0], color[1], color[2], 0.0]).outline(width, color);

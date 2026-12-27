@@ -205,7 +205,12 @@ pub const MENU: &[Entry] = &[
         "Cell",
         "The environment. The hexagon is its region, whose packets it caches. The lines go to its neighbours, whose published state it reads.",
     ),
-    e(CellPosition, 1, "Position", "Constant. Where the cell sits on the lattice; everything else about it is live."),
+    e(
+        CellPosition,
+        1,
+        "Position",
+        "Constant. Where the cell sits on the lattice. It is known when the universe is laid out and drawn; the cell itself never uses it. It measures everything from its own center.",
+    ),
     e(CellPhase, 1, "Phase", "How many updates the cell has taken. Every cell counts its own."),
     e(
         CellFields,
@@ -243,9 +248,19 @@ pub const MENU: &[Entry] = &[
         "Modes",
         "How a field reads at a point. Uniform: the same everywhere. Radial: falls with distance, through 0 and on below. Linear: rises one way. 2d: two values at once. The dots are readings; none of them ends at the edge of the picture.",
     ),
-    e(PositionField, 1, "Position", "2d. Two values say exactly where a point is, relative to the cell."),
+    e(
+        PositionField,
+        1,
+        "Position",
+        "2d. Two values say exactly where a point is, relative to the cell. A packet's position is this reading, from the cell caching it, so no cell knows where on the play field anything is.",
+    ),
     e(Packet_, 0, "Packet", "The physics bodies. Loose packages of state that move between fields."),
-    e(PacketPosition, 1, "Position", "Anywhere, not just on a cell. Its locale is the three cells around it."),
+    e(
+        PacketPosition,
+        1,
+        "Position",
+        "Anywhere, not just on a cell. It is what the position field of the cell caching it reads there. Its locale is the three cells around it.",
+    ),
     e(PacketPhase, 1, "Phase", "A packet is updated by the cell caching it, so its phase follows that cell's."),
     e(
         Colour,
@@ -590,7 +605,7 @@ mod tests {
     #[test]
     fn exhibits_yellow_turns_back_and_violet_passes_through() {
         let stage = build(Item::ByMass);
-        let end = |pane: &Pane, k: usize| *pane.frames[k].packets().find(|p| is_subject(p)).unwrap();
+        let end = |pane: &Pane, k: usize| pane.frames[k].packets().find(is_subject).unwrap();
         assert!((0..PLAYED).all(|k| end(&stage.panes[0], k).position.x < 3.0));
         let passed = end(&stage.panes[1], 300);
         assert!(passed.position.x > 4.0 && passed.velocity.x > 0.0 && passed.velocity.y == 0.0, "{passed:?}");
