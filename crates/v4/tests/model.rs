@@ -221,12 +221,11 @@ fn momentum_has_an_origin_and_a_destination() {
         for (b, a) in before.iter().zip(&after) {
             let o = a.outcome;
             let burned = o.turning + o.dropped;
-            let sum = b.held() + o.entered + o.turned + o.exchanged - o.moving - burned;
+            let sum = b.held() + o.entered + o.exchanged - o.moving - burned;
             assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0, "{b:?} to {a:?}");
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
-            // An impulse gives by how far the packet went, and nothing else. What it gives where
-            // something refuses the packet goes into turning.
+            // An impulse gives by how far the packet went, and nothing else.
             assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             assert!(o.covered.length() <= (b.intention - b.position).length() + 1e-5, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
@@ -251,8 +250,6 @@ fn momentum_and_position_are_one_statement() {
     let weight = 2.0 * physics.constants.gravity;
     let (mut moved, mut burned) = (0.0, 0.0);
     for p in &path {
-        // What turns it where it stands is no part of its position.
-        moved -= p.outcome.turned;
         moved += p.outcome.moving;
         burned += p.outcome.turning + p.outcome.dropped;
         let fallen = (p.held() + moved + burned) / weight;
@@ -272,23 +269,31 @@ fn momentum_turning_around_pays_for_the_whole_swing() {
 }
 
 #[test]
-fn momentum_rest_is_turning_without_traveling() {
-    // By itself, without contentment's dead zone.
-    let physics = Physics::of(Space::column(7)).with(|c| c.contentment = 0.0);
-    let path = alone(physics, packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
-    let grant = 2.0 * physics.constants.gravity;
-    let landing = path.iter().map(|p| p.outcome.turning).fold(0.0, f32::max);
-    for p in &path[440..] {
-        let o = p.outcome;
-        // Gravity turns it down and the boundary turns it up, both through the center.
-        assert!(o.arrived.y > 0.0 && o.arrived.y < grant && p.momentum.y < 0.0 && -p.momentum.y < grant, "{p:?}");
-        assert!((p.momentum.y - path[439].momentum.y).abs() < 1e-3 * grant, "it swings the same each phase");
-        // It covers nothing, and turning takes all gravity gives: something, but hardly anything.
-        assert!(o.covered.length() < 1e-5 && o.entered == 0.0 && o.moving == 0.0, "{p:?}");
-        assert!(
-            o.turned > 0.0 && (o.turned - o.turning).abs() < 1e-3 * o.turned && o.turning < 1e-2 * landing,
-            "{p:?}"
-        );
+fn momentum_rest_covers_nothing_so_nothing_is_given() {
+    let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
+    for w in path[430..].windows(2) {
+        let o = w[1].outcome;
+        // It means to go down and is refused. No distance, so gravity gives nothing for it.
+        assert!(w[0].intention.y > w[0].position.y, "{:?}", w[0]);
+        assert!(o.covered.length() < 1e-5 && o.entered.abs() < 1e-7 && o.moving.abs() < 1e-7, "{:?}", w[1]);
+        // Turning takes from what it has left, so that only gets less.
+        assert!(w[1].held() <= w[0].held(), "{w:?}");
+    }
+    assert!(path[479].held() < 1e-3 * path[430].held().max(1e-9), "{:?}", path[479]);
+}
+
+/// Rest is the same for a packet held up by others' fields as for one on the floor.
+#[test]
+fn momentum_rest_comes_to_every_packet_of_a_pool() {
+    for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
+        let mut phase = 0;
+        pool(None, masses, |u| {
+            phase += 1;
+            for p in u.packets().filter(|_| phase > 460) {
+                assert!(p.outcome.covered.length() < 1e-3, "still moving in phase {phase}: {p:?}");
+                assert!(p.intention.y > p.position.y, "it still means to go down: {p:?}");
+            }
+        });
     }
 }
 
@@ -328,7 +333,7 @@ fn boundary_a_slant_turns_a_fall_into_movement_along_it() {
         u.advance();
         let p = u.packets().next().unwrap();
         let o = p.outcome;
-        spent += o.moving + o.turning + o.dropped - o.turned;
+        spent += o.moving + o.turning + o.dropped;
         assert!((p.position - point).dot(out) < 1e-3, "never through it: {p:?}");
         assert!(((p.held() + spent) / weight - p.position.y).abs() < 2e-3, "energy and height agree: {p:?}");
     }
@@ -338,7 +343,7 @@ fn boundary_a_slant_turns_a_fall_into_movement_along_it() {
 #[test]
 fn boundary_a_packet_at_rest_on_a_slant_slides_from_the_start() {
     let physics = Physics::new(9, 7).with(|c| c.contentment = 0.0);
-    let (point, slant) = (Pos::new(1.0, 1.0), 10f32.to_radians());
+    let (point, slant) = (Pos::new(1.0, 1.0), 20f32.to_radians());
     let mut u = Universe::new(physics, &[packet(2.0, 1.0, 0.99999, 0.0, 0.0)]);
     u.lay(point, Pos::new(-slant.sin(), slant.cos()));
     let mut x = 1.0;
@@ -452,17 +457,20 @@ fn density_is_too_dense_for_every_mass_alike() {
     for mass in [1.0, 5.0] {
         assert!(thrown(mass, 4.0) < 0.0, "{mass} should turn back from a dense field");
     }
-    assert!(thrown(1.0, 0.25) > 0.0, "a thin one should let it through");
+    assert!(thrown(1.0, 0.1) > 0.0, "a thin one should let it through");
 }
 
 /// 25 packets let go in rows, as in the zoo's pool, for eight seconds.
-fn pool(masses: [f32; 5], mut each: impl FnMut(&Universe)) {
+fn pool(dense: Option<f32>, masses: [f32; 5], mut each: impl FnMut(&Universe)) {
     let start = |k: usize| {
         let (row, column) = (k / 5, k % 5);
         let x = 0.55 + column as f32 + 0.13 * (row % 2) as f32;
         packet(masses[(k * 3) % 5], x, -0.2 + 0.5 * row as f32, 0.0, 0.0)
     };
-    let mut u = Universe::new(passing(Physics::new(6, 6)), &(0..25).map(start).collect::<Vec<_>>());
+    let mut u = Universe::new(
+        passing(Physics::new(6, 6)).with(|c| c.dense = dense.unwrap_or(c.dense)),
+        &(0..25).map(start).collect::<Vec<_>>(),
+    );
     for _ in 0..480 {
         u.advance();
         each(&u);
@@ -470,15 +478,18 @@ fn pool(masses: [f32; 5], mut each: impl FnMut(&Universe)) {
 }
 
 #[test]
-fn overlap_never_between_packets_of_mass_5() {
-    pool([5.0; 5], |u| u.assert_apart(0.3));
+fn overlap_never_in_a_pool_whatever_the_masses() {
+    for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
+        pool(None, masses, |u| u.assert_apart(0.3));
+    }
 }
 
 /// Looking only around each packet misses none that comparing them all would find.
 #[test]
 fn overlap_finds_every_pair() {
     let mut found = 0;
-    pool([4.0, 1.0, 5.0, 2.0, 3.0], |u| {
+    // At a density this high, some do.
+    pool(Some(2.0), [4.0, 1.0, 5.0, 2.0, 3.0], |u| {
         let all: Vec<Packet> = u.packets().collect();
         let near =
             |(k, p): (usize, &Packet)| all[k + 1..].iter().filter(|q| p.position.distance(q.position) < 0.3).count();
@@ -487,4 +498,31 @@ fn overlap_finds_every_pair() {
         found += pairs;
     });
     assert!(found > 0);
+}
+
+/// A row at rest on a floor and one packet coming in, with no costs: each one's velocity along it.
+fn cradle(mass: f32, others: f32) -> Vec<f32> {
+    let physics = frictionless(passing(Physics::new(11, 3)));
+    let floor = physics.space.spot(11).y;
+    let mut row = vec![packet(mass, 1.5, floor, 0.1, 0.0)];
+    row.extend((0..4).map(|k| packet(others, 3.5 + k as f32, floor, 0.0, 0.0)));
+    let mut u =
+        Universe::new(physics, &row.iter().zip(0..).map(|(p, k)| Packet { colour: k, ..*p }).collect::<Vec<_>>());
+    u.lay(Pos::new(0.0, floor), Pos::new(0.0, 1.0));
+    (0..45).for_each(|_| u.advance());
+    let mut after: Vec<Packet> = u.packets().collect();
+    after.sort_by_key(|p| p.colour);
+    after.iter().map(|p| p.velocity().x).collect()
+}
+
+/// What equal and opposite pushes predict: the first of the row is hit, and hands all of it down the
+/// row to the last.
+#[test]
+fn transfer_the_cradle_plays_out_as_masses_predict() {
+    for (mass, others) in [(5.0, 5.0), (3.0, 3.0), (1.0, 5.0), (2.0, 5.0)] {
+        let v = cradle(mass, others);
+        let (back, on) = (0.1 * (mass - others) / (mass + others), 0.2 * mass / (mass + others));
+        assert!((v[0] - back).abs() < 0.004 && (v[4] - on).abs() < 0.004, "{mass} into {others}s: {v:?}");
+        assert!(v[1..4].iter().all(|v| v.abs() < 0.004), "the middle ones stay: {v:?}");
+    }
 }

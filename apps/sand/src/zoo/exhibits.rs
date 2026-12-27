@@ -107,8 +107,8 @@ const fn d(sets: Set, name: &'static str, options: &'static [(&'static str, f32)
 const GRAVITY: Dial = d(Set::Gravity, "gravity", &[("0.0017", 0.00165), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1);
 const DRAG: Dial = d(Set::Drag, "drag", &[("0", 0.0), ("0.005", 0.005), ("0.02", 0.02)], 1);
 const FRICTION: Dial = d(Set::Friction, "friction", &[("0", 0.0), ("0.16", 0.16), ("0.4", 0.4)], 1);
-const LIMITS: &[(&str, f32)] = &[("0.75", 0.75), ("1", 1.0), ("1.5", 1.5), ("2", 2.0), ("3", 3.0)];
-const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 1);
+const LIMITS: &[(&str, f32)] = &[("0.2", 0.2), ("0.3", 0.3), ("0.5", 0.5), ("0.75", 0.75), ("1", 1.0)];
+const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 0);
 const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
 const FIRM: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 1);
 const MASSES: &[(&str, f32)] = &[("1", YELLOW), ("2", CYAN), ("3", GREEN), ("4", PINK), ("5", VIOLET)];
@@ -350,7 +350,7 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             Dense,
             "",
-            "Yellow meets the field that four pink packets make. Where that is too dense (hatched), it can't go farther in and turns away. How dense is too dense is the same for every packet, whatever its mass.",
+            "Yellow meets the field that four pink packets make. Where that is too dense (hatched), it can't go farther in and turns away; the way out is always open. A packet's own mass is left out of the density it meets. How dense is too dense is the same for every packet, whatever its mass.",
             &[DENSE, mass(0), others(3), FIRM],
         )],
     ),
@@ -859,8 +859,8 @@ mod tests {
         assert!(shared * 3 > PLAYED, "{shared} of {PLAYED}");
     }
 
-    /// Density is the fields' alone: with one too-dense point for every mass, a heavy row carries the
-    /// push to its far end, and a light one isn't dense enough to be met at all.
+    /// Like against like carries the push to the far end. A light one coming in barely moves a heavy
+    /// row.
     #[test]
     fn exhibits_the_cradle_acts_differently_by_mass() {
         let came = |others: usize, mass: usize| {
@@ -871,7 +871,7 @@ mod tests {
             let far = |u: &Universe| u.packets().filter(|p| !is_subject(p)).map(|p| p.position.x).fold(0.0, f32::max);
             far(&frames[frames.len() - 1]) - far(&frames[0])
         };
-        assert!(came(4, 4) > 2.0, "{}", came(4, 4));
-        assert_eq!(came(0, 0), 0.0);
+        assert!(came(4, 4) > 2.0 && came(0, 0) > 2.0, "{} {}", came(4, 4), came(0, 0));
+        assert!(came(4, 0) < 0.5 * came(4, 4), "{}", came(4, 0));
     }
 }

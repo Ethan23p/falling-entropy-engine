@@ -7,9 +7,6 @@ use crate::{Constants, Pos};
 /// region that ends in the same region or an adjacent one, whose cell can take the packet up.
 const FARTHEST: f32 = 0.577_35;
 
-/// Travel shorter than this is rounding in a position, not travel.
-const ROUNDING: f32 = 1e-5;
-
 /// The three cells around a packet, each as the way there from the cell caching it: itself, then the
 /// others nearest first. A packet at the end of a column has two.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -129,25 +126,19 @@ impl Packet {
         let covered = next.position - self.position;
 
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
-        // against that. Where it was already against what stops it, the part heading in covers
-        // nothing, but they still turn it: its velocity takes them whole, and what they give for that
-        // part is for the turning alone.
-        let resting = !stopped.is_empty() && (met - self.position).length() <= ROUNDING;
-        let refused = if resting { self.intention - met - covered } else { Pos::default() };
+        // against that. Where it covered nothing they still turn it, but give nothing: at rest what it
+        // has left goes into turning, less each phase.
         let entered = self.impulse.dot(covered).max(-self.held());
-        let turned = self.impulse.dot(refused);
         let against = covered * -(constants.drag * self.mass);
-        let (given, mut turning) = next.push(self.impulse + against, covered + refused, constants);
-        let moving = entered + turned - given;
+        let (given, mut turning) = next.push(self.impulse + against, covered, constants);
+        let moving = entered - given;
         let arrived = next.momentum;
 
         // Whatever bounced off the field it was part of, a phase ago, as that field's cell shared it.
         let passed = feedback.iter().fold(Impact::default(), |a, f| a + f.passed);
         let mut exchanged = passed.energy;
         if passed.energy > 0.0 {
-            let before = next.held();
-            next.turn(passed.push, passed.energy, constants);
-            turning += before + passed.energy - next.held();
+            turning += next.turn(passed.push, passed.energy, constants);
         }
 
         // Whatever stopped it turns around the momentum heading into it. Several constraints at one
@@ -204,18 +195,8 @@ impl Packet {
         }
 
         next.energy += turning + dropped;
-        next.outcome = Outcome {
-            covered,
-            entered,
-            turned,
-            moving,
-            arrived,
-            pushed,
-            passed: passed.push,
-            exchanged,
-            turning,
-            dropped,
-        };
+        next.outcome =
+            Outcome { covered, entered, moving, arrived, pushed, passed: passed.push, exchanged, turning, dropped };
 
         // Its next intention takes in the impulses, each kind once, however many cells signal it.
         // They change its velocity evenly over the phase, so it means to go halfway between the
@@ -272,8 +253,6 @@ pub struct Outcome {
     pub covered: Pos,
     /// The energy its impulses gave over that. Below zero where it moved against them.
     pub entered: f32,
-    /// The energy its impulses gave to turn it where it covered nothing. No position shows it.
-    pub turned: f32,
     /// The energy spent on moving: it became movement, and is gone.
     pub moving: f32,
     /// The momentum it arrived with, before anything in the way turned it.
