@@ -121,16 +121,38 @@ fn meet(mover: f32, mass: f32) -> Resolved {
 }
 
 #[test]
-fn constraint_light_matter_cannot_climb_into_heavy() {
+fn constraint_a_light_packet_cannot_climb_among_heavy_ones() {
     let r = meet(1.0, 2.0);
-    let c = r.constraint.expect("stopped by the density");
+    let c = r.constraints.first().expect("stopped by the density");
     assert!(matches!(c.obstruction, Obstruction::Density(_)) && c.along < 1.0);
-    assert!(r.packet.velocity.x < 0.0 && r.press.is_some());
+    assert!(r.packet.velocity.x < 0.0 && !r.presses.is_empty());
 }
 
 #[test]
-fn constraint_heavy_matter_pushes_into_light() {
-    assert!(meet(2.0, 1.0).constraint.is_none());
+fn constraint_a_heavy_packet_moves_among_light_ones() {
+    assert!(meet(2.0, 1.0).constraints.is_empty());
+}
+
+#[test]
+fn constraint_a_corner_holds_both_ways() {
+    let mut physics = Physics::new(6, 6);
+    (physics.gravity, physics.burn) = (0.0, 0.0);
+    let (_, corner) = physics.space.bounds();
+    let start = packet(1.0, corner.x - 0.1, corner.y - 0.1, 0.3, 0.3);
+    let r = Universe::new(physics, &[start]).resolve(&start);
+    assert_eq!(r.constraints.len(), 2, "{r:?}");
+    assert!(r.packet.velocity.x < 0.0 && r.packet.velocity.y < 0.0, "{r:?}");
+}
+
+#[test]
+fn feedback_each_cell_gives_gravity_whole() {
+    let physics = Physics::new(6, 6);
+    let p = packet(2.0, 2.2, 2.1, 0.0, 0.0);
+    let u = Universe::new(physics, &[p]);
+    for (_, f) in u.feedback_for(&p) {
+        let pull: Vec<_> = f.impulses.iter().filter(|i| i.source == Source::Gravity).collect();
+        assert!(pull.len() == 1 && (pull[0].momentum.y - physics.gravity * p.mass).abs() < 1e-6);
+    }
 }
 
 #[test]

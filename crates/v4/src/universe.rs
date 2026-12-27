@@ -29,7 +29,7 @@ impl Known<'_> {
     pub fn parts(&self, p: Pos) -> impl Iterator<Item = (usize, f32)> + '_ {
         let locale = self.universe.physics.space.locale(p);
         let known = locale.into_iter().filter(|i| self.cells.contains(i));
-        known.map(move |i| (i, self.universe.cells[i].density().density(p)))
+        known.map(move |i| (i, self.universe.cells[i].density().at(p)))
     }
 }
 
@@ -139,18 +139,18 @@ impl Universe {
         for r in &resolved {
             cell.ledger.add(&r.ledger);
         }
-        cell.moved = resolved.into_iter().map(|r| Moved { packet: r.packet, press: r.press }).collect();
+        cell.moved = resolved.into_iter().map(|r| Moved { packet: r.packet, presses: r.presses }).collect();
     }
 
     fn cache_packets(&mut self, i: usize) {
         let space = self.physics.space;
         let mut here: Vec<Moved> = Vec::new();
         for &n in &self.known(i).cells {
-            here.extend(self.cells[n].moved.iter().filter(|m| space.region(m.packet.position) == i));
+            here.extend(self.cells[n].moved.iter().filter(|m| space.region(m.packet.position) == i).cloned());
         }
         let cell = &mut self.cells[i];
         // A press outlives its packet: it was already pressed.
-        cell.presses = here.iter().filter_map(|m| m.press).collect();
+        cell.presses = here.iter().flat_map(|m| m.presses.iter().copied()).collect();
         for m in here.iter().skip(self.physics.capacity) {
             cell.ledger.destroyed += m.packet.momentum();
             cell.ledger.lost += 1;
@@ -190,20 +190,16 @@ impl Universe {
         cell.owed = left;
     }
 
-    /// Cell `i`'s feedback for one packet: the first thing in its way, and the pushes of the cell's
-    /// own fields.
+    /// Cell `i`'s feedback for one packet: everything it finds in its way, and the pushes of the
+    /// cell's own fields.
     pub fn feedback(&self, i: usize, packet: &Packet) -> Feedback {
-        Feedback { packet: *packet, constraint: self.constraint(i, packet), impulses: self.impulses(i, packet) }
+        Feedback { packet: *packet, constraints: self.constraints(i, packet), impulses: self.impulses(i, packet) }
     }
 
-    /// The first obstruction along the packet's trajectory, as far as cell `i` knows.
-    fn constraint(&self, i: usize, packet: &Packet) -> Option<Constraint> {
+    /// Every obstruction along the packet's trajectory, as far as cell `i` knows.
+    fn constraints(&self, i: usize, packet: &Packet) -> Vec<Constraint> {
         let walls = self.cells[i].fields.iter().filter(|f| f.kind == Kind::Boundary);
-        let wall = walls.filter_map(|f| boundary(f, packet)).reduce(|a, b| if b.along < a.along { b } else { a });
-        match (wall, self.too_dense(i, packet)) {
-            (Some(a), Some(b)) => Some(if b.along < a.along { b } else { a }),
-            (a, b) => a.or(b),
-        }
+        walls.filter_map(|f| boundary(f, packet)).chain(self.too_dense(i, packet)).collect()
     }
 
     /// Where the packet's trajectory would first climb past its physical limit. Going down the
@@ -247,39 +243,38 @@ impl Universe {
     /// from the point toward its origin.
     fn steepest(&self, known: &Known, point: Pos, way: Pos) -> (usize, Pos) {
         let mut best = (0.0, self.physics.space.region(point), way);
-        for (i, density) in known.parts(point) {
+        for (i, _) in known.parts(point) {
             let field = self.cells[i].density();
             let toward = (field.origin - point).unit();
             let rise = field.slope * way.dot(toward);
-            if density > 0.0 && rise > best.0 {
+            if rise > best.0 {
                 best = (rise, i, toward);
             }
         }
         (best.1, best.2)
     }
 
-    /// The pushes of cell `i`'s own fields on the packet. Three cells speak to every packet, so each
-    /// gives a third of what all three share.
+    /// The pushes of cell `i`'s own fields on the packet, each field's whole. What a cell gives
+    /// doesn't depend on what the packet's other cells give.
     fn impulses(&self, i: usize, packet: &Packet) -> Vec<Impulse> {
         let mut out = Vec::new();
         for field in &self.cells[i].fields {
             match field.kind {
                 Kind::Gravity if field.slope != 0.0 => {
-                    let momentum = field.rises * (-field.slope * packet.mass / 3.0);
+                    let momentum = field.rises * (-field.slope * packet.mass);
                     out.push(Impulse { source: Source::Gravity, momentum });
                 }
                 Kind::Density => {
-                    // Redistribution: past its limit, a packet is eased down each field's gradient,
-                    // toward a speed in proportion to how far past it is (its own size in a phase at
-                    // most). One already leaving that fast needs no push.
+                    // Redistribution: past its limit, a packet is eased down the field's gradient,
+                    // toward a speed in proportion to how far past it is. One already leaving that
+                    // fast needs no push, and a flat field has no down.
                     let limit = self.physics.limit(packet.mass);
                     let local = self.known(i).local_density(packet.position);
-                    let part = field.density(packet.position) / 3.0;
                     let away = (packet.position - field.origin).unit();
-                    if local > limit && part > 0.0 && away != Pos::default() {
+                    if local > limit && field.slope > 0.0 && away != Pos::default() {
                         let ease = self.physics.ease((local - limit) / limit);
                         let short = (ease - packet.velocity.dot(away)).clamp(0.0, ease);
-                        let momentum = away * (packet.mass * short * part / local);
+                        let momentum = away * (packet.mass * short);
                         out.push(Impulse { source: Source::Density, momentum });
                     }
                 }
@@ -300,7 +295,7 @@ impl Universe {
 
     /// The local density at `p`, as an observer who can read every cell sees it.
     pub fn local_density(&self, p: Pos) -> f32 {
-        self.physics.space.locale(p).into_iter().map(|i| self.cells[i].density().density(p)).sum::<f32>() / 3.0
+        self.physics.space.locale(p).into_iter().map(|i| self.cells[i].density().at(p)).sum::<f32>() / 3.0
     }
 
     pub fn packets(&self) -> impl Iterator<Item = &Packet> {

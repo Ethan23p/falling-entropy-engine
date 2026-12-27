@@ -1,4 +1,4 @@
-//! Fields, the terrain: every cell is coupled to a few, and everything a cell tells a packet comes
+//! Fields, the terrain: a cell is coupled to any number of them, and everything a cell tells a packet comes
 //! from reading them.
 
 use crate::{Physics, Pos};
@@ -58,14 +58,10 @@ impl Field {
         (p - self.origin) * self.slope
     }
 
-    /// The density this field gives `p`: its value there, and nothing past its end.
-    pub fn density(&self, p: Pos) -> f32 {
-        self.at(p).max(0.0)
-    }
-
-    /// The local density field: the value is the total mass in the region, the origin the average
-    /// position, and it falls to nothing one cell separation from there. The average of points in
-    /// a region never leaves it, so the origin needs no clamping.
+    /// The density field: the value is the total mass in the region, the origin the average
+    /// position, and it falls through 0 one cell separation from there and on below. Like any
+    /// field it is a gradient, with no reach. Its origin stays within the cell's region; that is
+    /// a choice about this field's origin, not a rule about fields.
     pub fn local_density<'a>(cell: Pos, packets: impl IntoIterator<Item = &'a crate::Packet>) -> Field {
         let (mut value, mut sum) = (0.0, Pos::default());
         for p in packets {

@@ -119,7 +119,7 @@ impl Space {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Physics {
     pub space: Space,
-    /// The velocity gravity grants every packet each phase, whatever its mass.
+    /// The slope of every cell's gravity field: the velocity each one grants a packet each phase.
     pub gravity: f32,
     /// Overall resistance: the master rate behind drag and friction.
     pub burn: f32,
@@ -133,7 +133,8 @@ pub struct Physics {
     pub size: f32,
     /// A packet's dead zone per unit of mass: slower than this times its mass, it comes to rest.
     pub contentment: f32,
-    /// How much of its own size a packet twice past its limit is eased by in a phase.
+    /// How much of its own size one density field eases a packet by in a phase, when the packet is
+    /// twice past its limit.
     pub easing: f32,
 }
 
@@ -141,14 +142,14 @@ impl Physics {
     pub fn new(columns: usize, rows: usize) -> Physics {
         Physics {
             space: Space::new(columns, rows),
-            gravity: 0.02,
+            gravity: 0.0067,
             burn: 0.1,
             drag: 0.5,
             friction: 5.0,
             capacity: 24,
             size: 0.5,
             contentment: 0.002,
-            easing: 0.25,
+            easing: 0.08,
         }
     }
 
@@ -157,9 +158,9 @@ impl Physics {
         mass / (self.size * self.size)
     }
 
-    /// A packet's physical limit: the local density it can't climb past. It is what the packet
-    /// would find midway between three cells packed full of its own kind, so a heavy packet can
-    /// push into light matter, and a light packet can't push into heavy matter.
+    /// A packet's physical limit: the local density it can't climb past. It is in
+    /// proportion to its mass, so a heavy packet can move in among light ones, and not the other
+    /// way round. The number is the density midway between three cells full of packets of its mass.
     pub fn limit(&self, mass: f32) -> f32 {
         self.full(mass) * (1.0 - TRAVEL)
     }
