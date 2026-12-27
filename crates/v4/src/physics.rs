@@ -68,13 +68,13 @@ impl Space {
         self.lattice.spot(r, c)
     }
 
-    /// The cells adjacent to cell `i`, always in the same order: up to six on the offset lattice,
-    /// four on the aligned one.
-    pub fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+    /// The places adjacent to cell `i`, on the play field or off it, always in the same order: six
+    /// on the offset lattice, four on the aligned one.
+    fn around(&self, i: usize) -> impl Iterator<Item = (i64, i64)> + '_ {
         let (r, c) = self.place(i);
-        let (lean, over) = match self.lattice {
-            Lattice::Aligned => (0, 0),
-            Lattice::Offset => (if r % 2 == 0 { -1 } else { 0 }, 1),
+        let (lean, count) = match self.lattice {
+            Lattice::Aligned => (0, 4),
+            Lattice::Offset => (if r % 2 == 0 { -1 } else { 0 }, 6),
         };
         let all = [
             (r, c - 1),
@@ -84,7 +84,26 @@ impl Space {
             (r - 1, c + lean + 1),
             (r + 1, c + lean + 1),
         ];
-        all.into_iter().take(4 + 2 * over).filter_map(|(r, c)| self.at(r, c))
+        all.into_iter().take(count)
+    }
+
+    /// The cells adjacent to cell `i`.
+    pub fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        self.around(i).filter_map(|(r, c)| self.at(r, c))
+    }
+
+    /// The sides of cell `i` where a neighbour is missing, each as the direction out of the cell.
+    /// Together they are the play field's edge.
+    pub fn open_sides(&self, i: usize) -> impl Iterator<Item = Pos> + '_ {
+        let missing = self.around(i).filter(|&(r, c)| self.at(r, c).is_none());
+        missing.map(move |(r, c)| self.lattice.spot(r, c) - self.spot(i))
+    }
+
+    /// Whether `p` is in the region of cell `i`, its sides included: no farther than halfway to
+    /// any place adjacent to it.
+    pub fn holds(&self, i: usize, p: Pos) -> bool {
+        let from = p - self.spot(i);
+        self.around(i).all(|(r, c)| from.dot(self.lattice.spot(r, c) - self.spot(i)) <= 0.5 + 1e-3)
     }
 
     /// A packet's locale: the triangle of cells around `p`, nearest first. They are the three
@@ -124,16 +143,14 @@ impl Space {
         near.1
     }
 
-    /// The play field's shape: its rectangle, as (least corner, greatest corner). On the offset
-    /// lattice it runs where every place inside it is in some cell's hexagon: the sides through the
-    /// outermost cells of the wider rows, the top and bottom at the notches between hexagons. On the aligned one they run a quarter of a cell past the outermost cells.
-    pub fn bounds(&self) -> (Pos, Pos) {
+    /// How far the cells' regions reach, as (least corner, greatest corner).
+    pub fn extent(&self) -> (Pos, Pos) {
         let last = self.spot(self.len() - 1);
         match self.lattice {
-            Lattice::Aligned => (Pos::new(-0.25, -0.5), last + Pos::new(0.25, 0.5)),
+            Lattice::Aligned => (Pos::new(-0.5, -0.5), last + Pos::new(0.5, 0.5)),
             Lattice::Offset => {
-                let notch = 0.5 / 3f32.sqrt();
-                (Pos::new(0.0, -notch), Pos::new(self.columns as f32 - 0.5, last.y + notch))
+                let tip = 1.0 / 3f32.sqrt();
+                (Pos::new(-0.5, -tip), Pos::new(self.columns as f32, last.y + tip))
             }
         }
     }

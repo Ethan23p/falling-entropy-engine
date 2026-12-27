@@ -113,7 +113,7 @@ pub const MENU: &[Entry] = &[
         Walls,
         0,
         "Hard constraint: the boundary",
-        "A cell finds what is in the packet's way and answers with the point where it starts to constrain (the red line) and which way is in. The packet stops there and deflects.",
+        "A cell is missing a neighbor on some sides, and each of those sides is a wall. The cell answers with the point where it starts to constrain (the red line) and which way is in. The packet stops there and deflects.",
     ),
     e(
         Dense,
@@ -187,7 +187,12 @@ pub const MENU: &[Entry] = &[
         "Lattice",
         "How cells are arranged. Aligned rows make squares; offset rows make hexagons, where all six neighbours are equally far and three cells meet at every corner. The universe runs on the offset lattice.",
     ),
-    e(Shape, 1, "Shape", "The play field: the rectangle packets stay inside."),
+    e(
+        Shape,
+        1,
+        "Shape",
+        "The play field: every cell there is. Its edge is each side of a cell where a neighbour is missing.",
+    ),
     e(
         Vacuum,
         0,
@@ -404,7 +409,7 @@ fn pit() -> Stage {
 }
 
 fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
-    let (least, most) = physics.space.bounds();
+    let (least, most) = physics.space.extent();
     let pane = Pane { frames: run(physics, packets, PHASES.len()), offset: Pos::default(), caption: "" };
     Stage { panes: vec![pane], notches: PHASES.to_vec(), live: false, opens: 1, least, most, cell }
 }
@@ -459,7 +464,7 @@ pub fn build(item: Item) -> Stage {
         }
         Pull => {
             let p = Physics { gravity: Physics::new(2, 2).gravity * 0.1, ..still(4, 4) };
-            play(p, &[packet(YELLOW, 0.8, -0.2), packet(PINK, 1.75, -0.2), packet(VIOLET, 2.7, -0.2)])
+            play(p, &[packet(YELLOW, 0.5, -0.2), packet(PINK, 1.5, -0.2), packet(VIOLET, 2.5, -0.2)])
         }
         Intend => {
             let p = Physics { gravity: 0.0006, ..still(5, 4) };
@@ -485,19 +490,19 @@ pub fn build(item: Item) -> Stage {
             both(("yellow, mass 1", p, &meeting(YELLOW)), ("violet, mass 5", p, &meeting(VIOLET)))
         }
         Drag => {
-            let start = [mark(thrown(CYAN, 0.3, 0.4, 0.03, 0.0))];
+            let start = [mark(thrown(CYAN, 0.0, 0.0, 0.03, 0.0))];
             both(("no drag", still(6, 2), &start), ("drag", Physics { drag: 0.012, ..still(6, 2) }, &start))
         }
         Friction => {
-            let start = [mark(thrown(CYAN, 0.3, 0.4, 0.06, 0.0))];
+            let start = [mark(thrown(CYAN, 0.0, 0.0, 0.06, 0.0))];
             let rough = Physics { friction: Physics::new(2, 2).friction, ..still(4, 2) };
             both(("no friction", still(4, 2), &start), ("friction", rough, &start))
         }
         Contentment => {
             let p = Physics { drag: 0.012, contentment: 0.0016, ..still(6, 2) };
             both(
-                ("yellow, mass 1", p, &[mark(thrown(YELLOW, 0.3, 0.4, 0.05, 0.0))]),
-                ("violet, mass 5", p, &[mark(thrown(VIOLET, 0.3, 0.4, 0.05, 0.0))]),
+                ("yellow, mass 1", p, &[mark(thrown(YELLOW, 0.0, 0.0, 0.05, 0.0))]),
+                ("violet, mass 5", p, &[mark(thrown(VIOLET, 0.0, 0.0, 0.05, 0.0))]),
             )
         }
         Pit => pit(),
