@@ -719,7 +719,7 @@ impl Zoo {
                     tag(shapes, at(p.position) + Vec2::new(0.0, k * 0.35), "at rest", k * 0.17, DENSITY);
                 }
             }
-            Pull | Pit | One | ManyColors | TwoColors | Hypothetical => {
+            Pull | Pit | VioletPit | One | ManyColors | TwoColors | Hypothetical => {
                 for p in u.packets() {
                     self.draw_mass(shapes, a, w, p);
                 }
@@ -1222,7 +1222,7 @@ impl Zoo {
                 row("red", "what a packet left with the field it bounced off".into());
                 row("green", "what a cell passed on to a packet of its field".into());
             }
-            Pit | PassingPit => {
+            Pit | PassingPit | VioletPit => {
                 // Within a hundredth of a cell of where it was a quarter of a second ago.
                 let before = &self.stage.panes[0].frames[self.notch.saturating_sub(15)];
                 let near = |q: &&Packet| {
