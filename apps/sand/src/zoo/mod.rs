@@ -11,10 +11,7 @@ use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Screen, Shapes, rgba};
-use v4::{
-    Constraint, Feedback, Field, Kind, Lattice, Mode, Obstruction, Packet, Physics, Pos, Resolved, STEPS, Source,
-    TRAVEL, Universe,
-};
+use v4::{Feedback, Field, Kind, Lattice, Mode, Packet, Physics, Pos, STEPS, Universe};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -25,33 +22,33 @@ const CELL: u32 = 0xf0a848;
 const PULL: u32 = 0x58a6ff;
 const VELOCITY: u32 = 0xd58cff;
 const BLOCKED: u32 = 0xff5a4f;
-const PRESS: u32 = 0xffd23f;
+/// How wide a packet is drawn, in cell separations. No rule reads it.
+const WIDE: f32 = 0.3;
+/// How much longer than a phase's move a velocity is drawn.
+const LONGER: f32 = 4.0;
 
 /// What an exhibit draws of its universe, besides its own overlay.
 #[derive(Clone, Copy, PartialEq)]
 struct Layers {
     /// Every cell's local density, as a wash.
     density: bool,
-    /// Where it is too dense for the subject.
-    limit: bool,
     velocity: bool,
-    /// The subject's intention.
+    /// Every packet's intention.
     intention: bool,
     /// The exhibit's cell, lit.
     cell: bool,
     badges: bool,
 }
 
-const PLAIN: Layers =
-    Layers { density: false, limit: false, velocity: false, intention: false, cell: false, badges: false };
+const PLAIN: Layers = Layers { density: false, velocity: false, intention: false, cell: false, badges: false };
 
 fn layers(item: Item) -> Layers {
     use Item::*;
     match item {
-        Gravity | Burn | Drag | Friction | Contentment | Momentum | Mass | Energy | Colour | Velocity => {
-            Layers { velocity: true, ..PLAIN }
-        }
-        Capacity | CellCached => Layers { cell: true, velocity: true, ..PLAIN },
+        Hypothetical => Layers { density: true, intention: true, ..PLAIN },
+        Loss => Layers { intention: true, ..PLAIN },
+        Gravity | Velocity => Layers { velocity: true, ..PLAIN },
+        CellCached => Layers { cell: true, velocity: true, ..PLAIN },
         Cell | CellPosition | CellFields | BoundaryField | PositionField | GravityField => {
             Layers { cell: true, ..PLAIN }
         }
@@ -59,9 +56,7 @@ fn layers(item: Item) -> Layers {
         CellFeedback | Field | DensityField => Layers { cell: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         LocalDensity => Layers { density: true, ..PLAIN },
-        Easing => Layers { density: true, velocity: true, ..PLAIN },
-        HardConstraint | Movement | Feedback => Layers { density: true, limit: true, intention: true, ..PLAIN },
-        Impulses | Intention => Layers { intention: true, ..PLAIN },
+        Feedback | Intention => Layers { density: true, intention: true, ..PLAIN },
         _ => PLAIN,
     }
 }
@@ -126,7 +121,7 @@ struct Shown<'a> {
 
 impl Default for Zoo {
     fn default() -> Self {
-        let selected = Item::Physics_;
+        let selected = Item::Hypothetical;
         let stage = build(selected);
         Zoo {
             selected,
@@ -311,17 +306,17 @@ impl Zoo {
         field
             .outline(k * if lit { 0.05 } else { 0.02 }, rgba(if lit { overlay::pulse(self.time) } else { MUTED }, 0.9));
 
-        if l.density || l.limit {
-            self.draw_density(shapes, a, w, l);
+        if l.density {
+            self.draw_density(shapes, a, w);
         }
         for (i, c) in u.cells.iter().enumerate() {
             let subject = l.cell && i == self.stage.cell;
             if subject {
-                hex_fill(shapes, at(c.position), k * 0.98, overlay::mix(SURFACE, CELL, 0.22));
+                cell_fill(shapes, u, at(c.position), k * 0.98, overlay::mix(SURFACE, CELL, 0.22));
             }
         }
         for c in &u.cells {
-            hex_outline(shapes, at(c.position), k, k * 0.012, rgba(MUTED, 0.35));
+            cell_outline(shapes, u, at(c.position), k, k * 0.012, rgba(MUTED, 0.35));
             shapes.circle(at(c.position), k * 0.025, rgba(MUTED, 0.7));
         }
         if l.cell {
@@ -329,19 +324,24 @@ impl Zoo {
         }
         // The subject on top.
         for p in u.packets().filter(|p| !is_subject(p)).chain(&w.subject) {
-            self.draw_packet(shapes, a, w.offset, p, u.physics.size, 1.0);
+            self.draw_packet(shapes, a, w.offset, p, 1.0);
         }
-        if l.intention
-            && let Some(p) = &w.subject
-        {
-            let (from, to) = (at(p.position), at(p.intention));
-            shapes.circle(to, k * u.physics.size * 0.5, rgba(VELOCITY, 0.12)).outline(k * 0.02, rgba(VELOCITY, 0.9));
-            dashed(shapes, from, to, k * 0.025, rgba(VELOCITY, 0.9));
+        if l.intention {
+            for p in u.packets() {
+                let to = at(u.resolve(p).intention);
+                dashed(shapes, at(p.position), to, k * 0.015, rgba(p.colour, 0.9));
+                ring(shapes, to, k * WIDE * 0.5, rgba(p.colour, 0.9), k * 0.015);
+            }
         }
         if l.velocity {
             for p in u.packets().filter(|p| p.velocity.length() > 1e-4) {
-                // Drawn as far as it goes in a phase.
-                overlay::arrow(shapes, at(p.position), at(p.position + p.velocity), k * 0.035, rgba(VELOCITY, 1.0));
+                overlay::arrow(
+                    shapes,
+                    at(p.position),
+                    at(p.position + p.velocity * LONGER),
+                    k * 0.03,
+                    rgba(VELOCITY, 1.0),
+                );
             }
         }
         if l.badges {
@@ -356,33 +356,43 @@ impl Zoo {
         }
     }
 
-    fn draw_packet(&self, shapes: &mut Shapes, a: &Areas, offset: Pos, p: &Packet, size: f32, alpha: f32) {
+    fn draw_packet(&self, shapes: &mut Shapes, a: &Areas, offset: Pos, p: &Packet, alpha: f32) {
         let k = a.scale;
         let subject = is_subject(p);
-        let disc = shapes.circle(a.px(p.position + offset), k * size * 0.5, rgba(p.colour, 0.8 * alpha));
+        let disc = shapes.circle(a.px(p.position + offset), k * WIDE * 0.5, rgba(p.colour, 0.8 * alpha));
         disc.outline(k * if subject { 0.035 } else { 0.015 }, rgba(if subject { INK } else { BACKDROP }, alpha));
     }
 
-    /// The local density as a wash of dots, and hatching where it is past the subject's limit.
-    fn draw_density(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, l: Layers) {
+    /// The local density as a wash of dots.
+    fn draw_density(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        self.draw_wash(shapes, a, w, DENSITY, |p| w.u.local_density(p) / exhibits::PINK * 0.6);
+    }
+
+    /// Shades the play field by `strength`, 0 to 1.
+    fn draw_wash(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, color: u32, strength: impl Fn(Pos) -> f32) {
         let (least, most) = w.u.physics.space.bounds();
-        let step = 0.1;
-        let limit = w.subject.map(|p| w.u.physics.limit(p.mass));
-        let (nx, ny) = (((most.x - least.x) / step) as i32, ((most.y - least.y) / step) as i32);
-        for iy in 0..ny {
-            for ix in 0..nx {
-                let p = least + Pos::new(ix as f32 + 0.5, iy as f32 + 0.5) * step;
-                let density = w.u.local_density(p);
-                if density < 0.02 {
-                    continue;
-                }
-                let at = a.px(p + w.offset);
-                let full = w.u.physics.limit(exhibits::PINK);
-                shapes.rect(at, Vec2::splat(a.scale * step), rgba(DENSITY, (density / full).min(1.0) * 0.45));
-                if l.limit && limit.is_some_and(|m| density > m) && (ix + iy) % 2 == 0 {
-                    shapes.rect(at, Vec2::new(a.scale * step * 1.3, a.scale * 0.018), rgba(BLOCKED, 0.9)).rotate(-0.8);
+        let (nx, ny) = (((most.x - least.x) / 0.1).round().max(1.0), ((most.y - least.y) / 0.1).round().max(1.0));
+        let step = Pos::new((most.x - least.x) / nx, (most.y - least.y) / ny);
+        for iy in 0..ny as i32 {
+            for ix in 0..nx as i32 {
+                let p = least + Pos::new((ix as f32 + 0.5) * step.x, (iy as f32 + 0.5) * step.y);
+                let alpha = strength(p).clamp(0.0, 1.0) * 0.75;
+                if alpha > 0.01 {
+                    shapes.rect(a.px(p + w.offset), Vec2::new(step.x, step.y) * a.scale, rgba(color, alpha));
                 }
             }
+        }
+    }
+
+    /// The loss the packet's cells tell it of, over the places it weighs up: brightest at the least.
+    fn draw_loss(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, p: &Packet) {
+        let feedback: Vec<&Feedback> = w.u.feedback_for(p).into_iter().map(|(_, f)| f).collect();
+        let least = p.loss(w.u.resolve(p).intention, &feedback);
+        self.draw_wash(shapes, a, w, PULL, |q| {
+            if q.distance(p.position) > 1.0 { 0.0 } else { 1.0 - (p.loss(q, &feedback) - least) / 1.2 }
+        });
+        for q in w.u.packets().filter(|q| !is_subject(q)).chain([p]) {
+            self.draw_packet(shapes, a, w.offset, q, 1.0);
         }
     }
 
@@ -397,6 +407,20 @@ impl Zoo {
         let here = cell.position;
         let lit = overlay::pulse(self.time);
         match self.selected {
+            Hypothetical | Mass => {
+                for p in u.packets() {
+                    // Packets on one spot hide each other, so the label counts them all.
+                    let here = u.packets().filter(|q| q.position.distance(p.position) < 0.02);
+                    let text = here.map(|q| num(q.mass)).collect::<Vec<_>>().join("+");
+                    let size = fit(shapes, &text, k * 0.16, k * WIDE * 0.85);
+                    shapes.text(at(p.position), size, &text, rgba(BACKDROP, 1.0));
+                }
+            }
+            Loss => {
+                if let Some(p) = &w.subject {
+                    self.draw_loss(shapes, a, w, p);
+                }
+            }
             Vacuum => {
                 for c in u.cells.iter().filter(|c| c.cached.is_empty()) {
                     for d in [-0.24f32, 0.0, 0.24] {
@@ -462,8 +486,8 @@ impl Zoo {
                 1 => {
                     // Updated, but still in the cell that held them: where each one went.
                     for (p, m) in cell.cached.iter().zip(&cell.moved) {
-                        self.draw_packet(shapes, a, w.offset, &m.packet, u.physics.size, 0.6);
-                        dashed(shapes, at(p.position), at(m.packet.position), k * 0.025, rgba(INK, 0.9));
+                        self.draw_packet(shapes, a, w.offset, m, 0.6);
+                        dashed(shapes, at(p.position), at(m.position), k * 0.025, rgba(INK, 0.9));
                     }
                 }
                 _ => {}
@@ -515,49 +539,12 @@ impl Zoo {
                     ring(shapes, at(p.position), k * 0.3, rgba(lit, 1.0), k * 0.03);
                 }
             }
-            Feedback | Impulses => {
+            Feedback => {
                 if let Some(p) = &w.subject {
-                    for (c, f) in u.feedback_for(p) {
+                    for (c, _) in u.feedback_for(p) {
                         let from = u.cells[c].position;
                         hex_outline(shapes, at(from), k * 0.96, k * 0.025, rgba(CELL, 0.9));
                         dashed(shapes, at(from), at(p.position), k * 0.02, rgba(CELL, 0.8));
-                        if self.selected == Impulses {
-                            // Each share leaves from the cell that gives it.
-                            for m in &f.impulses {
-                                overlay::arrow(
-                                    shapes,
-                                    at(from),
-                                    at(from + m.momentum * 2.0),
-                                    k * 0.04,
-                                    rgba(PULL, 1.0),
-                                );
-                            }
-                        }
-                    }
-                    self.draw_constraint(shapes, a, w, &u.resolve(p).constraints);
-                    let sum = u.resolve(p).impulse;
-                    overlay::arrow(shapes, at(p.position), at(p.position + sum * 2.0), k * 0.055, rgba(PULL, 1.0));
-                }
-            }
-            HardConstraint | Movement => {
-                if let Some(p) = &w.subject {
-                    self.draw_resolving(shapes, a, w, p);
-                }
-            }
-            Easing => {
-                if let Some(p) = &w.subject {
-                    for (c, f) in u.feedback_for(p) {
-                        for m in f.impulses.iter().filter(|m| m.source == Source::Density) {
-                            let origin = u.cells[c].density().origin;
-                            cross(shapes, at(origin), k * 0.08, k * 0.03, rgba(INK, 1.0));
-                            overlay::arrow(
-                                shapes,
-                                at(p.position),
-                                at(p.position + m.momentum * 2.0),
-                                k * 0.05,
-                                rgba(PRESS, 1.0),
-                            );
-                        }
                     }
                 }
             }
@@ -569,7 +556,7 @@ impl Zoo {
             PacketPosition | PacketPhase => {
                 if let Some(p) = &w.subject {
                     let locale = u.physics.space.locale(p.position);
-                    for (n, c) in locale.into_iter().enumerate() {
+                    for (n, &c) in locale.iter().enumerate() {
                         let next = locale[(n + 1) % 3];
                         overlay::line(
                             shapes,
@@ -592,67 +579,7 @@ impl Zoo {
                     tag(shapes, at(p.position) + Vec2::new(0.0, k * 0.38), &text, k * 0.17, INK);
                 }
             }
-            Velocity | Contentment => {
-                if let Some(p) = &w.subject {
-                    // The joystick around the packet: its rim is as far as a phase can take it.
-                    ring(shapes, at(p.position), k * TRAVEL, rgba(VELOCITY, 0.7), k * 0.02);
-                    let zone = u.physics.content_under(p.mass).max(0.02);
-                    shapes.circle(at(p.position), k * zone, rgba(INK, 0.35)).outline(k * 0.012, rgba(INK, 0.9));
-                }
-            }
-            Intention => {
-                if let Some(p) = &w.subject {
-                    ring(shapes, at(p.position), k * TRAVEL, rgba(VELOCITY, 0.35), k * 0.012);
-                }
-            }
-            Burn | Energy | Momentum => {
-                for p in u.packets() {
-                    let (momentum, energy) = (p.momentum().length(), p.energy);
-                    let foot = at(p.position) + Vec2::new(-k * 0.25, k * 0.42);
-                    bar(shapes, foot, k * 0.5 * momentum, k * 0.07, VELOCITY);
-                    if self.selected != Momentum {
-                        bar(shapes, foot + Vec2::new(0.0, k * 0.11), k * 0.5 * energy, k * 0.07, BLOCKED);
-                    }
-                }
-            }
             _ => {}
-        }
-    }
-
-    /// A packet working through its feedback: what stops it, where it ends up, what it means to do.
-    fn draw_resolving(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, p: &Packet) {
-        let k = a.scale;
-        let at = |q: Pos| a.px(q + w.offset);
-        let r = w.u.resolve(p);
-        let stepping = self.selected == Item::Movement;
-        if stepping && self.notch == 0 {
-            return;
-        }
-        if stepping && self.notch == 3 {
-            overlay::arrow(shapes, at(p.position), at(p.position + p.velocity), k * 0.045, rgba(VELOCITY, 1.0));
-            return;
-        }
-        if stepping {
-            for (c, _) in w.u.feedback_for(p) {
-                hex_outline(shapes, at(w.u.cells[c].position), k * 0.96, k * 0.025, rgba(CELL, 0.9));
-            }
-        }
-        self.draw_constraint(shapes, a, w, &r.constraints);
-        if stepping && self.notch == 2 {
-            self.draw_packet(shapes, a, w.offset, &r.packet, w.u.physics.size, 1.0);
-            overlay::arrow(shapes, at(p.position), at(r.packet.position), k * 0.05, rgba(INK, 1.0));
-        }
-    }
-
-    fn draw_constraint(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, constraints: &[Constraint]) {
-        let k = a.scale;
-        let at = |q: Pos| a.px(q + w.offset);
-        for c in constraints {
-            // The surface it meets, and the direction toward the field's origin.
-            let along = Pos::new(-c.toward.y, c.toward.x) * 0.35;
-            overlay::line(shapes, at(c.point - along), at(c.point + along), k * 0.045, rgba(BLOCKED, 1.0));
-            overlay::arrow(shapes, at(c.point), at(c.point + c.toward * 0.4), k * 0.035, rgba(BLOCKED, 1.0));
-            shapes.circle(at(c.point), k * 0.05, rgba(INK, 1.0));
         }
     }
 
@@ -671,7 +598,7 @@ impl Zoo {
         }
         // Packets over the shade, so it doesn't change their colours.
         for p in w.u.packets().filter(|p| !is_subject(p)).chain(&w.subject) {
-            self.draw_packet(shapes, a, w.offset, p, w.u.physics.size, 1.0);
+            self.draw_packet(shapes, a, w.offset, p, 1.0);
         }
     }
 
@@ -909,7 +836,6 @@ impl Zoo {
         let u = w.u;
         let p = &u.physics;
         let cell = &u.cells[self.stage.cell];
-        let shipped = Physics::new(p.space.columns, p.space.rows);
         // Each pane's subject, by the pane's caption.
         let each = |row: &mut dyn FnMut(&str, String), f: &dyn Fn(&Shown, &Packet) -> String| {
             for (s, pane) in shown.iter().zip(&self.stage.panes) {
@@ -919,13 +845,40 @@ impl Zoo {
             }
         };
         match self.selected {
+            Hypothetical => {
+                row("phase", (cell.phase).to_string());
+                for (s, pane) in shown.iter().zip(&self.stage.panes) {
+                    let mut all: Vec<&Packet> = s.u.packets().collect();
+                    all.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
+                    let text = |p: &&Packet| {
+                        format!("{} {}", color(p), ["top", "middle", "bottom"][s.u.physics.space.region(p.position)])
+                    };
+                    row(
+                        &format!("{}: cells, from the top", pane.caption),
+                        all.iter().map(text).collect::<Vec<_>>().join("; "),
+                    );
+                }
+            }
+            Loss => {
+                row("loss", "local density + mass x gravity x height".into());
+                each(&mut row, &|s, q| {
+                    let feedback: Vec<&v4::Feedback> = s.u.feedback_for(q).into_iter().map(|(_, f)| f).collect();
+                    let to = s.u.resolve(q).intention;
+                    if to == q.position {
+                        return "already at the least loss, so it stays".into();
+                    }
+                    let (here, there) = (q.loss_parts(q.position, &feedback), q.loss_parts(to, &feedback));
+                    format!(
+                        "density {} here, {} there; the drop gains {}",
+                        num(here.0),
+                        num(there.0),
+                        num(here.1 - there.1)
+                    )
+                });
+            }
             Physics_ => {
                 row("gravity", num(p.gravity));
-                row("burn", format!("{} (drag {}, friction {})", num(p.burn), num(p.drag), num(p.friction)));
-                row("cell capacity", p.capacity.to_string());
-                row("packet physical size", num(p.size));
-                row("contentment", format!("{} per unit of mass", num(p.contentment)));
-                row("easing (not on the board yet)", num(p.easing));
+                row("stride, the most a packet moves in a phase", num(Physics::of(p.space).stride));
             }
             Lattice_ => {
                 row("aligned", "4 cells one separation away, 4 more on the corners".into());
@@ -933,37 +886,10 @@ impl Zoo {
             }
             Shape => row("this one", format!("{} columns by {} rows", p.space.columns, p.space.rows)),
             Gravity => {
-                row("from each cell, each phase", format!("{} here, {} shipped", num(p.gravity), num(shipped.gravity)));
+                row("the one value", num(p.gravity));
                 for q in u.packets() {
-                    row(name(q), format!("falling at {}", num(q.velocity.y)));
+                    row(name(q), format!("moved {} down", num(q.velocity.y)));
                 }
-            }
-            Burn | Energy => {
-                row("burn", format!("{} here, {} shipped", num(p.burn), num(shipped.burn)));
-                each(&mut row, &|_, q| {
-                    format!("momentum {} (violet), energy {} (red)", num(q.momentum().length()), num(q.energy))
-                });
-            }
-            Drag | Friction => {
-                each(&mut row, &|_, q| format!("velocity {}, energy {}", num(q.velocity.x), num(q.energy)))
-            }
-            Capacity => {
-                row("capacity", format!("{} here, {} shipped", p.capacity, shipped.capacity));
-                row("cached", cell.cached.len().to_string());
-                row("destroyed", cell.ledger.lost.to_string());
-            }
-            Size => {
-                for s in &shown {
-                    let q = &s.u.physics;
-                    row(&format!("size {}", num(q.size)), format!("a cell full of cyan has mass {}", num(q.full(1.0))));
-                }
-            }
-            Contentment => {
-                row(
-                    "dead zone",
-                    format!("{} for pink here, {} shipped", num(p.content_under(2.0)), num(shipped.content_under(2.0))),
-                );
-                each(&mut row, &|_, q| format!("speed {}, energy {}", num(q.velocity.length()), num(q.energy)));
             }
             Vacuum => row(
                 "cells of vacuum",
@@ -1045,48 +971,13 @@ impl Zoo {
                     }
                 }
             }
-            HardConstraint => {
-                each(&mut row, &|s, q| {
-                    let r = s.u.resolve(q);
-                    format!("too dense above {}; {}", num(s.u.physics.limit(q.mass)), constraints_text(&r.constraints))
-                });
-            }
-            Impulses => {
-                if let Some(q) = &w.subject {
-                    for (n, (_, f)) in u.feedback_for(q).into_iter().enumerate() {
-                        row(["nearest cell", "second", "third"][n], feedback_text(f));
-                    }
-                    row("added up", pair(u.resolve(q).impulse));
-                }
-            }
-            Easing => {
-                row(
-                    "easing (not on the board yet)",
-                    format!("{} here, {} shipped", num(p.easing), num(shipped.easing)),
-                );
-                each(&mut row, &|s, q| {
-                    format!(
-                        "local density {}, too dense above {}",
-                        num(s.u.local_density(q.position)),
-                        num(s.u.physics.limit(q.mass))
-                    )
-                });
-            }
-            Movement => {
-                if let Some(q) = &w.subject {
-                    let r = u.resolve(q);
-                    self.movement_rows(q, &r, &mut row);
-                }
-            }
             Packet_ => {
                 if let Some(q) = &w.subject {
                     row("mass", num(q.mass));
                     row("position", point(q.position));
                     row("phase", q.phase.to_string());
                     row("velocity", pair(q.velocity));
-                    row("momentum", pair(q.momentum()));
                     row("intention", point(q.intention));
-                    row("energy", num(q.energy));
                 }
             }
             PacketPosition => each(&mut row, &|_, q| point(q.position)),
@@ -1095,17 +986,10 @@ impl Zoo {
                 let angle = (-q.velocity.y).atan2(q.velocity.x).to_degrees();
                 format!("magnitude {}, directionality {angle:.0} degrees", num(q.velocity.length()))
             }),
-            Momentum | Mass => {
-                for q in u.packets() {
-                    row(
-                        name(q),
-                        format!(
-                            "mass {}, velocity {}, momentum {}",
-                            num(q.mass),
-                            num(q.velocity.x),
-                            num(q.momentum().x)
-                        ),
-                    );
+            Mass => {
+                for q in [exhibits::YELLOW, exhibits::CYAN, exhibits::PINK] {
+                    let of = u.packets().filter(|p| p.mass == q).collect::<Vec<_>>();
+                    row(of.first().map_or("", |p| name(p)), format!("{} of them", of.len()));
                 }
             }
             Intention => each(&mut row, &|_, q| format!("from {} to {}", point(q.position), point(q.intention))),
@@ -1114,29 +998,18 @@ impl Zoo {
         }
         out
     }
-
-    fn movement_rows(&self, q: &Packet, r: &Resolved, row: &mut dyn FnMut(&str, String)) {
-        match self.notch {
-            0 => row("it means to go", format!("from {} to {}", point(q.position), point(q.intention))),
-            1 => {
-                row("hard constraints", constraints_text(&r.constraints));
-                row("impulses, added up", pair(r.impulse));
-            }
-            2 => {
-                row("it ends up at", point(r.packet.position));
-                row("velocity off the constraint", pair(r.deflected));
-            }
-            _ => {
-                row("velocity", pair(q.velocity));
-                row("next intention", point(q.intention));
-                row("energy", num(q.energy));
-            }
-        }
-    }
 }
 
 fn name(p: &Packet) -> &'static str {
-    if p.mass > 1.5 { "pink (mass 2)" } else { "cyan (mass 1)" }
+    match p.mass {
+        exhibits::PINK => "pink (mass 4)",
+        exhibits::CYAN => "cyan (mass 2)",
+        _ => "yellow (mass 1)",
+    }
+}
+
+fn color(p: &Packet) -> &'static str {
+    name(p).split(' ').next().unwrap_or_default()
 }
 
 fn kind(k: Kind) -> &'static str {
@@ -1184,23 +1057,11 @@ fn field_text(f: &Field) -> String {
     }
 }
 
-fn constraints_text(all: &[Constraint]) -> String {
-    let text = |c: &Constraint| {
-        let what = match c.obstruction {
-            Obstruction::Boundary => "the boundary",
-            Obstruction::Density(_) => "too dense",
-        };
-        format!("{what} at {}, {:.0}% of the way", point(c.point), c.along * 100.0)
-    };
-    if all.is_empty() { "nothing in the way".into() } else { all.iter().map(text).collect::<Vec<_>>().join("; ") }
-}
-
 fn feedback_text(f: &Feedback) -> String {
-    let mut sum = Pos::default();
-    for i in &f.impulses {
-        sum += i.momentum;
-    }
-    format!("{}; impulse {}, {}", constraints_text(&f.constraints), num(sum.x), num(-sum.y))
+    let density = f.fields.iter().find(|f| f.kind == Kind::Density).map_or(0.0, |d| d.at(f.packet.position).max(0.0));
+    let walls = f.fields.iter().filter(|f| f.kind == Kind::Boundary).count();
+    let walls = if walls > 0 { ", and a boundary" } else { "" };
+    format!("density {} where it is, the one gravity{walls}", num(density))
 }
 
 // Drawing.
@@ -1216,6 +1077,25 @@ fn hex_fill(shapes: &mut Shapes, c: Vec2, scale: f32, color: u32) {
     let band = Vec2::new(scale, scale / 3f32.sqrt());
     for k in 0..3 {
         shapes.rect(c, band, rgba(color, 1.0)).rotate(k as f32 * std::f32::consts::FRAC_PI_3);
+    }
+}
+
+fn cell_fill(shapes: &mut Shapes, u: &Universe, c: Vec2, scale: f32, color: u32) {
+    match u.physics.space.lattice {
+        Lattice::Aligned => {
+            shapes.rect(c, Vec2::splat(scale), rgba(color, 1.0));
+        }
+        Lattice::Offset => hex_fill(shapes, c, scale, color),
+    }
+}
+
+/// A cell's region: a square on the aligned lattice, a hexagon on the offset one.
+fn cell_outline(shapes: &mut Shapes, u: &Universe, c: Vec2, scale: f32, width: f32, color: [f32; 4]) {
+    match u.physics.space.lattice {
+        Lattice::Aligned => {
+            shapes.rect(c, Vec2::splat(scale), [color[0], color[1], color[2], 0.0]).outline(width, color);
+        }
+        Lattice::Offset => hex_outline(shapes, c, scale, width, color),
     }
 }
 
@@ -1240,12 +1120,6 @@ fn dashed(shapes: &mut Shapes, a: Vec2, b: Vec2, width: f32, color: [f32; 4]) {
     for k in 0..n as usize {
         let (t, w) = (k as f32 / n, 0.55 / n);
         overlay::line(shapes, a + (b - a) * t, a + (b - a) * (t + w), width, color);
-    }
-}
-
-fn bar(shapes: &mut Shapes, left: Vec2, length: f32, height: f32, color: u32) {
-    if length > 0.0 {
-        shapes.rect(left + Vec2::new(length * 0.5, 0.0), Vec2::new(length, height), rgba(color, 1.0));
     }
 }
 

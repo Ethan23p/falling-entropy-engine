@@ -6,9 +6,12 @@
 //!
 //! - `physics`: the controller. Space (the lattice, the play field's shape) and the constants.
 //! - `field`: the terrain. A value, a slope and an origin, read by its mode.
-//! - `packet`: the physics bodies, and how one resolves its cells' feedback into its next state.
+//! - `packet`: the physics bodies, and how one resolves its cells' feedback into its next place.
 //! - `cell`: the environment, and the steps of its update.
 //! - `universe`: every cell, and the phase check that lets them update in any order.
+//!
+//! One rule moves everything: a packet heads for the place around it with the least loss, which is
+//! the local density there plus its own mass times the height.
 //!
 //! Every write is a self-write: a cell affects a neighbour only through state the neighbour reads.
 
@@ -19,9 +22,9 @@ mod physics;
 mod pos;
 mod universe;
 
-pub use cell::{Cell, Constraint, Feedback, Impulse, Ledger, Moved, Obstruction, Press, STEPS, Source, Step};
+pub use cell::{Cell, Feedback, STEPS, Step};
 pub use field::{Field, Kind, Mode};
-pub use packet::{Packet, Resolved};
-pub use physics::{Lattice, Physics, ROW, Space, TRAVEL};
+pub use packet::Packet;
+pub use physics::{Lattice, Physics, ROW, Space};
 pub use pos::Pos;
-pub use universe::{Known, Universe};
+pub use universe::Universe;
