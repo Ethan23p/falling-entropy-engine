@@ -92,7 +92,7 @@ pub const MENU: &[Entry] = &[
         Slant,
         1,
         "A slanted surface",
-        "The same formula, off a surface at an angle. The surface turns around only the part of the velocity heading into it (red), so gravity's pull ends up as movement along it. Ideal: it hops lower and lower, runs downhill, and comes to rest at the bottom. Open: the lower one waits, because a packet stops where it meets a surface, even while its velocity along it builds up.",
+        "The same formula, off a surface at an angle. The surface refuses only the part of the movement heading into it (red), and turns that part around. The rest is travel along it. Ideal: it hops lower and lower, runs downhill, and comes to rest at the bottom.",
     ),
     e(
         Regions,

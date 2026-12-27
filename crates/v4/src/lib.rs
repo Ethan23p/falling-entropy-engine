@@ -27,7 +27,7 @@ mod physics;
 mod pos;
 mod universe;
 
-pub use cell::{Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Step};
+pub use cell::{Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Slide, Step};
 pub use field::{Field, Kind, Mode};
 pub use map::{Map, Placed};
 pub use packet::{Locale, Outcome, Packet};

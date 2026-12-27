@@ -159,6 +159,7 @@ impl Cell {
         let answer = |(n, p): (Neighbour, &Packet)| Feedback {
             from: n.way,
             packet: *p,
+            slide: if n.way == Pos::default() { self.slide(neighbours, p, constants) } else { None },
             ..self.feedback(neighbours, &self.sees(&n, p), constants)
         };
         Cell { feedback: asking.map(answer).collect(), ..self.clone() }
@@ -174,7 +175,37 @@ impl Cell {
         let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
         let impulses =
             gravity.map(|f| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) }).collect();
-        Feedback { from: Pos::default(), packet: *packet, constraints, impulses }
+        Feedback { from: Pos::default(), packet: *packet, constraints, slide: None, impulses }
+    }
+
+    /// How a packet in this cell's region goes on from where it is stopped. An obstruction refuses
+    /// only the part of the movement heading into it: the rest is along it, until something else is
+    /// in the way.
+    fn slide(&self, neighbours: &[Neighbour], packet: &Packet, constants: &Constants) -> Option<Slide> {
+        // Only what the movement heads into can stop it, not what it is moving along.
+        let met = |leg: &Packet, least: f32| {
+            let way = (leg.intention - leg.position).unit();
+            let read = |n: &Neighbour| {
+                let seen = leg.shifted(n.way * -1.0);
+                let sides = n.cell.fields.iter().filter_map(move |f| boundary(f, &seen));
+                let theirs = sides.filter(|c| n.cell.holds(c.point)).map(|c| c.shifted(n.way));
+                theirs.collect::<Vec<_>>()
+            };
+            let sides = self.and(neighbours).flat_map(|n| read(&n));
+            let all = sides.chain(self.too_dense(neighbours, leg, constants));
+            first_met(all.filter(|c| c.toward.dot(way) > least))
+        };
+        let stopped = met(packet, 0.0);
+        let from = stopped.first()?.point;
+        let rest = packet.intention - from;
+        // Along one of them, where that doesn't head into another: between two there may be no way on.
+        let beside = |c: &Constraint| rest - c.toward * rest.dot(c.toward).max(0.0);
+        let clear = |way: &Pos| stopped.iter().all(|c| way.dot(c.toward) <= 1e-3 * way.length());
+        let ways = stopped.iter().map(beside).filter(|way| way.length() > 1e-6 && clear(way));
+        let along = ways.max_by(|a, b| a.length().total_cmp(&b.length()))?;
+        let leg = Packet { position: from, intention: from + along, ..*packet };
+        let next = met(&leg, 1e-3);
+        Some(Slide { to: next.first().map_or(leg.intention, |c| c.point), stopped: next })
     }
 
     /// Where the packet's trajectory would climb the local density past its limit, by the fields of
@@ -261,6 +292,20 @@ fn boundary(field: &Field, packet: &Packet) -> Option<Constraint> {
     Some(Constraint { obstruction: Obstruction::Boundary, point, toward: field.rises, along })
 }
 
+/// The hard constraints that hold: every one at the first point on the trajectory where any does.
+/// Several cells may report the same one.
+pub(crate) fn first_met(all: impl Iterator<Item = Constraint>) -> Vec<Constraint> {
+    let all: Vec<Constraint> = all.collect();
+    let first = all.iter().map(|c| c.along).fold(f32::INFINITY, f32::min);
+    let mut out: Vec<Constraint> = Vec::new();
+    for c in all.iter().filter(|c| c.along <= first + 1e-4) {
+        if !out.iter().any(|o| o.obstruction == c.obstruction && o.toward.dot(c.toward) > 0.99) {
+            out.push(*c);
+        }
+    }
+    out
+}
+
 /// What a cell tells one packet: every obstruction it finds on the packet's trajectory, and every
 /// impulse, positioned from the cell that says it. Packets have no identity: the entry carries the
 /// published state it answers and the way to the cell that published it.
@@ -269,6 +314,8 @@ pub struct Feedback {
     pub from: Pos,
     pub packet: Packet,
     pub constraints: Vec<Constraint>,
+    /// From the cell caching it: how it goes on along what stops it.
+    pub slide: Option<Slide>,
     pub impulses: Vec<Impulse>,
 }
 
@@ -277,7 +324,11 @@ impl Feedback {
     /// published.
     fn shifted(&self, by: Pos) -> Feedback {
         let constraints = self.constraints.iter().map(|c| c.shifted(by)).collect();
-        Feedback { from: self.from + by, constraints, ..self.clone() }
+        let slide = self
+            .slide
+            .as_ref()
+            .map(|s| Slide { to: s.to + by, stopped: s.stopped.iter().map(|c| c.shifted(by)).collect() });
+        Feedback { from: self.from + by, constraints, slide, ..self.clone() }
     }
 
     /// The answer of a cell at `position`, with its packet, on the play field.
@@ -285,6 +336,14 @@ impl Feedback {
         let all = self.shifted(position);
         Feedback { packet: self.packet.shifted(all.from), ..all }
     }
+}
+
+/// The rest of a packet's movement, along whatever stopped it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slide {
+    pub to: Pos,
+    /// What stops it there, if anything does.
+    pub stopped: Vec<Constraint>,
 }
 
 /// A hard constraint: the point where a field starts to constrain, and the direction from there
