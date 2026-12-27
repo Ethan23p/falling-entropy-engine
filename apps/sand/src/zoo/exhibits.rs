@@ -83,7 +83,7 @@ pub const MENU: &[Entry] = &[
         Momentum,
         0,
         "Momentum",
-        "Momentum, travel and changes in velocity convert into one another. Going down gains momentum, going up gives it back. Travel costs some, and so does any change in velocity, the most for turning around. Height + momentum + spent on travel + spent on changing velocity always adds up to the same, and the blue ends level with the packet. At rest it travels nowhere, but gravity keeps turning its velocity down and the boundary up.",
+        "Momentum, travel and changes in velocity convert into one another. Going down gains momentum, going up gives it back. If something is in the way, momentum converts into a change of direction, and then into movement, or into a change of direction and no movement: that is rest. Height + momentum + spent on travel + spent on changing velocity always adds up to the same, and the blue ends level with the packet. At rest, gravity turns its velocity down and the boundary turns it back up, every phase.",
     ),
     e(
         Floorless,
@@ -131,7 +131,7 @@ pub const MENU: &[Entry] = &[
         Intend,
         0,
         "Intention",
-        "A packet means to go where its velocity takes it, and the momentum it holds sets that: what it has, plus half of what its cells just pushed it with, since that builds up over the way. The ring is where it means to be, drawn ten times as far so it shows.",
+        "A packet means to go where its velocity takes it, plus half of what its cells just pushed it with, since that builds up over the way. If nothing is in the way, its momentum converts into that movement. The ring is where it means to be, drawn ten times as far so it shows.",
     ),
     e(
         Walls,
@@ -167,7 +167,7 @@ pub const MENU: &[Entry] = &[
         Drag,
         0,
         "Drag",
-        "The efficiency of movement. Moving costs a little of what a packet holds: the lower packet has drag, the upper one doesn't. Stronger here than in the full scenes.",
+        "The efficiency of movement. Moving costs a little of a packet's momentum: the lower packet has drag, the upper one doesn't. Stronger here than in the full scenes.",
     ),
     e(
         Friction,

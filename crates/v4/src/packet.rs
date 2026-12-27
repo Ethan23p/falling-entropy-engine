@@ -27,7 +27,7 @@ pub struct Packet {
     pub mass: f32,
     /// What the position field of the cell caching it reads where the packet is.
     pub position: Pos,
-    /// What it holds to spend, and which way. Gravity grants it, moving costs it.
+    /// What converts into movement and into changes in velocity, and which way. Gravity grants it.
     pub momentum: Pos,
     /// What its cells' fields push it with, gravity's being the same every phase. It gives only as
     /// far as the packet moves.
@@ -77,8 +77,8 @@ impl Packet {
         first_met(feedback.iter().flat_map(|f| f.constraints.iter().copied()))
     }
 
-    /// How it moves, a vector: magnitude and directionality, like a joystick. The momentum it holds
-    /// sets it, so nothing changes a velocity except momentum gained or spent.
+    /// How it moves, a vector: magnitude and directionality, like a joystick. It is
+    /// exactly correlated with momentum: a change in velocity is momentum converted.
     pub fn velocity(&self) -> Pos {
         self.momentum * (1.0 / self.mass)
     }
@@ -88,18 +88,17 @@ impl Packet {
         self.bounces.iter().filter(|b| b.off == way).fold(Impact::default(), |a, b| a + b.left)
     }
 
-    /// Its momentum as an amount: what it holds to spend. For its mass, that is exactly the magnitude
-    /// of its velocity.
+    /// Its momentum as an amount: what there is to convert into movement and changes in velocity.
     pub fn held(&self) -> f32 {
         0.5 * self.momentum.dot(self.momentum) / self.mass
     }
 
     /// The one way a velocity changes, whatever does it. The energy a push gives is the push times
     /// the movement it acted over: none where nothing moved, and less than none where the movement
-    /// went against the push. What it holds then is its velocity. The change itself is a conversion,
-    /// turning, straight from the old velocity to the new one, through the center for a full turn.
-    /// It costs a share of its own energy (friction): next to nothing for a small one, four times
-    /// what the packet held for a full turn. Returns what was given and what the turning cost.
+    /// went against the push. The change itself is a conversion, turning, straight from the old
+    /// velocity to the new one, through the center for a full turn. It costs a share of its own
+    /// energy (friction): next to nothing for a small one, four times the packet's momentum for a
+    /// full turn. Returns what was given and what the turning cost.
     fn push(&mut self, by: Pos, movement: Pos, constants: &Constants) -> (f32, f32) {
         if by == Pos::default() {
             return (0.0, 0.0);
