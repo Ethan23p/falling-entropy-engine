@@ -81,26 +81,11 @@ impl Field {
         Field { kind: Kind::Position, mode: Mode::TwoD, value: 0.0, slope: 1.0, rises: Pos::default(), origin: cell }
     }
 
-    /// The boundary fields of cell `i`: one for each side of the play field it has no neighbour on.
+    /// The boundary fields of cell `i`: one for each side where a neighbour is missing, reaching 1
+    /// at that side.
     pub fn boundaries(i: usize, physics: &Physics) -> Vec<Field> {
-        let space = &physics.space;
-        let cell = space.spot(i);
-        let (r, c) = space.place(i);
-        let (least, most) = space.bounds();
-        let sides = [
-            (c == 0, Pos::new(-1.0, 0.0), cell.x - least.x),
-            (c + 1 == space.columns as i64, Pos::new(1.0, 0.0), most.x - cell.x),
-            (r == 0, Pos::new(0.0, -1.0), cell.y - least.y),
-            (r + 1 == space.rows as i64, Pos::new(0.0, 1.0), most.y - cell.y),
-        ];
-        let field = |rises, reach: f32| Field {
-            kind: Kind::Boundary,
-            mode: Mode::Linear,
-            value: 1.0 - reach,
-            slope: 1.0,
-            rises,
-            origin: cell,
-        };
-        sides.into_iter().filter(|s| s.0).map(|(_, rises, reach)| field(rises, reach)).collect()
+        let origin = physics.space.spot(i);
+        let field = |rises| Field { kind: Kind::Boundary, mode: Mode::Linear, value: 0.5, slope: 1.0, rises, origin };
+        physics.space.open_sides(i).map(field).collect()
     }
 }

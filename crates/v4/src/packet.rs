@@ -55,11 +55,11 @@ impl Packet {
         let moved = if path > 0.0 { next.position.distance(self.position) / path } else { 0.0 };
         next.velocity = next.velocity * (1.0 - physics.drag * moved);
 
-        // Deflect. Friction: the efficiency of the transfer.
-        for c in &stopped {
-            let into = next.velocity.dot(c.toward).max(0.0);
-            next.velocity -= c.toward * (into * (2.0 - physics.friction));
-        }
+        // Deflect. Several constraints at one point deflect as one, each by how squarely it is met.
+        // Friction: the efficiency of the transfer.
+        let met = stopped.iter().map(|c| c.toward * next.velocity.dot(c.toward).max(0.0));
+        let toward = met.fold(Pos::default(), |a, b| a + b).unit();
+        next.velocity -= toward * (next.velocity.dot(toward).max(0.0) * (2.0 - physics.friction));
 
         // Impulses: each kind once, however many cells signal it.
         let all: Vec<&Impulse> = feedback.iter().flat_map(|f| &f.impulses).collect();

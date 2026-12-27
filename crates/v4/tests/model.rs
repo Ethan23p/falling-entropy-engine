@@ -9,13 +9,12 @@ fn packet(mass: f32, x: f32, y: f32, vx: f32, vy: f32) -> Packet {
 
 /// Packets of three masses scattered over the field by a fixed pattern, all on the move.
 fn crowd(physics: &Physics, n: usize) -> Vec<Packet> {
-    let (a, b) = physics.space.bounds();
     (0..n)
         .map(|k| {
-            let u = (k as f32 * 0.618_034).fract();
-            let v = (k as f32 * 0.754_877_7).fract();
+            let cell = physics.space.spot(k * 7 % physics.space.len());
+            let (angle, far) = (k as f32 * 2.4, 0.48 * (k as f32 * 0.754_877_7).fract());
             let (vx, vy) = ((k as f32 * 0.37).sin() * 0.4, (k as f32 * 0.73).cos() * 0.4);
-            packet([1.0, 2.0, 4.0][k % 3], a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * v, vx, vy)
+            packet([1.0, 2.0, 4.0][k % 3], cell.x + far * angle.cos(), cell.y + far * angle.sin(), vx, vy)
         })
         .collect()
 }
@@ -63,7 +62,6 @@ fn cache_one_cell_per_packet_and_inside_the_field() {
     let physics = Physics::new(8, 8);
     let mut u = Universe::new(physics, &crowd(&physics, 150));
     let mass: f32 = u.packets().map(|p| p.mass).sum();
-    let (a, b) = physics.space.bounds();
     for _ in 0..200 {
         u.advance();
         assert_eq!(u.packets().count(), 150);
@@ -72,25 +70,34 @@ fn cache_one_cell_per_packet_and_inside_the_field() {
             for p in &c.cached {
                 assert_eq!(physics.space.region(p.position), i);
                 assert_eq!(u.feedback_for(p).len(), 3, "{p:?}");
-                assert!(p.position.x >= a.x - 1e-3 && p.position.x <= b.x + 1e-3, "{p:?}");
-                assert!(p.position.y >= a.y - 1e-3 && p.position.y <= b.y + 1e-3, "{p:?}");
+                assert!(physics.space.holds(i, p.position), "{p:?}");
             }
         }
     }
 }
 
 #[test]
-fn bounds_hold_no_place_outside_every_hexagon() {
-    let space = Physics::new(5, 5).space;
-    let (a, b) = space.bounds();
-    let sides = [Pos::new(1.0, 0.0), Pos::new(0.5, 0.75f32.sqrt()), Pos::new(-0.5, 0.75f32.sqrt())];
-    for k in 0..=100 {
-        for n in 0..=100 {
-            let p = a + Pos::new((b.x - a.x) * k as f32 / 100.0, (b.y - a.y) * n as f32 / 100.0);
-            let from = p - space.spot(space.region(p));
-            assert!(sides.iter().all(|s| from.dot(*s).abs() <= 0.5 + 1e-4), "{p:?} is outside its cell's region");
+fn boundary_nothing_leaves_the_hexagons_however_fast() {
+    // One packet at a time, so that only the edge stops it.
+    let physics = frictionless(Physics::new(4, 4));
+    for k in 0..400 {
+        let cell = k % physics.space.len();
+        let (c, turn) = (physics.space.spot(cell), k as f32 * 2.4);
+        let speed = 0.05 + 0.6 * (k as f32 * 0.618_034).fract();
+        let start = packet(1.0, c.x + 0.3 * turn.sin(), c.y + 0.3 * turn.cos(), speed * turn.cos(), speed * turn.sin());
+        for p in alone(physics, start, 60) {
+            assert!(physics.space.holds(physics.space.region(p.position), p.position), "{start:?} got to {p:?}");
+            assert!((p.velocity.length() - speed).abs() < 1e-3, "{start:?} changed speed: {p:?}");
         }
     }
+}
+
+#[test]
+fn boundary_two_sides_met_squarely_send_a_packet_straight_back() {
+    let physics = frictionless(Physics::new(4, 4));
+    let tip = physics.space.spot(physics.space.at(3, 1).unwrap());
+    let end = alone(physics, packet(1.0, tip.x, tip.y, 0.0, 0.05), 30)[29];
+    assert!((end.position.x - tip.x).abs() < 1e-3 && end.velocity.y < -0.049, "{end:?}");
 }
 
 #[test]

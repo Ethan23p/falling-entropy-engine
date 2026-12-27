@@ -285,7 +285,7 @@ impl Zoo {
                     self.draw_universe(shapes, a, &shown);
                     self.draw_exhibit(shapes, a, &shown);
                     if !pane.caption.is_empty() {
-                        let (least, most) = shown.u.physics.space.bounds();
+                        let (least, most) = shown.u.physics.space.extent();
                         let at = a.px(Pos::new((least.x + most.x) * 0.5, least.y) + pane.offset);
                         let size = a.scale * 0.2;
                         shapes.text(at - Vec2::new(0.0, size * 1.1), size, pane.caption, rgba(INK, 0.9));
@@ -303,13 +303,10 @@ impl Zoo {
         let l = layers(self.selected);
         let k = a.scale;
         let u = w.u;
-        let (least, most) = u.physics.space.bounds();
         let at = |p: Pos| a.px(p + w.offset);
-        let lit = self.selected == Item::Shape;
-        let field = shapes.rect((at(least) + at(most)) * 0.5, at(most) - at(least), rgba(SURFACE, 0.75));
-        field
-            .outline(k * if lit { 0.05 } else { 0.02 }, rgba(if lit { overlay::pulse(self.time) } else { MUTED }, 0.9));
-
+        for c in &u.cells {
+            cell_fill(shapes, u, at(c.position), k, overlay::mix(BACKDROP, SURFACE, 0.75));
+        }
         for (i, c) in u.cells.iter().enumerate() {
             let subject = l.cell && i == self.stage.cell;
             if subject {
@@ -321,14 +318,19 @@ impl Zoo {
                 cell_fill(shapes, u, at(c.position), k * 0.98, overlay::mix(SURFACE, CELL, 0.13));
             }
         }
-        // The play field's edge, over the cells it cuts through.
-        let edge = [least, Pos::new(most.x, least.y), most, Pos::new(least.x, most.y)];
-        for n in 0..4 {
-            overlay::line(shapes, at(edge[n]), at(edge[(n + 1) % 4]), k * 0.02, rgba(MUTED, 0.9));
-        }
         for c in &u.cells {
             cell_outline(shapes, u, at(c.position), k, k * 0.012, rgba(MUTED, 0.35));
             shapes.circle(at(c.position), k * 0.025, rgba(MUTED, 0.7));
+        }
+        // The play field's edge: every side where a neighbour is missing.
+        let shape = self.selected == Item::Shape;
+        let (wide, ink) = if shape { (0.06, overlay::pulse(self.time)) } else { (0.035, MUTED) };
+        let half = if u.physics.space.lattice == Lattice::Offset { 0.5 / 3f32.sqrt() } else { 0.5 };
+        for (i, c) in u.cells.iter().enumerate() {
+            for out in u.physics.space.open_sides(i) {
+                let (middle, along) = (c.position + out * 0.5, Pos::new(-out.y, out.x) * half);
+                overlay::line(shapes, at(middle - along), at(middle + along), k * wide, rgba(ink, 0.9));
+            }
         }
         if l.cell {
             hex_outline(shapes, at(u.cells[self.stage.cell].position), k, k * 0.035, rgba(CELL, 1.0));
@@ -389,7 +391,7 @@ impl Zoo {
 
     /// Hatches where it is too dense for `p`: past there it can't climb.
     fn draw_too_dense(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, p: &Packet) {
-        let (least, most) = w.u.physics.space.bounds();
+        let (least, most) = w.u.physics.space.extent();
         let limit = w.u.physics.limit(p.mass);
         let step = 0.12;
         let count = |d: f32| (d / step) as i32;
@@ -523,7 +525,7 @@ impl Zoo {
             }
             CellPosition => {
                 let (r, c) = u.physics.space.place(i);
-                dashed(shapes, at(Pos::new(here.x, u.physics.space.bounds().0.y)), at(here), k * 0.02, rgba(CELL, 0.8));
+                dashed(shapes, at(Pos::new(here.x, u.physics.space.extent().0.y)), at(here), k * 0.02, rgba(CELL, 0.8));
                 dashed(shapes, at(Pos::new(0.0, here.y)), at(here), k * 0.02, rgba(CELL, 0.8));
                 tag(shapes, at(here), &format!("row {r}, column {c}"), k * 0.17, CELL);
             }
@@ -909,7 +911,7 @@ impl Zoo {
         match self.selected {
             One => {
                 for q in u.packets() {
-                    let floor = p.space.bounds().1.y;
+                    let floor = p.space.extent().1.y;
                     row("height above the floor", format!("{:.2} cells", (floor - q.position.y).max(0.0)));
                 }
             }
@@ -1110,14 +1112,12 @@ fn field_text(f: &Field) -> String {
         Mode::Uniform => format!("uniform, {}", num(f.value)),
         Mode::Radial => format!("radial, {} at {}", num(f.value), point(f.origin)),
         Mode::Linear => {
-            let way = if f.rises.y < 0.0 {
-                "up"
-            } else if f.rises.y > 0.0 {
-                "down"
-            } else if f.rises.x < 0.0 {
-                "left"
-            } else {
-                "right"
+            let up_down = if f.rises.y < 0.0 { "up" } else { "down" };
+            let side = if f.rises.x < 0.0 { "left" } else { "right" };
+            let way = match (f.rises.x.abs() > 0.1, f.rises.y.abs() > 0.1) {
+                (true, true) => format!("{up_down} and {side}"),
+                (true, false) => side.into(),
+                _ => up_down.to_string(),
             };
             format!("linear, {} at the cell, rising {} per cell separation going {way}", num(f.value), num(f.slope))
         }

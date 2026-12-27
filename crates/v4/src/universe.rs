@@ -120,7 +120,9 @@ impl Universe {
 
     fn feedback(&self, i: usize, packet: &Packet) -> Feedback {
         let fields = &self.cells[i].fields;
-        let mut constraints: Vec<Constraint> = fields.iter().filter_map(|f| boundary(f, packet)).collect();
+        // A side ends where the cell's region does: past that it is another cell's to answer.
+        let mine = |c: &Constraint| self.physics.space.holds(i, c.point);
+        let mut constraints: Vec<Constraint> = fields.iter().filter_map(|f| boundary(f, packet)).filter(mine).collect();
         constraints.extend(self.too_dense(i, packet));
         let gravity = fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
         let impulses = gravity.map(|f| Impulse { kind: f.kind, velocity: f.rises * -f.slope }).collect();
