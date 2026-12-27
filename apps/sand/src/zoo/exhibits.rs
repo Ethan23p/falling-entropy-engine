@@ -241,8 +241,9 @@ pub fn note(item: Item) -> &'static str {
 }
 
 /// What can be changed about the pool, and the options for each.
-pub const POOL: [(&str, [&str; 2]); 6] = [
+pub const POOL: [(&str, [&str; 2]); 7] = [
     ("packets", ["five masses", "all mass 5"]),
+    ("too dense above", ["0.6 x mass", "0.4 x mass"]),
     ("passing momentum on", ["on", "off"]),
     ("contentment", ["on", "off"]),
     ("start", ["close", "spread out"]),
@@ -398,12 +399,15 @@ fn cluster(physics: &Physics, cell: usize, mass: f32) -> Vec<Packet> {
 
 /// Packets let go over a field of cells, in rows, for the whole model to deal with.
 fn pool(picks: Picks) -> Stage {
-    let [alike, alone, restless, spread, flat, large] = picks.map(|p| p == 1);
+    let [alike, roomy, alone, restless, spread, flat, large] = picks.map(|p| p == 1);
     let masses = if alike { [VIOLET; 5] } else { [PINK, YELLOW, VIOLET, CYAN, GREEN] };
     let (columns, rows, across, down) = if large { (16, 12, 15, 10) } else { (6, 6, 5, 5) };
     let apart = if spread { 0.85 } else { 0.5 };
     let physics = Physics::new(columns, rows).with(|c| {
         c.transfer = !alone;
+        if roomy {
+            c.dense = 0.4;
+        }
         if restless {
             c.contentment = 0.0;
         }
