@@ -116,7 +116,11 @@ fn gravity_counts_once_however_many_cells_signal_it() {
     let i = physics.space.region(p.position);
     assert_eq!(u.feedback_for(i, 0).iter().filter(|f| f.impulses.len() == 1).count(), 3);
     u.advance();
-    assert!((u.packets().next().unwrap().velocity().y - physics.constants.gravity).abs() < 1e-7);
+    assert!(
+        (u.packets().next().unwrap().velocity().y - physics.constants.gravity * (1.0 - physics.constants.friction))
+            .abs()
+            < 1e-7
+    );
 }
 
 #[test]
@@ -180,7 +184,7 @@ fn velocity_persists_with_nothing_in_the_way() {
 
 #[test]
 fn boundary_deflects_and_friction_burns() {
-    let physics = frictionless(Physics::new(4, 4)).with(|c| c.friction = 0.4);
+    let physics = frictionless(Physics::new(4, 4)).with(|c| c.friction = 0.2);
     let path = alone(physics, packet(1.0, 1.0, 1.0, -0.2, 0.0), 30);
     let after = path.last().unwrap();
     assert!((after.velocity().x - 0.12).abs() < 1e-5 && after.energy > 0.0, "{after:?}");
@@ -215,12 +219,13 @@ fn momentum_has_an_origin_and_a_destination() {
         let after = held(&u);
         for (b, a) in before.iter().zip(&after) {
             let o = a.outcome;
-            // Unless contentment let go of it, what it holds is what it held, and what came and went.
-            let sum = b.momentum - o.moving + o.pushed + o.granted;
-            assert!(a.momentum == Pos::default() || a.momentum.distance(sum) < 1e-5, "{b:?} to {a:?}");
-            let amount = b.momentum.length() - o.moving.length() - o.burned + o.entered;
+            let burned = o.turning + o.dropped;
+            let amount = b.momentum.length() - o.moving.length() - burned + o.entered;
             assert!((a.momentum.length() - amount).abs() < 1e-5, "{b:?} to {a:?}");
-            assert!((a.energy - b.energy - o.burned).abs() < 1e-5);
+            assert!((a.energy - b.energy - burned).abs() < 1e-5);
+            // Every change of velocity is paid for, down to the last of what it holds.
+            let price = physics.constants.friction * (o.pushed.length() + o.granted.length());
+            assert!((o.turning - price).abs() < 1e-5 || o.turning < price && a.momentum.length() < price, "{a:?}");
             pushes += (o.pushed != Pos::default()) as usize;
         }
         before = after;
@@ -233,6 +238,16 @@ fn momentum_falling_gains_more_than_moving_costs() {
     let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
     let falling = path.iter().take_while(|p| p.outcome.pushed == Pos::default());
     assert!(falling.skip(1).all(|p| 0.0 < p.outcome.moving.y && p.outcome.moving.y < p.outcome.granted.y));
+}
+
+#[test]
+fn momentum_turning_around_pays_for_the_whole_swing() {
+    // It arrives with 0.2 and leaves with 0.2 the other way: a change of 0.4, a fifth of it burned.
+    let physics = frictionless(Physics::new(4, 4)).with(|c| c.friction = 0.2);
+    let path = alone(physics, packet(1.0, 1.0, 1.0, -0.2, 0.0), 30);
+    let bounce = path.iter().find(|p| p.outcome.pushed != Pos::default()).unwrap();
+    assert!((bounce.outcome.pushed.x - 0.4).abs() < 1e-5 && (bounce.outcome.turning - 0.08).abs() < 1e-5);
+    assert!((bounce.momentum.x - 0.12).abs() < 1e-5, "{bounce:?}");
 }
 
 #[test]

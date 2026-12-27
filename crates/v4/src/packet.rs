@@ -72,6 +72,16 @@ impl Packet {
         self.momentum * (1.0 / self.mass)
     }
 
+    /// Changes its velocity by taking up momentum, and pays for the change: the farther the velocity
+    /// swings, the more. From one way to the other it swings through zero, and pays for the whole
+    /// way. Nothing else turns a packet. Returns what it paid, burned out of what it holds.
+    fn turn(&mut self, by: Pos, constants: &Constants) -> f32 {
+        let after = self.momentum + by;
+        let paid = (constants.friction * by.length()).min(after.length());
+        self.momentum = after - after.unit() * paid;
+        paid
+    }
+
     /// The packet's part of its cell's update. It moves toward its intention until something stops
     /// it, and what it holds changes only through what `Outcome` lists.
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
@@ -85,17 +95,13 @@ impl Packet {
         let moving = self.momentum * (constants.drag * moved);
         next.momentum -= moving;
 
-        // Whatever stopped it stops all the momentum heading into it, and reflects a share back the
-        // other way: the push is both, so the velocity swings through zero. Friction, the efficiency
-        // of the transfer, burns the rest. Several constraints at one point push as one, each by how
+        // Whatever stopped it reflects all the momentum heading into it: the push stops that and
+        // sends it back the other way. Several constraints at one point push as one, each by how
         // squarely it is met.
         let met = stopped.iter().map(|c| c.toward * next.momentum.dot(c.toward).max(0.0));
         let toward = met.fold(Pos::default(), |a, b| a + b).unit();
-        let into = next.momentum.dot(toward).max(0.0);
-        let pushed = toward * -(into * (2.0 - constants.friction));
-        let arrived = next.momentum.length();
-        next.momentum += pushed;
-        let mut burned = (arrived - next.momentum.length()).max(0.0);
+        let pushed = toward * (next.momentum.dot(toward).max(0.0) * -2.0);
+        let mut turning = next.turn(pushed, constants);
 
         // Impulses: each kind once, however many cells signal it.
         let left = next.momentum.length();
@@ -106,17 +112,18 @@ impl Packet {
                 granted += i.momentum;
             }
         }
-        next.momentum += granted;
-        let entered = next.momentum.length() - left;
+        let entered = (next.momentum + granted).length() - left;
+        turning += next.turn(granted, constants);
 
         // Contentment: in the dead zone, the magnitude reverts to zero.
+        let mut dropped = 0.0;
         if next.velocity().length() < constants.contentment * self.mass {
-            burned += next.momentum.length();
+            dropped = next.momentum.length();
             next.momentum = Pos::default();
         }
 
-        next.energy += burned;
-        next.outcome = Outcome { granted, entered, moving, pushed, burned };
+        next.energy += turning + dropped;
+        next.outcome = Outcome { granted, entered, moving, pushed, turning, dropped };
         next.intention = next.position + next.velocity().at_most(FARTHEST);
         next.phase += 1;
         next
@@ -126,15 +133,17 @@ impl Packet {
 /// Where a packet's momentum came from and went in its last update.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Outcome {
-    /// What the impulses granted: gravity's, every phase.
+    /// What the impulses granted: gravity's, every phase, before the packet paid for the turn.
     pub granted: Pos,
     /// How much more the packet held for it. Less than granted, or below zero, where the grant went
     /// against the way the packet was heading.
     pub entered: f32,
     /// Spent on moving: it became movement, and is gone.
     pub moving: Pos,
-    /// What whatever was in the way pushed back with.
+    /// What whatever was in the way pushed back with, before the packet paid for the turn.
     pub pushed: Pos,
-    /// Burned into energy, by friction or contentment.
-    pub burned: f32,
+    /// Burned into energy to change its velocity.
+    pub turning: f32,
+    /// Burned into energy by contentment.
+    pub dropped: f32,
 }

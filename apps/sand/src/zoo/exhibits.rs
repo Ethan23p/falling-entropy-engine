@@ -78,7 +78,7 @@ pub const MENU: &[Entry] = &[
         Momentum,
         0,
         "Momentum",
-        "Gravity (blue) grants momentum every phase, and moving spends some. The boundary (red) stops what the packet holds and reflects a share, so it passes zero and heads up. Ideal: lower bounces, then rest, where the boundary gives back what gravity grants.",
+        "Gravity (blue) grants momentum every phase, and moving spends some. The boundary (red) reflects what heads into it. Every change of velocity is paid for, and a bounce most of all: it swings down to zero and out the other way. Ideal: lower bounces, then rest.",
     ),
     e(
         Regions,
@@ -144,7 +144,7 @@ pub const MENU: &[Entry] = &[
         Friction,
         0,
         "Friction",
-        "The efficiency of transfer. What is in the way reflects some of the momentum and burns the rest: the lower packet has friction, the upper one doesn't.",
+        "The efficiency of transfer. Changing a velocity burns momentum, and turning around is the biggest change there is: the lower packet pays for it, the upper one doesn't.",
     ),
     e(
         Contentment,
