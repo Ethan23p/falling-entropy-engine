@@ -205,6 +205,9 @@ pub struct Constants {
     /// Whether a density field passes on what bounces off it to the packets making it. If not, it
     /// stands as firm as a boundary.
     pub transfer: bool,
+    /// Whether a cell throws when it comes to add up two packets in the same spot, for finding out how
+    /// they got there.
+    pub one_to_a_spot: bool,
 }
 
 impl Physics {
@@ -213,8 +216,15 @@ impl Physics {
     }
 
     pub fn of(space: Space) -> Physics {
-        let constants =
-            Constants { gravity: 0.0033, dense: 0.2, drag: 0.005, friction: 0.16, contentment: 0.0, transfer: false };
+        let constants = Constants {
+            gravity: 0.0033,
+            dense: 0.2,
+            drag: 0.005,
+            friction: 0.16,
+            contentment: 0.0,
+            transfer: false,
+            one_to_a_spot: false,
+        };
         Physics { space, constants }
     }
 

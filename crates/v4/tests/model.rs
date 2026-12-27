@@ -468,7 +468,10 @@ fn pool(dense: Option<f32>, masses: [f32; 5], mut each: impl FnMut(&Universe)) {
         packet(masses[(k * 3) % 5], x, -0.2 + 0.5 * row as f32, 0.0, 0.0)
     };
     let mut u = Universe::new(
-        passing(Physics::new(6, 6)).with(|c| c.dense = dense.unwrap_or(c.dense)),
+        passing(Physics::new(6, 6)).with(|c| {
+            c.one_to_a_spot = dense.is_none();
+            c.dense = dense.unwrap_or(c.dense);
+        }),
         &(0..25).map(start).collect::<Vec<_>>(),
     );
     for _ in 0..480 {
@@ -525,4 +528,20 @@ fn transfer_the_cradle_plays_out_as_masses_predict() {
         assert!((v[0] - back).abs() < 0.004 && (v[4] - on).abs() < 0.004, "{mass} into {others}s: {v:?}");
         assert!(v[1..4].iter().all(|v| v.abs() < 0.004), "the middle ones stay: {v:?}");
     }
+}
+
+/// A packet dropped into a running universe is there as if it had always been, and one at a time they
+/// all come through.
+#[test]
+fn pour_adds_packets_and_loses_none() {
+    let mut u = Universe::new(passing(Physics::new(9, 9)), &[]);
+    for k in 0..200 {
+        if k % 20 == 0 {
+            u.pour(&packet(1.0 + (k / 20 % 5) as f32, 4.7, -0.2, 0.0, 0.0));
+            let all: f32 = u.map().cells.iter().map(|c| c.density().value).sum();
+            assert!((all - u.packets().map(|p| p.mass).sum::<f32>()).abs() < 1e-4, "{all}");
+        }
+        u.advance();
+    }
+    assert_eq!(u.packets().count(), 10);
 }
