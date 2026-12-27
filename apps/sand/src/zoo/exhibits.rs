@@ -155,7 +155,7 @@ pub const MENU: &[Entry] = &[
         Passing,
         0,
         "Passing motion on",
-        "A packet bounces off a field and publishes what it left there (red). The field's cell passes that on to the packets making the field, one phase later (green). A field gives way by its mass. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. None of the motion is lost.",
+        "A packet bounces off a field and publishes what it left there (red). The field's cell puts that in its feedback to the packets making the field, and they take it up one phase later (green). The heavier a field is, the less it moves when something bounces off it. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. None of the motion is lost.",
     ),
     e(
         PassingFew,
@@ -282,7 +282,7 @@ pub const MENU: &[Entry] = &[
         Update,
         0,
         "Cell update",
-        "One update, a step per notch. Update the cached packets and publish them; pass on what bounced off the cell's field; cache those that are now in the region; publish new feedback; update the fields. Each step reads only what neighbours have published.",
+        "One update, a step per notch. Update the cached packets and publish them; cache those that are now in the region; publish new feedback, with what bounced off the cell's field; update the fields. Each step reads only what neighbours have published.",
     ),
     e(
         Modes,
@@ -688,7 +688,7 @@ pub fn build(item: Item) -> Stage {
                 frames.push(u.clone());
             }
             s.panes[0].frames = frames;
-            s.notches = vec!["start", "packets", "exchange", "cache", "feedback", "fields"];
+            s.notches = vec!["start", "packets", "cache", "feedback", "fields"];
             s.opens = 0;
             s
         }

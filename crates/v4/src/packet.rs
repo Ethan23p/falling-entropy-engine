@@ -21,7 +21,7 @@ impl Locale {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Packet {
     /// Matter is mass alone.
     pub mass: f32,
@@ -40,9 +40,6 @@ pub struct Packet {
     pub energy: f32,
     /// What it bounced off in its last update, for the cells whose fields those are.
     pub bounces: [Bounce; 6],
-    /// What bounced off the field it was part of, passed on by that field's cell. It takes that up in
-    /// its next update.
-    pub passed: Pos,
     /// What its last update came to.
     pub outcome: Outcome,
     pub phase: u32,
@@ -63,7 +60,6 @@ impl Packet {
             locale,
             energy: 0.0,
             bounces: Default::default(),
-            passed: Default::default(),
             outcome,
             phase: 0,
             colour,
@@ -145,21 +141,27 @@ impl Packet {
         let moving = entered + turned - given;
         let arrived = next.momentum;
 
-        // What its cell passed on to it: whatever bounced off the field it was part of, a phase ago.
-        let swing = (next.momentum + self.passed * 0.5) * (1.0 / self.mass);
-        let (mut exchanged, cost) = next.push(self.passed, swing, constants);
+        // Whatever bounced off the field it was part of, a phase ago, as that field's cell shared it.
+        let passed = feedback.iter().fold(Pos::default(), |a, f| a + f.passed);
+        let swing = (next.momentum + passed * 0.5) * (1.0 / self.mass);
+        let (mut exchanged, cost) = next.push(passed, swing, constants);
         turning += cost;
 
         // Whatever stopped it turns around the momentum heading into it. Several constraints at one
         // point push as one, each by how squarely it is met. A boundary doesn't budge, so it turns all
         // of it and gives nothing. A density field budges by the mass of the packets making it: the
         // packet turns less, and leaves the rest with them.
+        // The packets behind a constraint, as the cell whose field it is describes them.
+        let body = |c: &Constraint| match c.obstruction {
+            Obstruction::Density(way) => feedback.iter().find(|f| f.by == way)?.body,
+            Obstruction::Boundary => None,
+        };
         let mut pushed = Pos::default();
         let mut left = Vec::new();
         for stopped in [&stopped, slide.map_or(&Vec::new(), |s| &s.stopped)] {
             // Its own field with nothing else in it has nobody to exchange with.
             let stopped: Vec<&Constraint> =
-                stopped.iter().filter(|c| c.body.is_none_or(|body| body.mass > 0.0)).collect();
+                stopped.iter().filter(|c| body(c).is_none_or(|body| body.mass > 0.0)).collect();
             let met = stopped.iter().map(|c| c.toward * next.momentum.dot(c.toward).max(0.0));
             let toward = met.fold(Pos::default(), |a, b| a + b).unit();
             let shares: Vec<f32> = stopped.iter().map(|c| next.momentum.dot(c.toward).max(0.0)).collect();
@@ -167,7 +169,7 @@ impl Packet {
             // How readily what stopped it budges, and how fast it is already going that way.
             let (mut budges, mut going) = (0.0, 0.0);
             for (c, share) in stopped.iter().zip(&shares).filter(|(_, share)| **share > 0.0) {
-                if let Some(body) = c.body {
+                if let Some(body) = body(c) {
                     let share = share / all;
                     budges += share * share / body.mass;
                     going += share * body.momentum.dot(toward) / body.mass;
@@ -180,7 +182,7 @@ impl Packet {
                 Pos::default()
             };
             for (c, share) in stopped.iter().zip(&shares) {
-                if let (Obstruction::Density(off), Some(_)) = (c.obstruction, c.body) {
+                if let (Obstruction::Density(off), Some(_)) = (c.obstruction, body(c)) {
                     left.push(Bounce { off, left: push * (-share / all) });
                 }
             }
@@ -200,18 +202,8 @@ impl Packet {
         }
 
         next.energy += turning + dropped;
-        next.outcome = Outcome {
-            covered,
-            entered,
-            turned,
-            moving,
-            arrived,
-            pushed,
-            passed: self.passed,
-            exchanged,
-            turning,
-            dropped,
-        };
+        next.outcome =
+            Outcome { covered, entered, turned, moving, arrived, pushed, passed, exchanged, turning, dropped };
 
         // Its next intention takes in the impulses, each kind once, however many cells signal it.
         // They change its velocity evenly over the phase, so it means to go halfway between the

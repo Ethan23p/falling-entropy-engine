@@ -396,12 +396,13 @@ fn conservation_a_crowd_passing_motion_around_keeps_all_of_it() {
     };
     let mut u = Universe::new(physics, &(0..30).map(place).collect::<Vec<_>>());
     // What a cell has passed on and its packet has yet to take up is still on its way.
-    let total = |u: &Universe| u.packets().fold(Pos::default(), |a, p| a + p.momentum + p.passed);
+    let owed = |u: &Universe| u.cells.iter().flat_map(|c| &c.feedback).map(|f| f.passed).collect::<Vec<_>>();
+    let total = |u: &Universe| u.packets().map(|p| p.momentum).chain(owed(u)).fold(Pos::default(), |a, p| a + p);
     let (start, mut passed) = (total(&u), 0);
     for _ in 0..60 {
         u.advance();
         assert!(total(&u).distance(start) < 1e-4, "{:?} from {start:?}", total(&u));
-        passed += u.packets().filter(|p| p.passed != Pos::default()).count();
+        passed += owed(&u).iter().filter(|p| **p != Pos::default()).count();
     }
     assert!(passed > 100, "{passed}");
 }
