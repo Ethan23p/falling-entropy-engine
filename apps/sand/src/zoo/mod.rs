@@ -835,7 +835,8 @@ impl Zoo {
             y += size * 1.38;
         };
         let e = entry(self.selected);
-        line(shapes, left, e.name, size * 1.15, INK);
+        let title = fit(shapes, e.name, size * 1.15, right - left);
+        line(shapes, left, e.name, title, INK);
         for text in wrap(shapes, e.note, size * 0.92, right - left) {
             line(shapes, left, &text, size * 0.92, NOTE_INK);
         }
