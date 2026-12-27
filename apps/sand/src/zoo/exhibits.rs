@@ -83,7 +83,7 @@ pub const MENU: &[Entry] = &[
         Momentum,
         0,
         "Momentum",
-        "Velocity moves in two ways. Traveling changes the packet's position. Turning changes the velocity itself, straight through the center, and no position shows it. Both cost energy. Height + held + traveling + turning always adds up to the same, and the blue ends level with the packet. At rest it travels nowhere, but gravity keeps turning it down and the boundary up.",
+        "Momentum, travel and changes in velocity convert into one another. Going down gains momentum, going up gives it back. Travel costs some, and so does any change in velocity, the most for turning around. Height + momentum + spent on travel + spent on changing velocity always adds up to the same, and the blue ends level with the packet. At rest it travels nowhere, but gravity keeps turning its velocity down and the boundary up.",
     ),
     e(
         Floorless,
@@ -154,8 +154,8 @@ pub const MENU: &[Entry] = &[
     e(
         Passing,
         0,
-        "Passing motion on",
-        "A packet bounces off a field and publishes what it left there (red). The field's cell puts that in its feedback to the packets making the field, and they take it up one phase later (green). The heavier a field is, the less it moves when something bounces off it. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. The field takes in exactly the energy the packet gave up.",
+        "Passing momentum on",
+        "A packet bounces off a field and publishes what it left there (red). The field's cell puts that in its feedback to the packets making the field, and they take it up one phase later (green). The heavier a field is, the less it moves when something bounces off it. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. The field takes in exactly the momentum the packet gave up.",
     ),
     e(
         PassingFew,
@@ -173,7 +173,7 @@ pub const MENU: &[Entry] = &[
         Friction,
         0,
         "Friction",
-        "The efficiency of transfer. Changing a velocity burns energy: next to nothing for a small change, the most for turning around. The lower packet pays for it, the upper one doesn't.",
+        "The efficiency of transfer. Changing a velocity costs momentum, which goes into free-flowing energy, like heat: next to nothing for a small change, the most for turning around. The lower packet pays for it, the upper one doesn't.",
     ),
     e(
         Contentment,
@@ -190,8 +190,8 @@ pub const MENU: &[Entry] = &[
     e(
         PassingPit,
         1,
-        "All together, passing motion on",
-        "The same start as All together, with fields passing on what bounces off them. Compare the two. Each packet bounces by itself and the field alone, the same however many others do, and the field takes in the sum. No energy is made or lost on the way. Ideal: it settles, and the masses find their own heights.",
+        "All, passing momentum on",
+        "The same start as All together, with fields passing on what bounces off them. Compare the two. Each packet bounces by itself and the field alone, the same however many others do, and the field takes in the sum. No momentum is made or lost on the way. Ideal: it settles, and the masses find their own heights.",
     ),
     e(
         One,

@@ -88,14 +88,15 @@ impl Packet {
         self.bounces.iter().filter(|b| b.off == way).fold(Impact::default(), |a, b| a + b.left)
     }
 
-    /// The energy it holds by being on the move.
+    /// Its momentum as an amount: what it holds to spend. For its mass, that is exactly the magnitude
+    /// of its velocity.
     pub fn held(&self) -> f32 {
         0.5 * self.momentum.dot(self.momentum) / self.mass
     }
 
     /// The one way a velocity changes, whatever does it. The energy a push gives is the push times
     /// the movement it acted over: none where nothing moved, and less than none where the movement
-    /// went against the push. What it holds then is its velocity. The change itself is movement too,
+    /// went against the push. What it holds then is its velocity. The change itself is a conversion,
     /// turning, straight from the old velocity to the new one, through the center for a full turn.
     /// It costs a share of its own energy (friction): next to nothing for a small one, four times
     /// what the packet held for a full turn. Returns what was given and what the turning cost.

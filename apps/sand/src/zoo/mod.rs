@@ -557,8 +557,8 @@ impl Zoo {
                 y -= amount;
             }
         }
-        let names = [("in its height", PULL), ("held", VELOCITY), ("traveling", CELL), ("turning", BLOCKED)];
-        for ((text, color), x) in names.into_iter().zip([left, left + 1.25, left + 1.95, left + 2.75]) {
+        let names = [("height", PULL), ("momentum", VELOCITY), ("travel", CELL), ("change in velocity", BLOCKED)];
+        for ((text, color), x) in names.into_iter().zip([left, left + 0.65, left + 1.55, left + 2.15]) {
             title(shapes, x, -0.3, text, color);
         }
         line(shapes, Pos::new(packet.position.x, packet.position.y), Pos::new(x(self.notch), packet.position.y), INK);
@@ -1149,12 +1149,18 @@ impl Zoo {
                 if b.last.turned > 0.0 {
                     row("", format!("gravity still turns it, and gives {} for that", small(b.last.turned * b.one)));
                 }
-                row("", format!("traveling costs {}", small(b.last.moving * b.one)));
-                row("", format!("turning costs {}", small(b.last.turning * b.one)));
+                row("", format!("travel costs {}", small(b.last.moving * b.one)));
+                row("", format!("changing velocity costs {}", small(b.last.turning * b.one)));
                 row("so far", format!("{:.2} down - {:.2} up = {:.2} lower", b.down, b.up, b.down - b.up));
-                row("", format!("= {:.2} held + {:.2} traveling + {:.2} turning", b.held, b.moved, b.turning));
+                row(
+                    "",
+                    format!(
+                        "= {:.2} momentum + {:.2} on travel + {:.2} on changing velocity",
+                        b.held, b.moved, b.turning
+                    ),
+                );
                 row("still in its height", format!("{:.2}", b.height));
-                row("energy is counted in", "what gravity gives over one cell of falling".into());
+                row("momentum is counted in", "what gravity gives over one cell of falling".into());
                 row("velocity is counted in", "what gravity adds in one phase".into());
                 row("my placeholders", format!("drag {}, friction {}", p.constants.drag, num(p.constants.friction)));
             }
@@ -1204,15 +1210,15 @@ impl Zoo {
                     // What a cell passes on is on its way until the packet takes it up.
                     let now = &pane.frames[self.notch];
                     let owed = now.cells.iter().flat_map(|c| &c.feedback).map(|f| f.passed.energy);
-                    let energy = now.packets().map(|q| q.held()).chain(owed).sum::<f32>() * RATE * RATE;
+                    let momentum = now.packets().map(|q| q.held()).chain(owed).sum::<f32>() * RATE * RATE;
                     let mut all: Vec<Packet> = s.u.packets().copied().collect();
                     all.sort_by_key(|q| !is_subject(q));
                     let each = all.iter().map(|q| format!("{:.2}", q.velocity().x * RATE)).collect::<Vec<_>>();
                     let title = if pane.caption.is_empty() { "now" } else { pane.caption };
                     row(title, format!("moving {} cells per second to the right", each.join(", ")));
-                    row("", format!("energy, all together: {energy:.2}"));
+                    row("", format!("momentum, all together: {momentum:.2}"));
                 }
-                row("energy", "what a packet leaves is what the field takes in, however many bounce".into());
+                row("momentum", "what a packet leaves is what the field takes in, however many bounce".into());
                 row("red", "what a packet left with the field it bounced off".into());
                 row("green", "what a cell passed on to a packet of its field".into());
             }
@@ -1254,7 +1260,7 @@ impl Zoo {
                 let now = shown.last().map_or(p, |s| &s.u.physics);
                 let text = match self.selected {
                     Drag => format!("{} of its velocity a phase", now.constants.drag),
-                    Friction => format!("{} of the energy in a change of velocity", num(now.constants.friction)),
+                    Friction => format!("{} of what the change in velocity holds", num(now.constants.friction)),
                     _ => format!("{} cells per second x mass", num(now.constants.contentment * RATE)),
                 };
                 row("my placeholder", text);
@@ -1265,7 +1271,7 @@ impl Zoo {
                 row("gravity", format!("{} x mass of momentum, each phase", shipped.constants.gravity));
                 row("too dense", format!("{} x mass", num(shipped.constants.dense)));
                 row("drag", format!("{} of its velocity a phase", num(shipped.constants.drag)));
-                row("friction", format!("{} of the energy in a change of velocity", num(shipped.constants.friction)));
+                row("friction", format!("{} of what the change in velocity holds", num(shipped.constants.friction)));
                 row("contentment", format!("{} x mass", shipped.constants.contentment));
                 row("these numbers", "are my placeholders".into());
             }
@@ -1332,7 +1338,7 @@ impl Zoo {
                     row("mass", num(q.mass));
                     row("position", reading(u, q, q.position));
                     row("phase", q.phase.to_string());
-                    row("momentum", pair(q.momentum));
+                    row("momentum", format!("{:.3}", q.held()));
                     row("velocity", pair(q.velocity()));
                     row("intention", reading(u, q, q.intention));
                 }
