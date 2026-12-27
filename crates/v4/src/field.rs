@@ -1,7 +1,7 @@
 //! Fields, the terrain: a cell is coupled to any number of them, and everything a cell tells a packet comes
 //! from reading them.
 
-use crate::{Physics, Pos};
+use crate::{Constants, Pos};
 
 /// How a field's value spreads out from its origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,20 +72,18 @@ impl Field {
         Field { kind: Kind::Density, mode: Mode::Radial, value, slope: value, rises: Pos::default(), origin }
     }
 
-    pub fn gravity(cell: Pos, physics: &Physics) -> Field {
+    pub fn gravity(cell: Pos, constants: &Constants) -> Field {
         let up = Pos::new(0.0, -1.0);
-        Field { kind: Kind::Gravity, mode: Mode::Linear, value: 0.0, slope: physics.gravity, rises: up, origin: cell }
+        Field { kind: Kind::Gravity, mode: Mode::Linear, value: 0.0, slope: constants.gravity, rises: up, origin: cell }
     }
 
     pub fn position(cell: Pos) -> Field {
         Field { kind: Kind::Position, mode: Mode::TwoD, value: 0.0, slope: 1.0, rises: Pos::default(), origin: cell }
     }
 
-    /// The boundary fields of cell `i`: one for each side where a neighbour is missing, reaching 1
-    /// at that side.
-    pub fn boundaries(i: usize, physics: &Physics) -> Vec<Field> {
-        let origin = physics.space.spot(i);
-        let field = |rises| Field { kind: Kind::Boundary, mode: Mode::Linear, value: 0.5, slope: 1.0, rises, origin };
-        physics.space.open_sides(i).map(field).collect()
+    /// The boundary field of a cell's side where a neighbour is missing, `out` being the way there:
+    /// it reaches 1 at that side.
+    pub fn boundary(cell: Pos, out: Pos) -> Field {
+        Field { kind: Kind::Boundary, mode: Mode::Linear, value: 0.5, slope: 1.0, rises: out, origin: cell }
     }
 }

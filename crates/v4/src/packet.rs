@@ -1,11 +1,27 @@
 //! Packets, the physics bodies: matter with a position of its own, moving between fields.
 
 use crate::cell::{Constraint, Feedback, Impulse};
-use crate::{Physics, Pos};
+use crate::{Constants, Pos};
 
 /// The farthest a packet means to move in a phase, 1 / sqrt(3) cell separations: from anywhere in a
 /// region that ends in the same region or an adjacent one, whose cell can take the packet up.
 const FARTHEST: f32 = 0.577_35;
+
+/// The three cells around a packet, by their positions: the one holding it, then the others nearest
+/// first. A packet at the end of a column has two.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Locale(pub [Option<Pos>; 3]);
+
+impl Locale {
+    /// The cell holding the packet.
+    pub fn holder(&self) -> Option<Pos> {
+        self.0[0]
+    }
+
+    pub fn cells(&self) -> impl Iterator<Item = Pos> + '_ {
+        self.0.iter().flatten().copied()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Packet {
@@ -16,6 +32,8 @@ pub struct Packet {
     pub velocity: Pos,
     /// Where it means to be next phase. The cells answer it before it moves.
     pub intention: Pos,
+    /// The cells that answer it, named by the cell holding it.
+    pub locale: Locale,
     /// Free-flowing, like heat: the motion it has burned.
     pub energy: f32,
     pub phase: u32,
@@ -26,7 +44,7 @@ pub struct Packet {
 impl Packet {
     pub fn new(mass: f32, position: Pos, velocity: Pos, colour: u32) -> Packet {
         let intention = position + velocity.at_most(FARTHEST);
-        Packet { mass, position, velocity, intention, energy: 0.0, phase: 0, colour }
+        Packet { mass, position, velocity, intention, locale: Locale::default(), energy: 0.0, phase: 0, colour }
     }
 
     /// The hard constraints that hold: every one at the first point on the trajectory where any
@@ -45,7 +63,7 @@ impl Packet {
 
     /// The packet's part of its cell's update. It moves toward its intention until something stops
     /// it, deflects off whatever did, takes up its impulses, and sets its next intention.
-    pub fn resolve(&self, feedback: &[&Feedback], physics: &Physics) -> Packet {
+    pub fn resolve(&self, feedback: &[&Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let stopped = self.stopped_by(feedback);
         next.position = stopped.first().map_or(self.intention, |c| c.point);
@@ -53,13 +71,13 @@ impl Packet {
         // Drag: the efficiency of movement, for as much of the way as it moved.
         let path = self.intention.distance(self.position);
         let moved = if path > 0.0 { next.position.distance(self.position) / path } else { 0.0 };
-        next.velocity = next.velocity * (1.0 - physics.drag * moved);
+        next.velocity = next.velocity * (1.0 - constants.drag * moved);
 
         // Deflect. Several constraints at one point deflect as one, each by how squarely it is met.
         // Friction: the efficiency of the transfer.
         let met = stopped.iter().map(|c| c.toward * next.velocity.dot(c.toward).max(0.0));
         let toward = met.fold(Pos::default(), |a, b| a + b).unit();
-        next.velocity -= toward * (next.velocity.dot(toward).max(0.0) * (2.0 - physics.friction));
+        next.velocity -= toward * (next.velocity.dot(toward).max(0.0) * (2.0 - constants.friction));
 
         // Impulses: each kind once, however many cells signal it.
         let all: Vec<&Impulse> = feedback.iter().flat_map(|f| &f.impulses).collect();
@@ -70,7 +88,7 @@ impl Packet {
         }
 
         // Contentment: in the dead zone, the magnitude reverts to zero.
-        if next.velocity.length() < physics.contentment * self.mass {
+        if next.velocity.length() < constants.contentment * self.mass {
             next.velocity = Pos::default();
         }
 
