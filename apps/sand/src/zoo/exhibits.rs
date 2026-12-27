@@ -387,7 +387,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 ByMass,
                 "by mass",
-                "With a too-dense point that goes by mass, yellow turns back from the same cyan pair that violet goes straight through. With one point for all, the density alone decides.",
+                "With a too-dense point that goes by mass, yellow turns back from the same cyan pair that violet goes straight through. With one point for all, both turn back at 1, and only violet does at 2, because its own mass is part of the density it meets.",
                 &[DENSE, others(1), FIRM],
             ),
         ],
