@@ -29,6 +29,11 @@ fn alone(physics: Physics, start: Packet, phases: usize) -> Vec<Packet> {
     (0..phases).map(step).collect()
 }
 
+/// Density fields pass on what bounces off them.
+fn passing(physics: Physics) -> Physics {
+    physics.with(|c| c.transfer = true)
+}
+
 fn frictionless(physics: Physics) -> Physics {
     physics.with(|c| {
         c.gravity = 0.0;
@@ -40,7 +45,7 @@ fn frictionless(physics: Physics) -> Physics {
 
 #[test]
 fn update_any_order_gives_the_same_universe() {
-    for physics in [Physics::new(8, 8), Physics::of(Space::column(6))] {
+    for physics in [Physics::new(8, 8), Physics::of(Space::column(6))].map(passing) {
         let mut swept = Universe::new(physics, &crowd(&physics, 60));
         let mut shuffled = swept.clone();
         for _ in 0..20 {
@@ -122,7 +127,7 @@ fn gravity_counts_once_however_many_cells_signal_it() {
 #[test]
 fn update_is_the_same_anywhere_on_the_play_field() {
     // The same packets around two cells far apart, and away from the edge for as long as this runs.
-    let physics = Physics::new(24, 24);
+    let physics = passing(Physics::new(24, 24));
     let run = |r: i64, c: i64| {
         let hub = physics.space.at(r, c).unwrap();
         let cells: Vec<usize> = std::iter::once(hub).chain(physics.space.neighbours(hub)).collect();
@@ -199,7 +204,7 @@ fn fall_a_lone_packet_lands_bounces_lower_and_stays_on_the_floor() {
 #[test]
 fn momentum_has_an_origin_and_a_destination() {
     // On a small field, crowded enough to meet every kind of obstruction.
-    let physics = Physics::new(4, 4);
+    let physics = passing(Physics::new(4, 4));
     let mut u = Universe::new(
         physics,
         &crowd(&physics, 40).iter().enumerate().map(|(k, p)| Packet { colour: k as u32, ..*p }).collect::<Vec<_>>(),
@@ -216,11 +221,10 @@ fn momentum_has_an_origin_and_a_destination() {
         for (b, a) in before.iter().zip(&after) {
             let o = a.outcome;
             let burned = o.turning + o.dropped;
-            let sum = b.held() + o.entered + o.turned - o.moving - burned;
+            let sum = b.held() + o.entered + o.turned + o.exchanged - o.moving - burned;
             assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0, "{b:?} to {a:?}");
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
-            // An impulse gives by how far the packet actually went along it, and nothing else.
             // An impulse gives by how far the packet went, and nothing else. What it gives where
             // something refuses the packet goes into turning.
             assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
@@ -345,6 +349,61 @@ fn boundary_a_packet_at_rest_on_a_slant_slides_from_the_start() {
         x = p.position.x;
     }
     assert!(x > 1.5, "{x}");
+}
+
+/// A packet of `mass` heading for a cell with packets of `into` at rest, over `phases`.
+fn hit(physics: Physics, mass: f32, into: &[f32], phases: usize) -> Vec<Vec<Packet>> {
+    let c = physics.space.spot(physics.space.at(2, 4).unwrap());
+    let spread = [(0.0, 0.0), (0.2, 0.1), (-0.1, 0.2), (-0.1, -0.2)];
+    let place = |(m, o): (&f32, &(f32, f32))| packet(*m, c.x + o.0, c.y + o.1, 0.0, 0.0);
+    let mut packets: Vec<Packet> = into.iter().zip(&spread).map(place).collect();
+    packets.push(packet(mass, 1.0, c.y, 0.05, 0.0));
+    let packets: Vec<Packet> = packets.iter().enumerate().map(|(k, p)| Packet { colour: k as u32, ..*p }).collect();
+    let mut u = Universe::new(physics, &packets);
+    let step = |_| {
+        u.advance();
+        let mut all: Vec<Packet> = u.packets().collect();
+        all.sort_by_key(|p| p.colour);
+        all
+    };
+    (0..phases).map(step).collect()
+}
+
+#[test]
+fn transfer_what_a_packet_leaves_with_a_field_reaches_its_packets_a_phase_later() {
+    let physics = passing(frictionless(Physics::new(9, 5)));
+    for (mass, into) in [(1.0, vec![4.0]), (2.0, vec![4.0]), (1.0, vec![2.0, 2.0, 1.0]), (1.0, vec![4.0; 4])] {
+        let path = hit(physics, mass, &into, 60);
+        let total = |all: &[Packet]| all.iter().fold(Pos::default(), |a, p| a + p.momentum);
+        let held = |all: &[Packet]| all.iter().map(|p| p.held()).sum::<f32>();
+        let n = path.iter().position(|all| all.last().unwrap().outcome.pushed != Pos::default()).expect("it bounces");
+        assert!(path[n][0].momentum == Pos::default() && path[n + 1][0].momentum.x > 0.0, "a phase later");
+        // All of its motion is still there, and so is its energy.
+        assert!((total(&path[n + 1]).x - mass * 0.05).abs() < 1e-6 && total(&path[n + 1]).y.abs() < 1e-6);
+        assert!((held(&path[n + 1]) / (0.5 * mass * 0.05 * 0.05) - 1.0).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn conservation_a_crowd_passing_motion_around_keeps_all_of_it() {
+    // Away from the edge for as long as this runs, so nothing but fields is met.
+    let physics = passing(frictionless(Physics::new(24, 24)));
+    let hub = physics.space.spot(physics.space.at(12, 12).unwrap());
+    let place = |k: usize| {
+        let (angle, far) = (k as f32 * 2.4, 1.6 * (k as f32 * 0.754_877_7).fract());
+        let (vx, vy) = ((k as f32 * 0.37).sin() * 0.05, (k as f32 * 0.73).cos() * 0.05);
+        packet([1.0, 2.0, 4.0][k % 3], hub.x + far * angle.cos(), hub.y + far * angle.sin(), vx, vy)
+    };
+    let mut u = Universe::new(physics, &(0..30).map(place).collect::<Vec<_>>());
+    // What a cell has passed on and its packet has yet to take up is still on its way.
+    let total = |u: &Universe| u.packets().fold(Pos::default(), |a, p| a + p.momentum + p.passed);
+    let (start, mut passed) = (total(&u), 0);
+    for _ in 0..60 {
+        u.advance();
+        assert!(total(&u).distance(start) < 1e-4, "{:?} from {start:?}", total(&u));
+        passed += u.packets().filter(|p| p.passed != Pos::default()).count();
+    }
+    assert!(passed > 100, "{passed}");
 }
 
 /// A packet of `mass` thrown at a cell holding four packets of `into`.
