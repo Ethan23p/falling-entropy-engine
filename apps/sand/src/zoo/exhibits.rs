@@ -25,6 +25,7 @@ const MARK: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Pool,
+    Pour,
     Cradle,
     OneColumn,
     FiveColors,
@@ -92,6 +93,9 @@ pub enum Set {
     Speed,
     Count,
     Apart,
+    /// How many packets a second a source drops, and how far to the sides of it.
+    Rate,
+    Wide,
     Floor,
     Size,
     /// How fast it plays, as a share of the usual.
@@ -186,6 +190,26 @@ pub const MENU: &[Exhibit] = &[
                 d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
                 d(Set::Floor, "floor", &[("points", 0.0), ("flat", 1.0)], 0),
                 d(Set::Size, "size", &[("25 packets", 0.0), ("150 packets", 1.0)], 0),
+                GRAVITY,
+                DRAG,
+                FRICTION,
+            ],
+        )],
+    ),
+    e(
+        MANY,
+        "Pour",
+        &[v(
+            Pour,
+            "",
+            "Packets drop from a source at the top, one after another, waiting while the spot is taken. What to look for: does each come to rest with room of its own, and does the pile spread out? A red ring marks packets that overlap.",
+            &[
+                d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 1", YELLOW), ("all mass 5", VIOLET)], 0),
+                d(Set::Rate, "packets a second", &[("1", 1.0), ("2", 2.0), ("5", 5.0), ("10", 10.0), ("20", 20.0)], 2),
+                d(Set::Wide, "source", &[("one point", 0.0), ("a little wide", 0.1), ("a cell wide", 0.5)], 1),
+                DENSE,
+                HALT,
+                TRANSFER,
                 GRAVITY,
                 DRAG,
                 FRICTION,
@@ -446,6 +470,8 @@ pub struct Stage {
     pub halts: bool,
     /// The latest of a universe still being run, a few phases at a time.
     pub ahead: Option<Universe>,
+    /// What drops packets into it as it runs.
+    pub source: Option<Source>,
 }
 
 impl Stage {
@@ -453,13 +479,44 @@ impl Stage {
     pub fn run_to(&mut self, n: usize) {
         let Some(u) = &mut self.ahead else { return };
         let frames = &mut self.panes[0].frames;
-        while frames.len() <= n.min(PLAYED - 1) {
+        let last = self.notches.len();
+        while frames.len() <= n.min(last - 1) {
+            if let Some(source) = &mut self.source {
+                source.pour(u);
+            }
             u.advance();
             frames.push(seen(u));
         }
-        if frames.len() == PLAYED {
+        if frames.len() == last {
             self.ahead = None;
         }
+    }
+}
+
+/// Where packets come from in a pour: they drop from one place, at a steady rate.
+pub struct Source {
+    masses: [f32; 5],
+    at: Pos,
+    wide: f32,
+    /// Packets per phase.
+    rate: f32,
+    /// How much of the next packet is due, and how many there have been.
+    due: f32,
+    count: usize,
+}
+
+impl Source {
+    /// The next packet, once it is due and as soon as it isn't too dense there for one more.
+    fn pour(&mut self, u: &mut Universe) {
+        self.due = (self.due + self.rate).min(1.0);
+        let aside = [0.0, 1.0, -1.0, 0.5, -0.5][self.count % 5] * self.wide;
+        let at = self.at + Pos::new(aside, 0.0);
+        if self.due < 1.0 || u.map().local_density(at) > u.physics.constants.dense {
+            return;
+        }
+        // The more there are, the faster they come out, or they would be in one another's way.
+        u.pour(&thrown(self.masses[self.count * 3 % 5], at.x, at.y, 0.0, 0.9 * self.rate));
+        (self.due, self.count) = (0.0, self.count + 1);
     }
 }
 
@@ -477,7 +534,7 @@ fn seen(u: &Universe) -> Universe {
 const PHASES: [&str; 3] = ["phase - 1", "phase", "phase + 1"];
 /// How fast a play field runs, in phases per second, and how long until it starts over.
 pub const RATE: f32 = 60.0;
-pub const SECONDS: f32 = 8.0;
+const SECONDS: f32 = 8.0;
 const PLAYED: usize = (RATE * SECONDS) as usize;
 
 pub fn is_subject(p: &Packet) -> bool {
@@ -617,9 +674,12 @@ fn cluster(physics: &Physics, cell: usize, mass: f32) -> Vec<Packet> {
     [(0.2, 0.0), (-0.2, 0.0), (0.0, 0.2), (0.0, -0.2)].iter().map(|o| packet(mass, c.x + o.0, c.y + o.1)).collect()
 }
 
+/// All five masses, out of order.
+const FIVE: [f32; 5] = [PINK, YELLOW, VIOLET, CYAN, GREEN];
+
 /// Packets let go over a field of cells, in rows, for the whole model to deal with.
 fn pool(on: &Picked) -> Stage {
-    let masses = if on.on(Set::Mass) { [on.get(Set::Mass); 5] } else { [PINK, YELLOW, VIOLET, CYAN, GREEN] };
+    let masses = if on.on(Set::Mass) { [on.get(Set::Mass); 5] } else { FIVE };
     let (columns, rows, across, down) = if on.on(Set::Size) { (16, 12, 15, 10) } else { (6, 6, 5, 5) };
     let apart = on.get(Set::Apart);
     let physics = on.tune(Physics::new(columns, rows));
@@ -639,6 +699,26 @@ fn pool(on: &Picked) -> Stage {
     Stage { notches: vec![""; PLAYED], live: true, opens: 0, ahead: Some(u), halts: on.on(Set::Halt), ..s }
 }
 
+/// An empty play field, and a source at the top middle of it.
+fn pour(on: &Picked) -> Stage {
+    let physics = on.tune(Physics::new(13, 11));
+    let (least, most) = physics.space.extent();
+    let source = Source {
+        masses: if on.on(Set::Mass) { [on.get(Set::Mass); 5] } else { FIVE },
+        at: Pos::new((least.x + most.x) * 0.5, 0.0),
+        wide: on.get(Set::Wide),
+        rate: on.get(Set::Rate) / RATE,
+        due: 1.0,
+        count: 0,
+    };
+    let u = Universe::new(physics, &[]);
+    let mut s = stage(physics, &[], 0);
+    s.panes[0].frames = vec![seen(&u)];
+    // Twice as long as the others, for a pile to build up.
+    let notches = vec![""; 2 * PLAYED];
+    Stage { notches, live: true, opens: 0, ahead: Some(u), source: Some(source), halts: on.on(Set::Halt), ..s }
+}
+
 fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
     let (least, most) = physics.space.extent();
     let pane = Pane { frames: run(physics, packets, PHASES.len()), offset: Pos::default(), caption: "" };
@@ -653,6 +733,7 @@ fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
         rate: RATE,
         halts: false,
         ahead: None,
+        source: None,
     }
 }
 
@@ -707,6 +788,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             play(p, &packets)
         }
         Pool => pool(on),
+        Pour => pour(on),
         Cradle => cradle(on),
         OneColumn => columns(7, &[("", stacked(&[CYAN]))], on),
         TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))], on),

@@ -48,6 +48,9 @@ pub struct Cell {
 /// How many places along a trajectory a cell checks for an obstruction.
 const LOOKS: usize = 12;
 
+/// Nearer than this, two packets are in the same spot.
+const SAME_SPOT: f32 = 0.02;
+
 /// Everything here is worked out from the cell itself, what its neighbours have published, and the
 /// constants. That is all it is ever given.
 impl Cell {
@@ -88,7 +91,7 @@ impl Cell {
             Step::Packets => self.update_packets(neighbours, constants),
             Step::Cache => self.cache_packets(neighbours),
             Step::Feedback => self.publish_feedback(neighbours, constants),
-            Step::Fields => self.update_fields(),
+            Step::Fields => self.update_fields(constants),
         };
         next.step += 1;
         if next.step == STEPS.len() {
@@ -103,7 +106,17 @@ impl Cell {
         let sides = neighbours.iter().map(|n| n.way).collect();
         let cell = Cell { sides, ..self.clone() };
         let cached = self.cached.iter().map(|p| cell.around(p)).collect();
-        Cell { cached, ..cell }.update_fields()
+        let cell = Cell { cached, ..cell };
+        let density = Field::local_density(&cell.cached);
+        cell.with_density(density)
+    }
+
+    /// One more packet in its region, and in its density field.
+    pub(crate) fn take(&mut self, p: &Packet) {
+        self.cached.push(self.around(p));
+        for f in self.fields.iter_mut().filter(|f| f.kind == Kind::Density) {
+            *f = f.with(p.mass, p.position);
+        }
     }
 
     /// Resolves each packet in the region from its feedback, and publishes its new state, wherever
@@ -303,9 +316,16 @@ impl Cell {
         Vec::new()
     }
 
-    fn update_fields(&self) -> Cell {
+    fn update_fields(&self, constants: &Constants) -> Cell {
         // Gravity, position and boundary hold still in this physics; density follows the packets.
+        if constants.one_to_a_spot {
+            one_to_a_spot(&self.cached);
+        }
         let density = Field::local_density(&self.cached);
+        self.with_density(density)
+    }
+
+    fn with_density(&self, density: Field) -> Cell {
         let fields = self.fields.iter().map(|f| if f.kind == Kind::Density { density } else { *f }).collect();
         Cell { fields, ..self.clone() }
     }
@@ -326,6 +346,20 @@ impl Cell {
     /// The cell that way, if this one can read it.
     fn read<'a>(&'a self, neighbours: &'a [Neighbour<'a>], way: Pos) -> Option<&'a Cell> {
         self.and(neighbours).find(|n| n.way == way).map(|n| n.cell)
+    }
+}
+
+/// Throws where a cell is about to add up two packets in the same spot, saying where each was the
+/// phase before: the model never means to lead there.
+fn one_to_a_spot(cached: &[Packet]) {
+    for (k, a) in cached.iter().enumerate() {
+        if let Some(b) = cached[k + 1..].iter().find(|b| b.position.distance(a.position) < SAME_SPOT) {
+            let from = |p: &Packet| {
+                let was = p.position - p.outcome.covered;
+                format!("mass {} came from ({:.3}, {:.3})", p.mass, was.x, was.y)
+            };
+            panic!("two packets in one spot, phase {}: {}, {}, to {:?}", a.phase, from(a), from(b), a.position);
+        }
     }
 }
 

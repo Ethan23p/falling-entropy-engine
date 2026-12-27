@@ -18,7 +18,7 @@ use v4::{
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
-use exhibits::{Exhibit, Item, MENU, Picks, RATE, SECONDS, Stage, build, exhibit, is_subject, opening, view};
+use exhibits::{Exhibit, Item, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view};
 
 const DENSITY: u32 = 0x4fbf7a;
 const CELL: u32 = 0xf0a848;
@@ -761,7 +761,7 @@ impl Zoo {
                     self.draw_mass(shapes, a, w, p);
                 }
             }
-            Pool | OneColumn | TwoColors | FiveColors | ThreeCells => {
+            Pool | Pour | OneColumn | TwoColors | FiveColors | ThreeCells => {
                 for p in u.packets() {
                     self.draw_mass(shapes, a, w, p);
                 }
@@ -960,7 +960,7 @@ impl Zoo {
     /// What an exhibit of many packets says about overlaps: how many there are, and the nearest one.
     fn overlap_lines(&self) -> Option<(String, String)> {
         use Item::*;
-        if !matches!(self.selected, Pool | TwoColors | FiveColors | ThreeCells) {
+        if !matches!(self.selected, Pool | Pour | TwoColors | FiveColors | ThreeCells) {
             return None;
         }
         let all: Vec<Overlap> = self.shown().flat_map(|s| overlapping(&s.u)).collect();
@@ -1053,7 +1053,8 @@ impl Zoo {
             overlay::line(shapes, from, to, a.size * 0.12, rgba(MUTED, 0.7));
             overlay::line(shapes, from, at, a.size * 0.2, rgba(CELL, 1.0));
             shapes.circle(at, a.size * 0.5, rgba(CELL, 1.0));
-            let text = format!("{:.1} s, restarts at {SECONDS} s", self.notch as f32 / self.stage.rate);
+            let seconds = |n: usize| n as f32 / self.stage.rate;
+            let text = format!("{:.1} s, restarts at {:.0} s", seconds(self.notch), seconds(self.stage.notches.len()));
             shapes.text(Vec2::new((from.x + to.x) * 0.5, y + a.size * 1.35), a.size * 0.85, &text, rgba(INK, 1.0));
             return;
         }
@@ -1160,7 +1161,7 @@ impl Zoo {
                 row("red", "what a packet left with the field it bounced off".into());
                 row("green", "what a cell passed on to a packet of its field".into());
             }
-            Pool | OneColumn | TwoColors | FiveColors | ThreeCells => {
+            Pool | Pour | OneColumn | TwoColors | FiveColors | ThreeCells => {
                 // Within a hundredth of a cell of where it was a quarter of a second ago.
                 let (mut all, mut still) = (0, 0);
                 for (s, pane) in shown.iter().zip(&self.stage.panes) {

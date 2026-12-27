@@ -31,6 +31,16 @@ impl Universe {
         u
     }
 
+    /// Drops one more packet in, positioned on the play field, between two phases. It is there as if
+    /// its cell had had it all along.
+    pub fn pour(&mut self, packet: &Packet) {
+        let i = self.physics.space.region(packet.position);
+        let packet = packet.shifted(self.physics.space.spot(i) * -1.0);
+        let phase = self.cells[i].phase;
+        self.cells[i].take(&Packet { phase, ..packet });
+        self.answer_again();
+    }
+
     /// Lays a straight surface across the play field through `point`, with `out` the way into it. It is
     /// a boundary field like those of the edge, and each cell gets its own, from where it sits.
     pub fn lay(&mut self, point: Pos, out: Pos) {

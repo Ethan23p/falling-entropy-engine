@@ -87,6 +87,12 @@ impl Field {
         Field { value, slope: value, origin: (self.origin * self.value - p * mass) * (1.0 / value), ..self }
     }
 
+    /// A density field with one more packet in it, of this mass at `p`.
+    pub fn with(self, mass: f32, p: Pos) -> Field {
+        let value = self.value + mass;
+        Field { value, slope: value, origin: (self.origin * self.value + p * mass) * (1.0 / value), ..self }
+    }
+
     pub fn gravity(constants: &Constants) -> Field {
         let up = Pos::new(0.0, -1.0);
         Field {
