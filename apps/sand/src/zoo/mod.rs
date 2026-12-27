@@ -8,6 +8,7 @@
 mod exhibits;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use engine::glam::Vec2;
 use engine::{Input, Screen, Shapes, rgba};
@@ -15,7 +16,7 @@ use v4::{Constraint, Feedback, Field, Kind, Lattice, Map, Mode, Obstruction, Out
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
-use exhibits::{Exhibit, Item, MENU, POOL, Picks, RATE, SECONDS, Stage, build, exhibit, is_subject, note};
+use exhibits::{Exhibit, Item, MENU, Picks, RATE, SECONDS, Stage, build, exhibit, is_subject, opening, view};
 
 const DENSITY: u32 = 0x4fbf7a;
 const CELL: u32 = 0xf0a848;
@@ -59,7 +60,8 @@ fn layers(item: Item) -> Layers {
 
 pub struct Zoo {
     selected: Item,
-    picks: Picks,
+    /// What the dials of each view are on, once they've been turned.
+    picks: HashMap<Item, Picks>,
     stage: Stage,
     notch: usize,
     time: f32,
@@ -78,8 +80,8 @@ pub struct Zoo {
 #[derive(Clone, Copy)]
 enum Switch {
     View(Item),
-    /// Which of the pool's settings, and to what.
-    Pool(usize, usize),
+    /// Which of the view's dials, and to which option.
+    Dial(usize, usize),
 }
 
 /// An option of a switch: its text, whether it is on, and what tapping it does.
@@ -152,8 +154,8 @@ struct Shown {
 
 impl Default for Zoo {
     fn default() -> Self {
-        let (selected, picks) = (Item::Pool, Picks::default());
-        let stage = build(selected, picks);
+        let (selected, picks) = (Item::Pool, HashMap::new());
+        let stage = build(selected, &opening(selected));
         Zoo {
             selected,
             picks,
@@ -173,15 +175,17 @@ impl Default for Zoo {
 
 impl Zoo {
     /// Opens the zoo on the view called `name`, and on a notch of its slider. What follows the name is
-    /// the pool's settings, a digit each: `Pool101`.
+    /// what its dials are on, a digit each: `Pool101`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(&mut self, name: &str, notch: Option<usize>) {
         let (name, picks) = name.split_at(name.find(|c: char| c.is_ascii_digit()).unwrap_or(name.len()));
-        for (pick, digit) in self.picks.iter_mut().zip(picks.chars()) {
-            *pick = usize::from(digit != '0');
-        }
         let views = || MENU.iter().flat_map(|e| e.views);
         if let Some(v) = views().find(|v| format!("{:?}", v.item).eq_ignore_ascii_case(name)) {
+            let mut on = opening(v.item);
+            for ((pick, dial), digit) in on.iter_mut().zip(v.dials).zip(picks.chars()) {
+                *pick = digit.to_digit(10).map_or(dial.opens, |n| (n as usize).min(dial.options.len() - 1));
+            }
+            self.picks.insert(v.item, on);
             self.select(v.item);
             self.reveal = true;
         }
@@ -191,9 +195,14 @@ impl Zoo {
         }
     }
 
+    /// What the dials of a view are on.
+    fn picks(&self, item: Item) -> Picks {
+        self.picks.get(&item).cloned().unwrap_or_else(|| opening(item))
+    }
+
     fn select(&mut self, item: Item) {
         self.selected = item;
-        self.stage = build(item, self.picks);
+        self.stage = build(item, &self.picks(item));
         self.notch = self.stage.opens;
         self.details.at = 0.0;
     }
@@ -205,7 +214,7 @@ impl Zoo {
         self.stage.run_to(ready.max(self.notch) + AHEAD);
         // A play field runs by itself, except while its slider is held.
         if self.stage.live && !matches!(self.drag, Some(Drag::Slider)) {
-            self.played += dt * RATE;
+            self.played += dt * self.stage.rate;
             let n = self.stage.notches.len();
             let phases = self.played as usize;
             self.played -= phases as f32;
@@ -283,9 +292,11 @@ impl Zoo {
                 let hit = self.switch_hits.borrow().iter().find(|h| h.0.contains(p)).map(|h| h.1);
                 let item = match hit {
                     Some(Switch::View(item)) => item,
-                    Some(Switch::Pool(which, to)) => {
-                        self.picks[which] = to;
-                        Item::Pool
+                    Some(Switch::Dial(which, to)) => {
+                        let mut picks = self.picks(self.selected);
+                        picks[which] = to;
+                        self.picks.insert(self.selected, picks);
+                        self.selected
                     }
                     None => return,
                 };
@@ -734,6 +745,12 @@ impl Zoo {
             }
             Walls => self.draw_stopped(shapes, a, w),
             Passing | PassingFew => self.draw_passing(shapes, a, w),
+            Cradle => {
+                for p in u.packets() {
+                    self.draw_mass(shapes, a, w, p);
+                }
+                self.draw_passing(shapes, a, w);
+            }
             Dense | ByMass => {
                 if let Some(p) = &w.subject {
                     self.draw_too_dense(shapes, a, w, p);
@@ -758,7 +775,7 @@ impl Zoo {
                     self.draw_mass(shapes, a, w, p);
                 }
             }
-            Pool => {
+            Pool | OneColumn | TwoColors | FiveColors | ThreeCells => {
                 for p in u.packets() {
                     self.draw_mass(shapes, a, w, p);
                 }
@@ -938,20 +955,20 @@ impl Zoo {
         scroll_bar(shapes, m, &self.menu, size);
     }
 
-    /// The switches of the exhibit on show: a name, and each option with whether it is on.
+    /// The switches of the exhibit on show, its views and then its dials: a name, and each option with
+    /// whether it is on.
     fn switches(&self) -> Vec<(&'static str, Vec<Choice>)> {
-        if self.selected == Item::Pool {
-            let options = |(which, (name, options)): (usize, &(&'static str, [&'static str; 2]))| {
-                let on = |(to, text): (usize, &&'static str)| (*text, self.picks[which] == to, Switch::Pool(which, to));
-                (*name, options.iter().enumerate().map(on).collect())
-            };
-            return POOL.iter().enumerate().map(options).collect();
-        }
+        let mut all = Vec::new();
         let views = exhibit(self.selected).views;
-        if views.len() < 2 {
-            return Vec::new();
+        if views.len() > 1 {
+            all.push(("", views.iter().map(|v| (v.label, v.item == self.selected, Switch::View(v.item))).collect()));
         }
-        vec![("", views.iter().map(|v| (v.label, v.item == self.selected, Switch::View(v.item))).collect())]
+        let picks = self.picks(self.selected);
+        for (which, dial) in view(self.selected).dials.iter().enumerate() {
+            let options = dial.options.iter().enumerate();
+            all.push((dial.name, options.map(|(k, o)| (o.0, picks[which] == k, Switch::Dial(which, k))).collect()));
+        }
+        all
     }
 
     fn draw_details(&self, shapes: &mut Shapes, a: &Areas) {
@@ -968,7 +985,7 @@ impl Zoo {
         let name = exhibit(self.selected).name;
         let title = fit(shapes, name, size * 1.15, right - left);
         line(shapes, &mut y, name, title, INK);
-        for text in wrap(shapes, note(self.selected), size * 0.92, right - left) {
+        for text in wrap(shapes, view(self.selected).note, size * 0.92, right - left) {
             line(shapes, &mut y, &text, size * 0.92, NOTE_INK);
         }
         let mut hits = self.switch_hits.borrow_mut();
@@ -1029,7 +1046,7 @@ impl Zoo {
             overlay::line(shapes, from, to, a.size * 0.12, rgba(MUTED, 0.7));
             overlay::line(shapes, from, at, a.size * 0.2, rgba(CELL, 1.0));
             shapes.circle(at, a.size * 0.5, rgba(CELL, 1.0));
-            let text = format!("{:.1} s, restarts at {SECONDS} s", self.notch as f32 / RATE);
+            let text = format!("{:.1} s, restarts at {SECONDS} s", self.notch as f32 / self.stage.rate);
             shapes.text(Vec2::new((from.x + to.x) * 0.5, y + a.size * 1.35), a.size * 0.85, &text, rgba(INK, 1.0));
             return;
         }
@@ -1139,28 +1156,32 @@ impl Zoo {
                 row("red", "what a packet left with the field it bounced off".into());
                 row("green", "what a cell passed on to a packet of its field".into());
             }
-            Pool => {
+            Pool | OneColumn | TwoColors | FiveColors | ThreeCells => {
                 // Within a hundredth of a cell of where it was a quarter of a second ago.
-                let before = &self.stage.panes[0].frames[self.notch.saturating_sub(15)];
-                let all = u.packets().count();
-                let near = |q: &&Packet| {
-                    before.packets().any(|b| b.colour == q.colour && b.position.distance(q.position) < 0.01)
-                };
-                let still = if self.notch < 15 { 0 } else { u.packets().filter(near).count() };
+                let (mut all, mut still, mut shared) = (0, 0, 0);
+                for (s, pane) in shown.iter().zip(&self.stage.panes) {
+                    let before = &pane.frames[self.notch.saturating_sub(15)];
+                    let near = |q: &&Packet| {
+                        before.packets().any(|b| b.colour == q.colour && b.position.distance(q.position) < 0.01)
+                    };
+                    all += s.u.packets().count();
+                    still += if self.notch < 15 { 0 } else { s.u.packets().filter(near).count() };
+                    shared += sharing(&s.u).count();
+                }
                 row("holding still", format!("{still} of {all}"));
-                row("sharing a spot", format!("{} of {all}", sharing(u).count()));
-                let c = &p.constants;
-                row(
-                    "my placeholders",
-                    format!(
-                        "gravity {}, too dense {} x mass, drag {}, friction {}, contentment {} x mass",
-                        c.gravity,
-                        num(c.dense),
-                        c.drag,
-                        num(c.friction),
-                        c.contentment
-                    ),
-                );
+                row("sharing a spot", format!("{shared} of {all}"));
+            }
+            Cradle => {
+                let from = &self.stage.panes[0].frames[0];
+                // Each has a colour of its own, too close to its neighbors' to see.
+                let now = |q: Packet| Some((q, *u.packets().find(|p| p.colour == q.colour)?));
+                let mut all: Vec<(Packet, Packet)> = from.packets().filter_map(now).collect();
+                all.sort_by(|a, b| a.0.position.x.total_cmp(&b.0.position.x));
+                let list = |f: &dyn Fn(&(Packet, Packet)) -> f32| {
+                    all.iter().map(|q| format!("{:.2}", f(q))).collect::<Vec<_>>().join(", ")
+                };
+                row("left to right, moving, cells per second", list(&|q| q.1.velocity().x * RATE));
+                row("how far each has come, in cells", list(&|q| q.1.position.x - q.0.position.x));
             }
             Local => {
                 if let Some(q) = &w.subject {
@@ -1176,7 +1197,6 @@ impl Zoo {
                     let (here, limit) = (s.u.local_density(q.position), s.u.physics.constants.limit(q.mass));
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
-                row("my placeholder", format!("too dense = {} x mass", num(p.constants.dense)));
             }
             Walls => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
             Pull => {
@@ -1422,17 +1442,43 @@ mod tests {
     }
 
     #[test]
-    fn every_setting_of_the_pool_changes_it() {
-        let end = |picks: Picks| {
-            let mut stage = build(Item::Pool, picks);
-            stage.run_to(120);
-            stage.panes[0].frames[120].packets().map(|p| (p.mass, p.position)).collect::<Vec<_>>()
+    fn every_dial_changes_its_exhibit() {
+        // Everything up to there, and how fast it plays.
+        let seen = |item: Item, picks: &[usize]| {
+            let mut stage = build(item, picks);
+            stage.run_to(240);
+            let packets = |pane: &exhibits::Pane| {
+                let frames = pane.frames.iter().step_by(7);
+                frames.flat_map(|u| u.packets().map(|p| (p.mass, p.position))).collect::<Vec<_>>()
+            };
+            (stage.rate, stage.panes.iter().map(packets).collect::<Vec<_>>())
         };
-        let plain = end(Picks::default());
-        for n in 0..POOL.len() {
-            let mut picks = Picks::default();
-            picks[n] = 1;
-            assert_ne!(end(picks), plain, "{}", POOL[n].0);
-        }
+        std::thread::scope(|scope| {
+            for v in MENU.iter().flat_map(|e| e.views).filter(|v| !v.dials.is_empty()) {
+                scope.spawn(move || {
+                    let plain = seen(v.item, &opening(v.item));
+                    for (n, dial) in v.dials.iter().enumerate() {
+                        let differs = |k: usize| {
+                            let mut picks = opening(v.item);
+                            picks[n] = k;
+                            seen(v.item, &picks) != plain
+                        };
+                        let any = (0..dial.options.len()).filter(|k| *k != dial.opens).any(differs);
+                        assert!(any, "{:?}: {}", v.item, dial.name);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_dial_stays_as_it_was_set() {
+        let mut zoo = Zoo::default();
+        zoo.open("Cradle01", None);
+        assert_eq!(zoo.picks(Item::Cradle)[..3], [0, 1, 1]);
+        zoo.select(Item::Pool);
+        assert_eq!(zoo.picks(Item::Pool), opening(Item::Pool));
+        zoo.select(Item::Cradle);
+        assert_eq!(zoo.picks(Item::Cradle)[..3], [0, 1, 1]);
     }
 }
