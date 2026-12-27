@@ -42,6 +42,7 @@ pub enum Item {
     Contentment,
     Pit,
     PassingPit,
+    VioletPit,
     One,
     ManyColors,
     TwoColors,
@@ -194,6 +195,12 @@ pub const MENU: &[Entry] = &[
         "The same start as All together, with fields passing on what bounces off them. Compare the two. Each packet bounces by itself and the field alone, the same however many others do, and the field takes in the sum. No momentum is made or lost on the way. Ideal: it settles, and the masses find their own heights.",
     ),
     e(
+        VioletPit,
+        1,
+        "All together, all violet",
+        "The same 25 starting places as All together, with every packet violet, mass 5. With no difference in mass there is nothing to sort: what shows is how packets that are all alike share the space. Ideal: they come to rest spread out, each with room of its own. For now they rest in the bottom two rows, and some end up almost on top of each other.",
+    ),
+    e(
         One,
         1,
         "One packet",
@@ -329,6 +336,7 @@ pub fn source(item: Item) -> Option<&'static str> {
         Friction => "board, constants: burn, friction",
         Contentment => "board, velocity: contentment",
         Passing | PassingFew | PassingPit => "your message here, Dec 27: I just bounced off of you",
+        VioletPit => "your message here, Dec 27: a bunch of packets of 5",
         Pit => "board: like a ball pit which is restless and self-organizes",
         Hypothetical => "Logseq, What happens when two packets hit each other?",
         One | ManyColors | TwoColors => "your message here, Dec 27",
@@ -478,9 +486,11 @@ fn hypothetical() -> Stage {
     columns(3, &[("pink starts lowest", low.to_vec()), ("cyan starts lowest", high.to_vec())])
 }
 
-/// Packets of five masses over a field of cells, in rows, for the whole model to deal with.
-fn pit(transfer: bool) -> Stage {
-    let masses = [PINK, YELLOW, VIOLET, CYAN, GREEN];
+/// All five masses, out of order.
+const MIXED: [f32; 5] = [PINK, YELLOW, VIOLET, CYAN, GREEN];
+
+/// 25 packets of these masses over a field of cells, in rows, for the whole model to deal with.
+fn pit(masses: [f32; 5], transfer: bool) -> Stage {
     let place = |k: usize| {
         let (row, column) = (k / 5, k % 5);
         let lean = 0.13 * (row % 2) as f32;
@@ -608,8 +618,9 @@ pub fn build(item: Item) -> Stage {
                 ("violet, mass 5", p, &[mark(thrown(VIOLET, 0.0, 0.0, 0.05, 0.0))]),
             )
         }
-        Pit => pit(false),
-        PassingPit => pit(true),
+        Pit => pit(MIXED, false),
+        PassingPit => pit(MIXED, true),
+        VioletPit => pit([VIOLET; 5], false),
         Momentum => {
             // Room for its energy on the right, and its velocity under that.
             let s = columns(4, &[("", stacked(&[CYAN]))]);
