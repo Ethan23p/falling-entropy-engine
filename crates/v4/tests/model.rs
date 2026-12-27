@@ -216,12 +216,16 @@ fn momentum_has_an_origin_and_a_destination() {
         for (b, a) in before.iter().zip(&after) {
             let o = a.outcome;
             let burned = o.turning + o.dropped;
-            let sum = b.held() + o.entered - o.moving - burned;
+            let sum = b.held() + o.entered + o.turned - o.moving - burned;
             assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0, "{b:?} to {a:?}");
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
             // An impulse gives by how far the packet actually went along it, and nothing else.
-            assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+            // Where the packet travels, an impulse gives by how far it went, and nothing else. Where it
+            // doesn't, what the impulse gives goes into turning.
+            let traveled = o.covered.length() > 1e-5;
+            let by_travel = (o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held());
+            assert!(if traveled { by_travel && o.turned == 0.0 } else { o.moving.abs() < 1e-9 }, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
         }
@@ -244,6 +248,8 @@ fn momentum_and_position_are_one_statement() {
     let weight = 2.0 * physics.constants.gravity;
     let (mut moved, mut burned) = (0.0, 0.0);
     for p in &path {
+        // What turns it where it stands is no part of its position.
+        moved -= p.outcome.turned;
         moved += p.outcome.moving;
         burned += p.outcome.turning + p.outcome.dropped;
         let fallen = (p.held() + moved + burned) / weight;
@@ -263,15 +269,32 @@ fn momentum_turning_around_pays_for_the_whole_swing() {
 }
 
 #[test]
-fn momentum_rest_is_an_intention_that_covers_nothing() {
+fn momentum_rest_is_turning_without_traveling() {
     // By itself, without contentment's dead zone.
     let physics = Physics::of(Space::column(7)).with(|c| c.contentment = 0.0);
     let path = alone(physics, packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
+    let grant = 2.0 * physics.constants.gravity;
+    let landing = path.iter().map(|p| p.outcome.turning).fold(0.0, f32::max);
     for p in &path[440..] {
-        assert!(p.intention.y > p.position.y, "it still means to go down: {p:?}");
-        assert!(p.outcome.covered == Pos::default() && p.outcome.entered == 0.0 && p.outcome.moving == 0.0, "{p:?}");
-        assert!(p.velocity().length() < 1e-3 * physics.constants.gravity, "{p:?}");
+        let o = p.outcome;
+        // Gravity turns it down and the boundary turns it up, both through the center.
+        assert!(o.arrived.y > 0.0 && o.arrived.y < grant && p.momentum.y < 0.0 && -p.momentum.y < grant, "{p:?}");
+        assert!((p.momentum.y - path[439].momentum.y).abs() < 1e-3 * grant, "it swings the same each phase");
+        // It covers nothing, and turning takes all gravity gives: something, but hardly anything.
+        assert!(o.covered.length() < 1e-5 && o.entered == 0.0 && o.moving == 0.0, "{p:?}");
+        assert!(
+            o.turned > 0.0 && (o.turned - o.turning).abs() < 1e-3 * o.turned && o.turning < 1e-2 * landing,
+            "{p:?}"
+        );
     }
+}
+
+#[test]
+fn momentum_rest_without_friction_gains_nothing() {
+    let physics = frictionless(Physics::of(Space::column(3))).with(|c| c.gravity = 0.0033);
+    let path = alone(physics, packet(2.0, 0.0, 2.5, 0.0, 0.001), 400);
+    // Turning costs nothing here, so gravity has nothing to give for it: the swing never grows.
+    assert!(path.iter().all(|p| p.velocity().length() <= 0.0033 && p.position.y > 2.49), "{:?}", path.last());
 }
 
 /// A packet of `mass` thrown at a cell holding four packets of `into`.

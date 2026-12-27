@@ -7,6 +7,9 @@ use crate::{Constants, Pos};
 /// region that ends in the same region or an adjacent one, whose cell can take the packet up.
 const FARTHEST: f32 = 0.577_35;
 
+/// Travel shorter than this is rounding in a position, not travel.
+const ROUNDING: f32 = 1e-5;
+
 /// The three cells around a packet, each as the way there from the cell caching it: itself, then the
 /// others nearest first. A packet at the end of a column has two.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -33,7 +36,7 @@ pub struct Packet {
     pub intention: Pos,
     /// The cells that answer it.
     pub locale: Locale,
-    /// Free-flowing, like heat: what it has burned.
+    /// Free-flowing, like heat: what it has spent on turning.
     pub energy: f32,
     /// What its last update came to.
     pub outcome: Outcome,
@@ -92,21 +95,22 @@ impl Packet {
     }
 
     /// The one way a velocity changes, whatever does it. The energy a push gives is the push times
-    /// the distance the packet actually covered: none where it didn't move, and less than none where
-    /// it moved against the push. What it holds then is its velocity. The change itself costs a
-    /// share of its own energy (friction): next to nothing for a small one, four times what it held
-    /// for a full turn. Returns what was given and what the change burned.
-    fn push(&mut self, by: Pos, covered: Pos, constants: &Constants) -> (f32, f32) {
+    /// the movement it acted over: none where nothing moved, and less than none where the movement
+    /// went against the push. What it holds then is its velocity. The change itself is movement too,
+    /// turning, straight from the old velocity to the new one, through the center for a full turn.
+    /// It costs a share of its own energy (friction): next to nothing for a small one, four times
+    /// what the packet held for a full turn. Returns what was given and what the turning cost.
+    fn push(&mut self, by: Pos, movement: Pos, constants: &Constants) -> (f32, f32) {
         if by == Pos::default() {
             return (0.0, 0.0);
         }
-        let given = by.dot(covered).max(-self.held());
+        let given = by.dot(movement).max(-self.held());
         let held = self.held() + given;
         let after = (self.momentum + by).unit() * (2.0 * self.mass * held).sqrt();
         let change = after - self.momentum;
-        let burned = (constants.friction * 0.5 * change.dot(change) / self.mass).min(held);
-        self.momentum = after.unit() * (2.0 * self.mass * (held - burned)).sqrt();
-        (given, burned)
+        let turning = (constants.friction * 0.5 * change.dot(change) / self.mass).min(held);
+        self.momentum = after.unit() * (2.0 * self.mass * (held - turning)).sqrt();
+        (given, turning)
     }
 
     /// The packet's part of its cell's update. It moves toward its intention until something stops
@@ -118,11 +122,19 @@ impl Packet {
         let covered = next.position - self.position;
 
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
-        // against that.
-        let entered = self.impulse.dot(covered).max(-self.held());
-        let against = (self.intention - self.position) * -(constants.drag * self.mass);
-        let (given, mut turning) = next.push(self.impulse + against, covered, constants);
-        let moving = entered - given;
+        // against that. Where it covers nothing they still turn it: its velocity takes them whole,
+        // and what they give is for the turning alone.
+        let (mut entered, mut turned, mut moving) = (0.0, 0.0, 0.0);
+        let mut turning;
+        if stopped.is_empty() || covered.length() > ROUNDING {
+            entered = self.impulse.dot(covered).max(-self.held());
+            let against = (self.intention - self.position) * -(constants.drag * self.mass);
+            let (given, cost) = next.push(self.impulse + against, covered, constants);
+            (moving, turning) = (entered - given, cost);
+        } else {
+            let swing = (self.momentum + self.impulse * 0.5) * (1.0 / self.mass);
+            (turned, turning) = next.push(self.impulse, swing, constants);
+        }
         let arrived = next.momentum;
 
         // Whatever stopped it reflects the momentum heading into it, and doesn't move, so it gives
@@ -140,7 +152,7 @@ impl Packet {
         }
 
         next.energy += turning + dropped;
-        next.outcome = Outcome { covered, entered, moving, arrived, pushed, turning, dropped };
+        next.outcome = Outcome { covered, entered, turned, moving, arrived, pushed, turning, dropped };
 
         // Its next intention takes in the impulses, each kind once, however many cells signal it.
         // They change its velocity evenly over the phase, so it means to go halfway between the
@@ -166,13 +178,15 @@ pub struct Outcome {
     pub covered: Pos,
     /// The energy its impulses gave over that. Below zero where it moved against them.
     pub entered: f32,
+    /// The energy its impulses gave to turn it where it covered nothing. No position shows it.
+    pub turned: f32,
     /// The energy spent on moving: it became movement, and is gone.
     pub moving: f32,
     /// The momentum it arrived with, before anything in the way turned it.
     pub arrived: Pos,
     /// Momentum from whatever was in the way.
     pub pushed: Pos,
-    /// The energy burned by changing its velocity.
+    /// The energy spent on turning: every change of its velocity, whether it traveled or not.
     pub turning: f32,
     /// The energy burned by contentment.
     pub dropped: f32,

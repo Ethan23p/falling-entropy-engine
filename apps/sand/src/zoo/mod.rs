@@ -112,7 +112,7 @@ impl Areas {
 struct Book {
     held: f32,
     moved: f32,
-    burned: f32,
+    turning: f32,
     /// What is still stored in its height above the floor.
     height: f32,
     /// How far it has moved down and up, in cells.
@@ -475,9 +475,10 @@ impl Zoo {
     fn draw_books(&self, shapes: &mut Shapes, a: &Areas) {
         const EVERY: usize = 2;
         let k = a.scale;
-        let mut books = self.books();
+        let all = self.books();
+        let mut books = all.clone();
         // Up to a while after it comes to rest: nothing changes from there on.
-        let moving = books.iter().rposition(|b| b.speed.abs() > 0.01).unwrap_or(0);
+        let moving = books.iter().rposition(|b| b.speed.abs() > 1.0).unwrap_or(0);
         books.truncate((moving * 5 / 4).max(EVERY));
         let Some(packet) = self.stage.panes[0].frames[self.notch].packets().next() else { return };
         let (left, right) = (1.0, 4.6);
@@ -501,12 +502,12 @@ impl Zoo {
         for n in (0..books.len()).step_by(EVERY) {
             let b = &books[n];
             let mut y = floor;
-            for (amount, color) in [(b.moved, CELL), (b.burned, BLOCKED), (b.held, VELOCITY), (b.height, PULL)] {
+            for (amount, color) in [(b.moved, CELL), (b.turning, BLOCKED), (b.held, VELOCITY), (b.height, PULL)] {
                 bar(shapes, n, y, y - amount, color);
                 y -= amount;
             }
         }
-        let names = [("in its height", PULL), ("held", VELOCITY), ("moved", CELL), ("burned", BLOCKED)];
+        let names = [("in its height", PULL), ("held", VELOCITY), ("traveling", CELL), ("turning", BLOCKED)];
         for ((text, color), x) in names.into_iter().zip([left, left + 1.25, left + 1.95, left + 2.75]) {
             title(shapes, x, -0.3, text, color);
         }
@@ -524,6 +525,23 @@ impl Zoo {
             bar(shapes, n, zero, zero + books[n].speed * tall, VELOCITY);
         }
         line(shapes, Pos::new(left, zero), Pos::new(right, zero), MUTED);
+
+        // At rest it travels nowhere and still turns each phase, far too little to see above: magnified.
+        const SWINGS: usize = 4;
+        let last = &all[(self.notch + 1).saturating_sub(SWINGS)..=self.notch];
+        if last.len() == SWINGS && last.iter().all(|b| b.last.turned > 0.0) {
+            let (from, middle, tall, step) = (left + 2.1, foot, 0.4, 0.2);
+            title(shapes, from, middle - 0.36, "at rest, magnified", INK);
+            let swings = last.iter().flat_map(|b| [(b.arrived, PULL), (b.speed, BLOCKED)]).enumerate();
+            let mut before = None;
+            for (n, (speed, color)) in swings {
+                let to = a.px(Pos::new(from + step * n as f32, middle + speed * tall));
+                if let Some(before) = before {
+                    overlay::line(shapes, before, to, k * 0.03, rgba(color, 1.0));
+                }
+                before = Some(to);
+            }
+        }
         for (from, to) in [(0.0, floor), (top, foot)] {
             line(shapes, Pos::new(x(self.notch), from), Pos::new(x(self.notch), to), INK);
         }
@@ -540,7 +558,9 @@ impl Zoo {
             let o = p.outcome;
             so_far.held = p.held() * one;
             so_far.moved += o.moving * one;
-            so_far.burned += (o.turning + o.dropped) * one;
+            // What gravity gives to turn it where it stands is spent on that at once, and no part of its
+            // height.
+            so_far.turning += (o.turning + o.dropped - o.turned) * one;
             so_far.height = u.physics.space.extent().1.y - p.position.y;
             so_far.down += o.covered.y.max(0.0);
             so_far.up += (-o.covered.y).max(0.0);
@@ -1062,15 +1082,18 @@ impl Zoo {
                 let swing = b.last.pushed != Pos::default();
                 let velocity = if swing { format!("{}, then {}", way(b.arrived), way(b.speed)) } else { way(b.speed) };
                 row("velocity", velocity);
-                let moved = match b.last.covered.y {
-                    y if small(y) == "0" => "nowhere, so gravity gives nothing".into(),
+                let traveled = match b.last.covered.y {
+                    y if small(y) == "0" => "nowhere".into(),
                     y => format!("{}, so gravity {} as much", way(y), if y > 0.0 { "gives" } else { "takes back" }),
                 };
-                row("this phase it moved", moved);
-                row("", format!("moving costs {}", small(b.last.moving * b.one)));
-                row("", format!("changing velocity costs {}", small(b.last.turning * b.one)));
+                row("this phase it traveled", traveled);
+                if b.last.turned > 0.0 {
+                    row("", format!("gravity still turns it, and gives {} for that", small(b.last.turned * b.one)));
+                }
+                row("", format!("traveling costs {}", small(b.last.moving * b.one)));
+                row("", format!("turning costs {}", small(b.last.turning * b.one)));
                 row("so far", format!("{:.2} down - {:.2} up = {:.2} lower", b.down, b.up, b.down - b.up));
-                row("", format!("= {:.2} held + {:.2} moved + {:.2} burned", b.held, b.moved, b.burned));
+                row("", format!("= {:.2} held + {:.2} traveling + {:.2} turning", b.held, b.moved, b.turning));
                 row("still in its height", format!("{:.2}", b.height));
                 row("energy is counted in", "what gravity gives over one cell of falling".into());
                 row("velocity is counted in", "what gravity adds in one phase".into());
