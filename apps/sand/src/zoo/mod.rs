@@ -110,13 +110,16 @@ impl Areas {
 /// Where a packet's momentum came from and went, up to a phase.
 #[derive(Clone, Copy, Default)]
 struct Book {
-    held: Pos,
+    held: f32,
     entered: f32,
     moved: f32,
     burned: f32,
+    /// Its velocity, downward, and what it was between the boundary's push and gravity's.
+    speed: f32,
+    turned: f32,
     /// The phase's own.
     last: Outcome,
-    /// Turns momentum into gravity's grants.
+    /// Turns energy, and momentum, into the units of the books.
     one: f32,
 }
 
@@ -440,7 +443,7 @@ impl Zoo {
         }
     }
 
-    /// What gravity grants the packet, and what the boundary pushes back with, at one scale.
+    /// How gravity pushes the packet, and what the boundary pushes back with, at one scale.
     fn draw_exchange(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         const LASTS: usize = 18;
         let Some(p) = &w.subject else { return };
@@ -482,27 +485,48 @@ impl Zoo {
             label(shapes, a.px(Pos::new(x, y)), k * 0.16, text, color);
         };
 
-        // What it holds: heading down below the line, heading up above it.
-        let (down, up) = (most(&|b| b.held.y), most(&|b| -b.held.y));
+        // Its velocity: heading down below the line, heading up above it.
+        let (down, up) = (most(&|b| b.speed), most(&|b| -b.speed));
         let (top, foot) = (0.0, 2.0);
         let tall = (foot - top) / (down + up);
         let zero = top + up * tall;
-        title(shapes, left, top - 0.3, "momentum it holds", INK);
+        title(shapes, left, top - 0.3, "velocity", VELOCITY);
         for n in (0..books.len()).step_by(EVERY) {
-            bar(shapes, n, zero, zero + books[n].held.y * tall, VELOCITY);
+            bar(shapes, n, zero, zero + books[n].speed * tall, VELOCITY);
         }
         overlay::line(shapes, a.px(Pos::new(left, zero)), a.px(Pos::new(right, zero)), k * 0.012, rgba(MUTED, 1.0));
         title(shapes, right - 0.75, zero - 0.13, "heading up", MUTED);
         title(shapes, right - 0.95, zero + 0.13, "heading down", MUTED);
 
+        // At rest it still swings, each phase, far too little to see above: magnified.
+        const SWINGS: usize = 5;
+        let last = &books[(self.notch + 1).saturating_sub(SWINGS)..=self.notch];
+        let resting =
+            last.len() == SWINGS && last.iter().all(|b| b.last.pushed != Pos::default() && b.speed.abs() < 1.0);
+        if resting {
+            let (from, middle, tall, step) = (2.45, 1.6, 0.4, 0.2);
+            title(shapes, from, middle - 0.42, "at rest, magnified", INK);
+            let ends = (Pos::new(from, middle), Pos::new(from + step * 2.0 * SWINGS as f32, middle));
+            overlay::line(shapes, a.px(ends.0), a.px(ends.1), k * 0.012, rgba(MUTED, 1.0));
+            let swings = last.iter().flat_map(|b| [(b.turned, BLOCKED), (b.speed, PULL)]).enumerate();
+            let mut before = None;
+            for (n, (speed, color)) in swings {
+                let to = a.px(Pos::new(from + step * (n as f32 + 0.5), middle + speed * tall));
+                if let Some(before) = before {
+                    overlay::line(shapes, before, to, k * 0.03, rgba(color, 1.0));
+                }
+                before = Some(to);
+            }
+        }
+
         // Everything gravity put in: spent, burned, or still held.
         let (top, foot) = (2.75, 4.35);
-        let tall = (foot - top) / most(&|b| b.moved + b.burned + b.held.length());
-        title(shapes, left, top - 0.3, "all that gravity put in", PULL);
+        let tall = (foot - top) / most(&|b| b.moved + b.burned + b.held);
+        title(shapes, left, top - 0.3, "all the energy gravity gave", PULL);
         for n in (0..books.len()).step_by(EVERY) {
             let b = &books[n];
             let mut y = foot;
-            for (amount, color) in [(b.moved, CELL), (b.burned, BLOCKED), (b.held.length(), VELOCITY)] {
+            for (amount, color) in [(b.moved, CELL), (b.burned, BLOCKED), (b.held, VELOCITY)] {
                 bar(shapes, n, y, y - amount * tall, color);
                 y -= amount * tall;
             }
@@ -510,24 +534,28 @@ impl Zoo {
         for (n, (text, color)) in [("moved", CELL), ("burned", BLOCKED), ("held", VELOCITY)].into_iter().enumerate() {
             title(shapes, left + 0.85 * n as f32, foot + 0.17, text, color);
         }
-        for (from, to) in [(0.0, 2.0), (2.75, 4.35)] {
+        for (from, to) in [(0.0, if resting { zero + 0.1 } else { 2.0 }), (2.75, 4.35)] {
             let now = |y: f32| a.px(Pos::new(x(self.notch), y));
             overlay::line(shapes, now(from), now(to), k * 0.015, rgba(INK, 0.9));
         }
     }
 
-    /// The packet's books so far, phase by phase, counted in what gravity grants it in one phase.
+    /// The packet's books so far, phase by phase. Energy is counted in what gravity gives it over one
+    /// cell of falling, and velocity in what gravity adds to it in one phase.
     fn books(&self) -> Vec<Book> {
         let mut so_far = Book::default();
         let frames = &self.stage.panes[0].frames;
         let enter = |u: &v4::Universe| {
             let p = u.packets().next()?;
             let one = 1.0 / (p.mass * u.physics.constants.gravity);
-            so_far.held = p.momentum * one;
-            so_far.entered += p.outcome.entered * one;
-            so_far.moved += p.outcome.moving.length() * one;
-            so_far.burned += (p.outcome.turning + p.outcome.dropped) * one;
-            so_far.last = p.outcome;
+            let o = p.outcome;
+            so_far.held = p.held() * one;
+            so_far.entered += o.entered * one;
+            so_far.moved += o.moving * one;
+            so_far.burned += (o.turning + o.dropped) * one;
+            so_far.speed = p.momentum.y * one;
+            so_far.turned = o.turned.y * one;
+            so_far.last = o;
             so_far.one = one;
             Some(so_far)
         };
@@ -961,7 +989,9 @@ impl Zoo {
             line(shapes, left, &text, size * 0.92, NOTE_INK);
         }
         for (name, value) in self.rows() {
-            line(shapes, left, &name, size * 0.8, MUTED);
+            if !name.is_empty() {
+                line(shapes, left, &name, size * 0.8, MUTED);
+            }
             for text in wrap(shapes, &value, size * 0.95, right - left) {
                 line(shapes, left, &text, size * 0.95, INK);
             }
@@ -1029,41 +1059,32 @@ impl Zoo {
         match self.selected {
             Momentum => {
                 let b = self.books()[self.notch];
-                let way = |y: f32| {
-                    if y > 0.005 {
-                        " down"
-                    } else if y < -0.005 {
-                        " up"
-                    } else {
-                        ""
-                    }
+                let small = |v: f32| match v.abs() {
+                    v if v < 0.00005 => "0".into(),
+                    v if v < 0.01 => format!("{v:.4}"),
+                    v => format!("{v:.2}"),
                 };
-                let text = |v: f32| format!("{:.2}{}", v.abs(), way(v));
-                row("it holds", text(b.held.y));
-                row("this phase: gravity grants", text(b.last.granted.y * b.one));
-                row("moving costs", format!("{:.2}", b.last.moving.length() * b.one));
-                row("the boundary pushes back", text(b.last.pushed.y * b.one));
-                row("changing velocity costs", format!("{:.2}", b.last.turning * b.one));
+                let way = |v: f32| match small(v) {
+                    zero if zero == "0" => zero,
+                    text => format!("{text} {}", if v > 0.0 { "down" } else { "up" }),
+                };
+                let swing = b.last.pushed != Pos::default();
+                let velocity = if swing { format!("{}, then {}", way(b.turned), way(b.speed)) } else { way(b.speed) };
+                row("velocity", velocity);
+                let takes = if b.last.entered < 0.0 { "takes" } else { "gives" };
+                row("this phase", format!("gravity {takes} {}", small(b.last.entered * b.one)));
+                row("", format!("moving costs {}", small(b.last.moving * b.one)));
+                row("", format!("changing velocity costs {}", small(b.last.turning * b.one)));
                 row(
-                    "so far: put in by gravity",
+                    "so far",
                     format!(
-                        "{:.1} = moved {:.1} + burned {:.1} + held {:.1}",
-                        b.entered,
-                        b.moved,
-                        b.burned,
-                        b.held.length()
+                        "{:.2} given = {:.2} moved + {:.2} burned + {:.2} held",
+                        b.entered, b.moved, b.burned, b.held
                     ),
                 );
-                row("counted in", "what gravity grants it in one phase".into());
-                let c = p.constants;
-                row(
-                    "my placeholders",
-                    format!(
-                        "moving costs {} of what it holds, changing velocity {} of the change",
-                        c.drag,
-                        num(c.friction)
-                    ),
-                );
+                row("energy is counted in", "what gravity gives over one cell of falling".into());
+                row("velocity is counted in", "what gravity adds in one phase".into());
+                row("my placeholders", format!("drag {}, friction {}", p.constants.drag, num(p.constants.friction)));
             }
             One => {
                 for q in u.packets() {
@@ -1129,8 +1150,8 @@ impl Zoo {
                 each(&mut row, &|_, q| format!("{:.1} cells per second", q.velocity().length() * RATE));
                 let now = shown.last().map_or(p, |s| &s.u.physics);
                 let text = match self.selected {
-                    Drag => format!("{} of its momentum a phase", now.constants.drag),
-                    Friction => format!("changing velocity costs {} of the change", num(now.constants.friction)),
+                    Drag => format!("{} of its velocity a phase", now.constants.drag),
+                    Friction => format!("{} of the energy in a change of velocity", num(now.constants.friction)),
                     _ => format!("{} cells per second x mass", num(now.constants.contentment * RATE)),
                 };
                 row("my placeholder", text);
@@ -1140,8 +1161,8 @@ impl Zoo {
                 let shipped = Physics::new(p.space.columns, p.space.rows);
                 row("gravity", format!("{} x mass of momentum, each phase", shipped.constants.gravity));
                 row("too dense", format!("{} x mass", num(shipped.constants.dense)));
-                row("drag", format!("{} of its momentum a phase", num(shipped.constants.drag)));
-                row("friction", format!("changing velocity costs {} of the change", num(shipped.constants.friction)));
+                row("drag", format!("{} of its velocity a phase", num(shipped.constants.drag)));
+                row("friction", format!("{} of the energy in a change of velocity", num(shipped.constants.friction)));
                 row("contentment", format!("{} x mass", shipped.constants.contentment));
                 row("these numbers", "are my placeholders".into());
             }

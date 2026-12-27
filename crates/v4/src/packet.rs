@@ -30,7 +30,7 @@ pub struct Packet {
     pub intention: Pos,
     /// The cells that answer it.
     pub locale: Locale,
-    /// Free-flowing, like heat: the momentum it has burned.
+    /// Free-flowing, like heat: what it has burned.
     pub energy: f32,
     /// What its last update came to.
     pub outcome: Outcome,
@@ -72,14 +72,29 @@ impl Packet {
         self.momentum * (1.0 / self.mass)
     }
 
-    /// Changes its velocity by taking up momentum, and pays for the change: the farther the velocity
-    /// swings, the more. From one way to the other it swings through zero, and pays for the whole
-    /// way. Nothing else turns a packet. Returns what it paid, burned out of what it holds.
-    fn turn(&mut self, by: Pos, constants: &Constants) -> f32 {
-        let after = self.momentum + by;
-        let paid = (constants.friction * by.length()).min(after.length());
-        self.momentum = after - after.unit() * paid;
-        paid
+    /// The energy it holds by being on the move.
+    pub fn held(&self) -> f32 {
+        0.5 * self.momentum.dot(self.momentum) / self.mass
+    }
+
+    /// The one way a velocity changes, whatever does it. The energy a push gives is the push times
+    /// the movement, and the movement is halfway from the velocity before to the velocity after. So
+    /// pushing on something that hardly moves gives hardly anything, and turning something around
+    /// takes as much as it gives, through zero. The change itself costs a share of its own energy
+    /// (friction): next to nothing for a small one, four times what it held for a full turn.
+    /// Returns what was given (less than zero if taken) and what the change burned.
+    fn push(&mut self, by: Pos, constants: &Constants) -> (f32, f32) {
+        if by == Pos::default() {
+            return (0.0, 0.0);
+        }
+        let change = by * (1.0 / self.mass);
+        let (before, after) = (self.velocity(), self.velocity() + change);
+        let movement = (before + after) * 0.5;
+        let given = by.dot(movement);
+        let held = (self.held() + given).max(0.0);
+        let burned = (constants.friction * 0.5 * by.dot(change)).min(held);
+        self.momentum = after.unit() * (2.0 * self.mass * (held - burned)).sqrt();
+        (given, burned)
     }
 
     /// The packet's part of its cell's update. It moves toward its intention until something stops
@@ -89,22 +104,21 @@ impl Packet {
         let stopped = self.stopped_by(feedback);
         next.position = stopped.first().map_or(self.intention, |c| c.point);
 
-        // Moving costs momentum, for as much of the way as it moved. Drag: the efficiency of movement.
+        // Drag, the efficiency of movement, pushes against it for as much of the way as it moved.
         let path = self.intention.distance(self.position);
         let moved = if path > 0.0 { next.position.distance(self.position) / path } else { 0.0 };
-        let moving = self.momentum * (constants.drag * moved);
-        next.momentum -= moving;
+        let (given, mut turning) = next.push(self.momentum * -(constants.drag * moved), constants);
+        let moving = -given;
 
-        // Whatever stopped it reflects all the momentum heading into it: the push stops that and
-        // sends it back the other way. Several constraints at one point push as one, each by how
-        // squarely it is met.
+        // Whatever stopped it reflects the momentum heading into it. Several constraints at one
+        // point push as one, each by how squarely it is met.
         let met = stopped.iter().map(|c| c.toward * next.momentum.dot(c.toward).max(0.0));
         let toward = met.fold(Pos::default(), |a, b| a + b).unit();
         let pushed = toward * (next.momentum.dot(toward).max(0.0) * -2.0);
-        let mut turning = next.turn(pushed, constants);
+        turning += next.push(pushed, constants).1;
+        let turned = next.momentum;
 
         // Impulses: each kind once, however many cells signal it.
-        let left = next.momentum.length();
         let mut granted = Pos::default();
         let all: Vec<&Impulse> = feedback.iter().flat_map(|f| &f.impulses).collect();
         for (n, i) in all.iter().enumerate() {
@@ -112,38 +126,39 @@ impl Packet {
                 granted += i.momentum;
             }
         }
-        let entered = (next.momentum + granted).length() - left;
-        turning += next.turn(granted, constants);
+        let (entered, burned) = next.push(granted, constants);
+        turning += burned;
 
         // Contentment: in the dead zone, the magnitude reverts to zero.
         let mut dropped = 0.0;
         if next.velocity().length() < constants.contentment * self.mass {
-            dropped = next.momentum.length();
+            dropped = next.held();
             next.momentum = Pos::default();
         }
 
         next.energy += turning + dropped;
-        next.outcome = Outcome { granted, entered, moving, pushed, turning, dropped };
+        next.outcome = Outcome { pushed, turned, granted, entered, moving, turning, dropped };
         next.intention = next.position + next.velocity().at_most(FARTHEST);
         next.phase += 1;
         next
     }
 }
 
-/// Where a packet's momentum came from and went in its last update.
+/// What a packet's last update came to: the pushes on it, and where its energy came from and went.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Outcome {
-    /// What the impulses granted: gravity's, every phase, before the packet paid for the turn.
-    pub granted: Pos,
-    /// How much more the packet held for it. Less than granted, or below zero, where the grant went
-    /// against the way the packet was heading.
-    pub entered: f32,
-    /// Spent on moving: it became movement, and is gone.
-    pub moving: Pos,
-    /// What whatever was in the way pushed back with, before the packet paid for the turn.
+    /// Momentum from whatever was in the way.
     pub pushed: Pos,
-    /// Burned into energy to change its velocity.
+    /// What it held once turned by that, before the impulses.
+    pub turned: Pos,
+    /// Momentum from the impulses: gravity's, every phase.
+    pub granted: Pos,
+    /// The energy those impulses gave. Below zero where they pushed against its movement.
+    pub entered: f32,
+    /// The energy spent on moving: it became movement, and is gone.
+    pub moving: f32,
+    /// The energy burned by changing its velocity.
     pub turning: f32,
-    /// Burned into energy by contentment.
+    /// The energy burned by contentment.
     pub dropped: f32,
 }
