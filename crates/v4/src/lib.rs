@@ -9,21 +9,27 @@
 //! - `packet`: the physics bodies, and how one resolves its cells' feedback into its next place.
 //! - `cell`: the environment, and its update, worked out from itself and its neighbours alone.
 //! - `universe`: every cell, and which ones are neighbours.
+//! - `map`: the whole of it positioned on the play field, for looking at from outside.
 //!
 //! A packet publishes where it means to go; the cells around it answer with the hard constraints on
 //! the way there and the impulses their fields impose; the packet decides.
+//!
+//! No cell knows where it sits: a position is what a cell's position field reads, and a
+//! neighbour's field reads the same point apart by the way between the two cells.
 //!
 //! Every write is a self-write: a cell affects a neighbour only through state the neighbour reads.
 
 mod cell;
 mod field;
+mod map;
 mod packet;
 mod physics;
 mod pos;
 mod universe;
 
-pub use cell::{Cell, Constraint, Feedback, Impulse, Obstruction, STEPS, Step};
+pub use cell::{Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Step};
 pub use field::{Field, Kind, Mode};
+pub use map::{Map, Placed};
 pub use packet::{Locale, Packet};
 pub use physics::{Constants, Lattice, Physics, ROW, Space};
 pub use pos::Pos;

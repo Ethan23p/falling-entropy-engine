@@ -24,7 +24,7 @@ fn alone(physics: Physics, start: Packet, phases: usize) -> Vec<Packet> {
     let mut u = Universe::new(physics, &[start]);
     let step = |_| {
         u.advance();
-        *u.packets().next().unwrap()
+        u.packets().next().unwrap()
     };
     (0..phases).map(step).collect()
 }
@@ -73,11 +73,12 @@ fn cache_one_cell_per_packet_and_inside_the_field() {
         assert_eq!(u.packets().map(|p| p.mass).sum::<f32>(), mass);
         for (i, c) in u.cells.iter().enumerate() {
             for p in &c.cached {
-                assert_eq!(physics.space.region(p.position), i);
-                let locale = physics.space.locale(p.position);
-                assert!(p.locale.cells().eq(locale.iter().map(|&n| physics.space.spot(n))), "{p:?}");
-                assert_eq!(u.feedback_for(p).len(), 3, "{p:?}");
-                assert!(physics.space.holds(i, p.position), "{p:?}");
+                // To rounding: a packet on a shared side is in both hexagons and cached by one cell.
+                assert!(physics.space.holds(i, p.position + physics.space.spot(i)), "{p:?}");
+                assert_eq!(p.locale.cells().count(), 3, "{p:?}");
+            }
+            for (n, p) in c.cached.iter().enumerate() {
+                assert_eq!(u.feedback_for(i, n).len(), 3, "{p:?}");
             }
         }
     }
@@ -112,10 +113,61 @@ fn gravity_counts_once_however_many_cells_signal_it() {
     let physics = Physics::new(6, 6);
     let p = packet(2.0, 2.2, 2.1, 0.0, 0.0);
     let mut u = Universe::new(physics, &[p]);
-    let p = *u.packets().next().unwrap();
-    assert_eq!(u.feedback_for(&p).iter().filter(|f| f.impulses.len() == 1).count(), 3);
+    let i = physics.space.region(p.position);
+    assert_eq!(u.feedback_for(i, 0).iter().filter(|f| f.impulses.len() == 1).count(), 3);
     u.advance();
     assert!((u.packets().next().unwrap().velocity.y - physics.constants.gravity).abs() < 1e-7);
+}
+
+#[test]
+fn update_is_the_same_anywhere_on_the_play_field() {
+    // The same packets around two cells far apart, and away from the edge for as long as this runs.
+    let physics = Physics::new(24, 24);
+    let run = |r: i64, c: i64| {
+        let hub = physics.space.at(r, c).unwrap();
+        let cells: Vec<usize> = std::iter::once(hub).chain(physics.space.neighbours(hub)).collect();
+        let place = |k: usize| {
+            let (angle, far) = (k as f32 * 2.4, 0.48 * (k as f32 * 0.754_877_7).fract());
+            let (vx, vy) = ((k as f32 * 0.37).sin() * 0.1, -0.05 + (k as f32 * 0.73).cos() * 0.1);
+            (cells[k % 7], packet([1.0, 2.0, 4.0][k % 3], far * angle.cos(), far * angle.sin(), vx, vy))
+        };
+        let mut u = Universe::holding(physics, (0..21).map(place));
+        let mut seen = Vec::new();
+        for _ in 0..30 {
+            u.advance();
+            seen.extend(u.cells.iter().filter(|c| !c.cached.is_empty()).map(|c| (c.cached.clone(), c.fields.clone())));
+        }
+        seen
+    };
+    let here = run(9, 9);
+    assert!(here.iter().all(|(_, fields)| fields.iter().all(|f| f.kind != Kind::Boundary)), "it reached the edge");
+    assert_eq!(here, run(13, 14));
+}
+
+#[test]
+fn position_is_what_the_caching_cells_position_field_reads() {
+    let physics = Physics::new(6, 6);
+    let mut u = Universe::new(physics, &crowd(&physics, 40));
+    for _ in 0..20 {
+        u.advance();
+        for (cell, placed) in u.cells.iter().zip(u.map().cells) {
+            let field = placed.fields.iter().find(|f| f.kind == Kind::Position).unwrap();
+            for (own, seen) in cell.cached.iter().zip(&placed.cached) {
+                assert!(field.pair(seen.position).distance(own.position) < 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
+fn feedback_goes_to_the_right_one_of_two_packets_alike() {
+    // Two cells side by side, each caching a packet in the same state. Only one has a wall near.
+    let physics = frictionless(Physics::new(4, 4));
+    let (edge, inner) = (physics.space.at(1, 3).unwrap(), physics.space.at(1, 2).unwrap());
+    let alike = packet(1.0, 0.3, 0.0, 0.3, 0.0);
+    let u = Universe::holding(physics.with(|c| c.dense = f32::INFINITY), [(edge, alike), (inner, alike)]);
+    let stops = |i: usize| u.cells[i].cached[0].stopped_by(&u.feedback_for(i, 0)).len();
+    assert_eq!((stops(edge), stops(inner)), (1, 0));
 }
 
 #[test]

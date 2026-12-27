@@ -39,10 +39,16 @@ pub struct Field {
     pub slope: f32,
     /// The way a linear field rises (a unit vector); zero for the other modes.
     pub rises: Pos,
+    /// From the center of the field's cell.
     pub origin: Pos,
 }
 
 impl Field {
+    /// The same field, read from somewhere its cell is `by` away.
+    pub fn shifted(self, by: Pos) -> Field {
+        Field { origin: self.origin + by, ..self }
+    }
+
     /// The field's value at `p`. A 2d field has two; this is their size.
     pub fn at(&self, p: Pos) -> f32 {
         match self.mode {
@@ -62,28 +68,42 @@ impl Field {
     /// position, and it falls through 0 one cell separation from there and on below. Like any
     /// field it is a gradient, with no reach. Its origin stays within the cell's region; that is
     /// a choice about this field's origin, not a rule about fields.
-    pub fn local_density<'a>(cell: Pos, packets: impl IntoIterator<Item = &'a crate::Packet>) -> Field {
+    pub fn local_density<'a>(packets: impl IntoIterator<Item = &'a crate::Packet>) -> Field {
         let (mut value, mut sum) = (0.0, Pos::default());
         for p in packets {
             value += p.mass;
             sum += p.position * p.mass;
         }
-        let origin = if value > 0.0 { sum * (1.0 / value) } else { cell };
+        let origin = if value > 0.0 { sum * (1.0 / value) } else { Pos::default() };
         Field { kind: Kind::Density, mode: Mode::Radial, value, slope: value, rises: Pos::default(), origin }
     }
 
-    pub fn gravity(cell: Pos, constants: &Constants) -> Field {
+    pub fn gravity(constants: &Constants) -> Field {
         let up = Pos::new(0.0, -1.0);
-        Field { kind: Kind::Gravity, mode: Mode::Linear, value: 0.0, slope: constants.gravity, rises: up, origin: cell }
+        Field {
+            kind: Kind::Gravity,
+            mode: Mode::Linear,
+            value: 0.0,
+            slope: constants.gravity,
+            rises: up,
+            origin: Pos::default(),
+        }
     }
 
-    pub fn position(cell: Pos) -> Field {
-        Field { kind: Kind::Position, mode: Mode::TwoD, value: 0.0, slope: 1.0, rises: Pos::default(), origin: cell }
+    pub fn position() -> Field {
+        Field {
+            kind: Kind::Position,
+            mode: Mode::TwoD,
+            value: 0.0,
+            slope: 1.0,
+            rises: Pos::default(),
+            origin: Pos::default(),
+        }
     }
 
     /// The boundary field of a cell's side where a neighbour is missing, `out` being the way there:
     /// it reaches 1 at that side.
-    pub fn boundary(cell: Pos, out: Pos) -> Field {
-        Field { kind: Kind::Boundary, mode: Mode::Linear, value: 0.5, slope: 1.0, rises: out, origin: cell }
+    pub fn boundary(out: Pos) -> Field {
+        Field { kind: Kind::Boundary, mode: Mode::Linear, value: 0.5, slope: 1.0, rises: out, origin: Pos::default() }
     }
 }

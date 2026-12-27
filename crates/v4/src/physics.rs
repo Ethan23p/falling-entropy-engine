@@ -15,6 +15,24 @@ pub enum Lattice {
 }
 
 impl Lattice {
+    /// The way from a cell to each place adjacent to it, in the order `Space::around` lists them.
+    /// It is the same for every cell.
+    pub fn ways(self) -> &'static [Pos] {
+        const ALIGNED: [Pos; 4] = [Pos::new(-1.0, 0.0), Pos::new(1.0, 0.0), Pos::new(0.0, -1.0), Pos::new(0.0, 1.0)];
+        const OFFSET: [Pos; 6] = [
+            Pos::new(-1.0, 0.0),
+            Pos::new(1.0, 0.0),
+            Pos::new(-0.5, -ROW),
+            Pos::new(-0.5, ROW),
+            Pos::new(0.5, -ROW),
+            Pos::new(0.5, ROW),
+        ];
+        match self {
+            Lattice::Aligned => &ALIGNED,
+            Lattice::Offset => &OFFSET,
+        }
+    }
+
     /// Where the cell at (row, column) sits.
     pub fn spot(self, r: i64, c: i64) -> Pos {
         match self {
@@ -92,18 +110,21 @@ impl Space {
         self.around(i).filter_map(|(r, c)| self.at(r, c))
     }
 
-    /// The sides of cell `i` where a neighbour is missing, each as the direction out of the cell.
-    /// Together they are the play field's edge.
+    /// Each side of cell `i`: the way there, and the neighbour if there is one.
+    pub fn sides(&self, i: usize) -> impl Iterator<Item = (Pos, Option<usize>)> + '_ {
+        self.lattice.ways().iter().copied().zip(self.around(i).map(|(r, c)| self.at(r, c)))
+    }
+
+    /// The sides of cell `i` where a neighbour is missing. Together they are the play field's edge.
     pub fn open_sides(&self, i: usize) -> impl Iterator<Item = Pos> + '_ {
-        let missing = self.around(i).filter(|&(r, c)| self.at(r, c).is_none());
-        missing.map(move |(r, c)| self.lattice.spot(r, c) - self.spot(i))
+        self.sides(i).filter(|(_, n)| n.is_none()).map(|(way, _)| way)
     }
 
     /// Whether `p` is in the region of cell `i`, its sides included: no farther than halfway to
     /// any place adjacent to it.
     pub fn holds(&self, i: usize, p: Pos) -> bool {
         let from = p - self.spot(i);
-        self.around(i).all(|(r, c)| from.dot(self.lattice.spot(r, c) - self.spot(i)) <= 0.5 + 1e-3)
+        self.lattice.ways().iter().all(|way| from.dot(*way) <= 0.5 + 1e-3)
     }
 
     /// For looking at the universe from outside, as `region` is: a packet's own locale comes from the

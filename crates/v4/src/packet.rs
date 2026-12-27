@@ -7,8 +7,8 @@ use crate::{Constants, Pos};
 /// region that ends in the same region or an adjacent one, whose cell can take the packet up.
 const FARTHEST: f32 = 0.577_35;
 
-/// The three cells around a packet, by their positions: the one caching it, then the others nearest
-/// first. A packet at the end of a column has two.
+/// The three cells around a packet, each as the way there from the cell caching it: itself, then the
+/// others nearest first. A packet at the end of a column has two.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Locale(pub [Option<Pos>; 3]);
 
@@ -22,6 +22,7 @@ impl Locale {
 pub struct Packet {
     /// Matter is mass alone.
     pub mass: f32,
+    /// What the position field of the cell caching it reads where the packet is.
     pub position: Pos,
     /// A vector, like a joystick: magnitude and directionality.
     pub velocity: Pos,
@@ -42,9 +43,15 @@ impl Packet {
         Packet { mass, position, velocity, intention, locale: Locale::default(), energy: 0.0, phase: 0, colour }
     }
 
+    /// The same packet, read from somewhere its cell is `by` away.
+    pub fn shifted(self, by: Pos) -> Packet {
+        let locale = Locale(self.locale.0.map(|way| way.map(|w| w + by)));
+        Packet { position: self.position + by, intention: self.intention + by, locale, ..self }
+    }
+
     /// The hard constraints that hold: every one at the first point on the trajectory where any
     /// does. Several cells may report the same one.
-    pub fn stopped_by(&self, feedback: &[&Feedback]) -> Vec<Constraint> {
+    pub fn stopped_by(&self, feedback: &[Feedback]) -> Vec<Constraint> {
         let all = || feedback.iter().flat_map(|f| &f.constraints);
         let first = all().map(|c| c.along).fold(f32::INFINITY, f32::min);
         let mut out: Vec<Constraint> = Vec::new();
@@ -58,7 +65,7 @@ impl Packet {
 
     /// The packet's part of its cell's update. It moves toward its intention until something stops
     /// it, deflects off whatever did, takes up its impulses, and sets its next intention.
-    pub fn resolve(&self, feedback: &[&Feedback], constants: &Constants) -> Packet {
+    pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let stopped = self.stopped_by(feedback);
         next.position = stopped.first().map_or(self.intention, |c| c.point);
