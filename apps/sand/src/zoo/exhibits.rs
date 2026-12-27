@@ -78,7 +78,7 @@ pub const MENU: &[Entry] = &[
         Momentum,
         0,
         "Momentum",
-        "Gravity (blue) grants momentum every phase, and moving spends some. The boundary (red) reflects what heads into it. Every change of velocity is paid for, and a bounce most of all: it swings down to zero and out the other way. Ideal: lower bounces, then rest.",
+        "One formula: energy exchanged = push x movement, less what the change in velocity costs. Falling, gravity (blue) gives a lot. At the boundary (red), the swing through zero costs a lot. At rest, both only turn it ever so slightly, so hardly anything is exchanged.",
     ),
     e(
         Regions,
@@ -138,13 +138,13 @@ pub const MENU: &[Entry] = &[
         Drag,
         0,
         "Drag",
-        "The efficiency of movement. Moving costs a little of the momentum a packet holds: the lower packet has drag, the upper one doesn't. Stronger here than in the full scenes.",
+        "The efficiency of movement. Moving costs a little of what a packet holds: the lower packet has drag, the upper one doesn't. Stronger here than in the full scenes.",
     ),
     e(
         Friction,
         0,
         "Friction",
-        "The efficiency of transfer. Changing a velocity burns momentum, and turning around is the biggest change there is: the lower packet pays for it, the upper one doesn't.",
+        "The efficiency of transfer. Changing a velocity burns energy: next to nothing for a small change, the most for turning around. The lower packet pays for it, the upper one doesn't.",
     ),
     e(
         Contentment,
