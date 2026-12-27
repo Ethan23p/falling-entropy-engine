@@ -78,7 +78,7 @@ pub const MENU: &[Entry] = &[
         Momentum,
         0,
         "Momentum",
-        "One formula: what is in its height + held + spent on moving + burned always adds up to the same. Moving down draws energy out of its height, and moving up puts it back. At rest it covers no distance, so gravity gives nothing. The blue ends exactly level with the packet.",
+        "Velocity moves in two ways. Traveling changes the packet's position. Turning changes the velocity itself, straight through the center, and no position shows it. Both cost energy. Height + held + traveling + turning always adds up to the same, and the blue ends level with the packet. At rest it travels nowhere, but gravity keeps turning it down and the boundary up.",
     ),
     e(
         Regions,
