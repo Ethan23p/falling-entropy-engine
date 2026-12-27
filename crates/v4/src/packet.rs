@@ -7,17 +7,12 @@ use crate::{Constants, Pos};
 /// region that ends in the same region or an adjacent one, whose cell can take the packet up.
 const FARTHEST: f32 = 0.577_35;
 
-/// The three cells around a packet, by their positions: the one holding it, then the others nearest
+/// The three cells around a packet, by their positions: the one caching it, then the others nearest
 /// first. A packet at the end of a column has two.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Locale(pub [Option<Pos>; 3]);
 
 impl Locale {
-    /// The cell holding the packet.
-    pub fn holder(&self) -> Option<Pos> {
-        self.0[0]
-    }
-
     pub fn cells(&self) -> impl Iterator<Item = Pos> + '_ {
         self.0.iter().flatten().copied()
     }
@@ -32,7 +27,7 @@ pub struct Packet {
     pub velocity: Pos,
     /// Where it means to be next phase. The cells answer it before it moves.
     pub intention: Pos,
-    /// The cells that answer it, named by the cell holding it.
+    /// The cells that answer it.
     pub locale: Locale,
     /// Free-flowing, like heat: the motion it has burned.
     pub energy: f32,
