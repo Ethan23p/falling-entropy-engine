@@ -22,8 +22,9 @@ pub struct Packet {
 /// Everything a packet worked out from its feedback, in the order it worked it out.
 #[derive(Clone, Debug)]
 pub struct Resolved {
-    /// The hard constraint that stopped it: the first one along its trajectory.
-    pub constraint: Option<Constraint>,
+    /// The hard constraints that stopped it: every one that holds at the first point along its
+    /// trajectory where any does.
+    pub constraints: Vec<Constraint>,
     /// Its impulses, added up.
     pub impulse: Pos,
     /// Its velocity off the constraint, before the impulses.
@@ -31,8 +32,8 @@ pub struct Resolved {
     /// Did it come to rest in its dead zone?
     pub content: bool,
     pub packet: Packet,
-    /// What it pressed into the density field that stopped it.
-    pub press: Option<Press>,
+    /// What it pressed into the density fields that stopped it.
+    pub presses: Vec<Press>,
     pub ledger: Ledger,
 }
 
@@ -59,11 +60,20 @@ impl Packet {
     pub fn resolve(&self, feedback: &[&Feedback], physics: &Physics) -> Resolved {
         let mut ledger = Ledger::default();
 
-        // Set hard constraints: every cell's counts the same, and the first one met holds.
-        let constraint =
-            feedback.iter().filter_map(|f| f.constraint).reduce(|a, b| if b.along < a.along { b } else { a });
+        // Set hard constraints: every cell's counts the same, and the packet goes no farther than
+        // the first point where one holds. Several can hold there, as in a corner; one that several
+        // cells report is still one.
+        let all = || feedback.iter().flat_map(|f| &f.constraints);
+        let first = all().map(|c| c.along).fold(f32::INFINITY, f32::min);
+        let mut constraints: Vec<Constraint> = Vec::new();
+        for c in all().filter(|c| c.along <= first + 1e-4) {
+            let same = |o: &Constraint| o.obstruction == c.obstruction && o.toward.dot(c.toward) > 0.99;
+            if !constraints.iter().any(same) {
+                constraints.push(*c);
+            }
+        }
 
-        // Aggregate impulses: each cell gives its own share, so they add up.
+        // Aggregate impulses: each is whole, from one cell's own field, so they add up.
         let mut impulse = Pos::default();
         for i in feedback.iter().flat_map(|f| &f.impulses) {
             impulse += i.momentum;
@@ -74,7 +84,7 @@ impl Packet {
 
         // Compute the new state: move, and burn for the distance.
         let mut packet = *self;
-        packet.position = constraint.map_or(self.intention, |c| c.point);
+        packet.position = constraints.first().map_or(self.intention, |c| c.point);
         let speed = self.velocity.length();
         if speed > 0.0 {
             let travelled = packet.position.distance(self.position) / speed;
@@ -83,10 +93,10 @@ impl Packet {
             packet.burn(burned, &mut ledger);
         }
 
-        // Deflect off what stopped it: an exchange between the packet and the mass the obstruction
+        // Deflect off each thing that stopped it: an exchange between the packet and the mass the obstruction
         // stands for, split by mass, coming apart slower than they came together by friction.
-        let mut press = None;
-        if let Some(c) = constraint {
+        let mut presses = Vec::new();
+        for c in &constraints {
             let closing = (packet.velocity - c.velocity).dot(c.toward).max(0.0);
             let theirs = if c.mass.is_finite() { c.mass / (c.mass + self.mass) } else { 1.0 };
             let keep = physics.keep(self.mass);
@@ -96,7 +106,7 @@ impl Packet {
             let momentum = c.toward * (self.mass * given);
             match c.obstruction {
                 Obstruction::Boundary => ledger.absorbed += momentum,
-                Obstruction::Density(cell) => press = Some(Press { cell, momentum }),
+                Obstruction::Density(cell) => presses.push(Press { cell, momentum }),
             }
         }
         let deflected = packet.velocity;
@@ -111,7 +121,7 @@ impl Packet {
 
         packet.intention = packet.position + packet.velocity.at_most(TRAVEL);
         packet.phase += 1;
-        Resolved { constraint, impulse, deflected, content, packet, press, ledger }
+        Resolved { constraints, impulse, deflected, content, packet, presses, ledger }
     }
 
     /// Books `velocity`, already taken off the packet, as burned into its energy.

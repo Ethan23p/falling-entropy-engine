@@ -6,11 +6,12 @@ use v4::{Lattice, Packet, Physics, Pos, STEPS, Universe};
 
 use Item::*;
 
-pub const SAND: f32 = 2.0;
-pub const WATER: f32 = 1.0;
-const AMBER: u32 = 0xe0a040;
-const BLUE: u32 = 0x4a90e0;
-/// The subject's colour is its matter's with this bit set. Packets have no identity, so the zoo
+/// Packets here come in two masses, told apart by colour. They stand for nothing else.
+pub const PINK: f32 = 2.0;
+pub const CYAN: f32 = 1.0;
+const PINK_INK: u32 = 0xff7ac0;
+const CYAN_INK: u32 = 0x3cc8e0;
+/// The subject's colour is its mass's with this bit set. Packets have no identity, so the zoo
 /// tells its subject apart the way anyone would: by colour.
 const MARK: u32 = 1;
 
@@ -44,10 +45,8 @@ pub enum Item {
     LocalDensity,
     Feedback,
     HardConstraint,
-    Limit,
     Impulses,
     Easing,
-    Pressed,
     Movement,
     Packet_,
     PacketPosition,
@@ -90,7 +89,7 @@ pub const MENU: &[Entry] = &[
         Gravity,
         1,
         "Gravity",
-        "Every packet is granted the same change of velocity each phase, whatever its mass, so sand and water fall side by side. Shown stronger than it ships.",
+        "Every cell has the same gravity field, and each cell around a packet gives it that field's whole pull. The change of velocity is the same whatever the mass, so pink (mass 2) and cyan (mass 1) fall side by side. Shown stronger than it ships.",
     ),
     e(
         Burn,
@@ -108,7 +107,7 @@ pub const MENU: &[Entry] = &[
         Friction,
         1,
         "Friction",
-        "Burning by transfer: what comes back from an exchange is less than what went in, and heavier matter keeps less. Same bounce, without friction and with it.",
+        "Burning by transfer: what comes back from an exchange is less than what went in, and a heavier packet keeps less. Same bounce, without friction and with it.",
     ),
     e(
         Capacity,
@@ -138,7 +137,7 @@ pub const MENU: &[Entry] = &[
         Cell,
         0,
         "Cell",
-        "The environment. The hexagon is its region, whose packets it caches. The circle is how far its fields are heard: one cell separation, so three cells reach every point.",
+        "The environment. The hexagon is its region, whose packets it caches. The lines go to its neighbours, whose published state it reads.",
     ),
     e(CellPosition, 1, "Position", "Constant. Where the cell sits on the lattice; everything else about it is live."),
     e(CellPhase, 1, "Phase", "How many updates the cell has taken. Every cell counts its own."),
@@ -146,7 +145,7 @@ pub const MENU: &[Entry] = &[
         CellFields,
         1,
         "Fields",
-        "The fields coupled to this cell. Density follows its packets, gravity and position hold still, and a boundary field grows on each side where a neighbour is missing.",
+        "The fields coupled to this cell, as many as physics calls for. Here density follows its packets, gravity and position hold still, and a boundary field grows on each side where a neighbour is missing.",
     ),
     e(
         CellCached,
@@ -158,7 +157,7 @@ pub const MENU: &[Entry] = &[
         CellFeedback,
         1,
         "Published feedback",
-        "One entry for each packet in the cell's field, including those a neighbour caches. Packets have no identity: an entry is matched by the state it answers.",
+        "What the cell tells each packet around it, including those a neighbour caches. Packets have no identity: an entry is matched by the state it answers.",
     ),
     e(
         CheckPhases,
@@ -172,12 +171,17 @@ pub const MENU: &[Entry] = &[
         "Cell update",
         "One update, a step per notch. Update the packets in the region; cache those that ended here; publish new feedback; update the fields. Each step reads only what neighbours have published.",
     ),
-    e(Field, 0, "Field", "The terrain. A value, how steeply it changes, and the origin it spreads from."),
+    e(
+        Field,
+        0,
+        "Field",
+        "The terrain. A gradient: a value at an origin, and how steeply it changes from there. It has no reach of its own. Packets can't perceive the universe; fields can, and cells tell packets what their fields say. A cell can have any number of them.",
+    ),
     e(
         Modes,
         1,
         "Modes",
-        "How a field reads at a point. Uniform: the same everywhere. Radial: falls with distance, past 0 beyond its end. Linear: rises one way. 2d: two values at once. The dots are readings.",
+        "How a field reads at a point. Uniform: the same everywhere. Radial: falls with distance, through 0 and on below. Linear: rises one way. 2d: two values at once. The dots are readings; none of them ends at the edge of the picture.",
     ),
     e(
         BoundaryField,
@@ -191,55 +195,43 @@ pub const MENU: &[Entry] = &[
         DensityField,
         1,
         "Density",
-        "Radial. Its value is the sum of the masses in the region; its origin is their center of mass (the cross). It ends one cell separation from there. An average of places in a region never leaves it, so neither does the origin.",
+        "Radial. Its value is the sum of the masses in the region; its origin is their center of mass (the cross), which stays within the region. From there it is a plain gradient: the tags read it at growing distances, through 0 and on below.",
     ),
     e(
         LocalDensity,
         0,
         "Local density",
-        "At any point, the density fields of the three cells nearest it, averaged. The ring is the point being read; each line is one cell's share.",
+        "At any point, the density fields of the three cells nearest it, averaged. The ring is the point being read; each line is what one cell's field says there.",
     ),
     e(
         Feedback,
         0,
         "Feedback",
-        "The three cells around a packet each tell it two things: the first hard constraint on its trajectory, and the impulses their own fields impose.",
+        "A packet navigates the universe but can't perceive it. The cells around it tell it everything it needs: every hard constraint on its trajectory, and every impulse their own fields impose.",
     ),
     e(
         HardConstraint,
         1,
         "Hard constraint",
-        "Packets never hit packets. They meet a density field where it gets too dense for them (hatched). Each cell reports that point, and the direction from it toward the field's origin. The packet stops there, and deflects.",
-    ),
-    e(
-        Limit,
-        1,
-        "Physical limit",
-        "How dense is too dense depends on mass: the density of three cells packed full of the packet's own kind. Water can't climb into sand. Sand finds no limit in water, so it goes through.",
+        "A packet can't move farther up a density gradient than its mass allows; down is open. Hatched is too dense for the outlined packet. Cyan (mass 1) heading into pink (mass 2) stops at the line and deflects, and what it presses in goes to the packets there. Pink heading into cyan finds nothing too dense and moves in among them.",
     ),
     e(
         Impulses,
         1,
         "Impulses",
-        "Each cell imposes only what its own fields impose, so the packet can simply add them up. Gravity comes as three equal thirds. Shown stronger than it ships.",
+        "Each cell gives whole whatever its own fields impose, without regard to the others, and the packet aggregates them all. Here that is gravity from each cell. Shown stronger than it ships.",
     ),
     e(
         Easing,
         1,
         "Redistribution",
-        "A packet already past its limit isn't stuck: it can always go down the gradient, and each density field eases it that way, gently. This is the soft side of a collision.",
-    ),
-    e(
-        Pressed,
-        1,
-        "Passing it on",
-        "What a packet presses into a density field isn't lost. The field's cell hands it, by mass, to the packets the field stands for. Momentum is conserved.",
+        "Density's impulses are for soft collisions and redistribution. Where it is already too dense for a packet, each density field eases the packet down its gradient, gently.",
     ),
     e(
         Movement,
         0,
         "Movement",
-        "A packet's own part, a step per notch. It has its intention; it gathers feedback; it moves as far as the constraints allow; it takes up the rest as its next velocity and intention.",
+        "A packet's own part, a step per notch. It has its intention; it gathers feedback; it moves as far as the hard constraints allow; it takes up the rest as its next velocity and intention.",
     ),
     e(Packet_, 0, "Packet", "The physics bodies. Loose packages of state that move between fields."),
     e(PacketPosition, 1, "Position", "Anywhere, not just on a cell. Its locale is the three cells around it."),
@@ -254,7 +246,7 @@ pub const MENU: &[Entry] = &[
         Momentum,
         1,
         "Momentum",
-        "Coupled to velocity by mass. At the same velocity, sand carries twice the momentum of water.",
+        "Coupled to velocity by mass. At the same velocity, pink (mass 2) carries twice the momentum of cyan (mass 1).",
     ),
     e(
         Intention,
@@ -268,8 +260,18 @@ pub const MENU: &[Entry] = &[
         "Energy",
         "Free-flowing, like heat. It is what the packet has burned; nothing uses it yet. Shown with a stronger burn than it ships.",
     ),
-    e(Colour, 1, "Color", "Simple, for telling packets apart. No rule reads it."),
-    e(Mass, 1, "Matter: mass", "Matter is nothing but mass. The same impulse moves water twice as fast as sand."),
+    e(
+        Colour,
+        1,
+        "Color",
+        "Simple, for telling packets apart. In this zoo pink has mass 2 and cyan has mass 1. No rule reads the color.",
+    ),
+    e(
+        Mass,
+        1,
+        "Matter: mass",
+        "Matter is nothing but mass. The same impulse moves cyan (mass 1) twice as fast as pink (mass 2).",
+    ),
 ];
 
 pub fn entry(item: Item) -> &'static Entry {
@@ -302,13 +304,13 @@ pub fn is_subject(p: &Packet) -> bool {
     p.colour & MARK != 0
 }
 
-fn matter(mass: f32, x: f32, y: f32, vx: f32, vy: f32) -> Packet {
-    let colour = if mass > 1.5 { AMBER } else { BLUE };
+fn packet(mass: f32, x: f32, y: f32, vx: f32, vy: f32) -> Packet {
+    let colour = if mass > 1.5 { PINK_INK } else { CYAN_INK };
     Packet::new(mass, Pos::new(x, y), Pos::new(vx, vy), colour)
 }
 
 fn subject(mass: f32, x: f32, y: f32, vx: f32, vy: f32) -> Packet {
-    let p = matter(mass, x, y, vx, vy);
+    let p = packet(mass, x, y, vx, vy);
     Packet { colour: p.colour | MARK, ..p }
 }
 
@@ -316,7 +318,7 @@ fn subject(mass: f32, x: f32, y: f32, vx: f32, vy: f32) -> Packet {
 fn packed(c: Pos, mass: f32, n: usize, reach: f32) -> impl Iterator<Item = Packet> {
     (0..n).map(move |k| {
         let a = (k as f32 + 0.5) / n as f32 * std::f32::consts::TAU;
-        matter(mass, c.x + a.cos() * reach, c.y + a.sin() * reach, 0.0, 0.0)
+        packet(mass, c.x + a.cos() * reach, c.y + a.sin() * reach, 0.0, 0.0)
     })
 }
 
@@ -350,16 +352,16 @@ fn still(columns: usize, rows: usize) -> Physics {
     Physics { gravity: 0.0, burn: 0.0, ..Physics::new(columns, rows) }
 }
 
-/// A few packets of water and sand on the move, the subject among them.
+/// A few packets of both masses on the move, the subject among them.
 fn everyday() -> (Physics, Vec<Packet>) {
     let packets = vec![
-        subject(SAND, 1.75, 1.45, 0.32, 0.12),
-        matter(WATER, 2.3, 2.0, -0.1, -0.05),
-        matter(WATER, 1.65, 2.05, 0.05, 0.12),
-        matter(SAND, 0.6, 0.5, 0.1, 0.2),
-        matter(WATER, 3.2, 0.7, -0.2, 0.1),
-        matter(WATER, 0.7, 2.5, 0.15, -0.1),
-        matter(SAND, 3.4, 2.5, -0.12, 0.05),
+        subject(PINK, 1.75, 1.45, 0.32, 0.12),
+        packet(CYAN, 2.3, 2.0, -0.1, -0.05),
+        packet(CYAN, 1.65, 2.05, 0.05, 0.12),
+        packet(PINK, 0.6, 0.5, 0.1, 0.2),
+        packet(CYAN, 3.2, 0.7, -0.2, 0.1),
+        packet(CYAN, 0.7, 2.5, 0.15, -0.1),
+        packet(PINK, 3.4, 2.5, -0.12, 0.05),
     ];
     (Physics::new(5, 4), packets)
 }
@@ -390,22 +392,22 @@ pub fn build(item: Item) -> Stage {
             s
         }
         Gravity => {
-            let p = Physics { gravity: 0.25, burn: 0.0, ..Physics::new(4, 4) };
-            stage(p, &[subject(SAND, 1.2, 0.3, 0.0, 0.0), matter(WATER, 2.3, 0.3, 0.0, 0.0)], 0)
+            let p = Physics { gravity: 0.08, burn: 0.0, ..Physics::new(4, 4) };
+            stage(p, &[subject(PINK, 1.2, 0.3, 0.0, 0.0), packet(CYAN, 2.3, 0.3, 0.0, 0.0)], 0)
         }
         Burn | Energy => {
             let p = Physics { burn: 0.6, drag: 1.0, ..still(4, 2) };
-            stage(p, &[subject(SAND, 0.7, 0.45, 0.55, 0.0)], 0)
+            stage(p, &[subject(PINK, 0.7, 0.45, 0.55, 0.0)], 0)
         }
         Drag => {
-            let packets = [subject(SAND, 0.7, 0.45, 0.55, 0.0)];
+            let packets = [subject(PINK, 0.7, 0.45, 0.55, 0.0)];
             compare(
                 ("no drag", still(4, 2), &packets),
                 ("drag", Physics { burn: 0.6, drag: 1.0, ..still(4, 2) }, &packets),
             )
         }
         Friction => {
-            let packets = [subject(SAND, 3.1, 0.45, 0.55, 0.0)];
+            let packets = [subject(PINK, 3.1, 0.45, 0.55, 0.0)];
             let rough = Physics { burn: Physics::new(4, 2).burn, drag: 0.0, ..still(4, 2) };
             compare(("no friction", still(4, 2), &packets), ("friction", rough, &packets))
         }
@@ -414,10 +416,10 @@ pub fn build(item: Item) -> Stage {
             let i = middle(&p, 1, 1);
             let c = p.space.spot(i);
             // Six on their way in at once, slower than density could stop.
-            let packets: Vec<Packet> = packed(c, WATER, 6, 0.75)
+            let packets: Vec<Packet> = packed(c, CYAN, 6, 0.75)
                 .map(|m| {
                     let v = (c - m.position) * 0.5;
-                    matter(WATER, m.position.x, m.position.y, v.x, v.y)
+                    packet(CYAN, m.position.x, m.position.y, v.x, v.y)
                 })
                 .collect();
             stage(p, &packets, i)
@@ -425,8 +427,8 @@ pub fn build(item: Item) -> Stage {
         Size => {
             let small = Physics { size: 1.0 / 3.0, ..still(3, 2) };
             let c = small.space.spot(1);
-            let four: Vec<Packet> = packed(c, WATER, 4, 0.33).collect();
-            let nine: Vec<Packet> = packed(c, WATER, 6, 0.38).chain(packed(c, WATER, 3, 0.17)).collect();
+            let four: Vec<Packet> = packed(c, CYAN, 4, 0.33).collect();
+            let nine: Vec<Packet> = packed(c, CYAN, 6, 0.38).chain(packed(c, CYAN, 3, 0.17)).collect();
             let mut s =
                 compare(("size 0.5: 4 fill a cell", still(3, 2), &four), ("size 0.33: 9 fill a cell", small, &nine));
             s.cell = 1;
@@ -434,12 +436,12 @@ pub fn build(item: Item) -> Stage {
         }
         Contentment => {
             let p = Physics { contentment: 0.08, ..still(4, 2) };
-            let (slow, fast) = ([subject(SAND, 1.4, 0.45, 0.13, 0.0)], [subject(SAND, 1.4, 0.45, 0.3, 0.0)]);
+            let (slow, fast) = ([subject(PINK, 1.4, 0.45, 0.13, 0.0)], [subject(PINK, 1.4, 0.45, 0.3, 0.0)]);
             compare(("inside the dead zone", p, &slow), ("outside it", p, &fast))
         }
         Vacuum => {
             let p = still(5, 4);
-            stage(p, &[subject(SAND, 1.2, 1.7, 0.5, 0.0), matter(WATER, 3.4, 0.6, 0.0, 0.3)], 0)
+            stage(p, &[subject(PINK, 1.2, 1.7, 0.5, 0.0), packet(CYAN, 3.4, 0.6, 0.0, 0.3)], 0)
         }
         CellFields | BoundaryField => {
             let (p, packets) = everyday();
@@ -494,58 +496,49 @@ pub fn build(item: Item) -> Stage {
             let i = middle(&p, 1, 2);
             let c = p.space.spot(i);
             let packets = [
-                subject(SAND, c.x - 0.3, c.y + 0.1, 0.1, -0.1),
-                matter(WATER, c.x + 0.25, c.y - 0.2, 0.0, 0.12),
-                matter(WATER, c.x + 0.1, c.y + 0.3, 0.3, 0.05),
-                matter(WATER, c.x - 1.2, c.y + 0.2, 0.35, 0.0),
+                subject(PINK, c.x - 0.3, c.y + 0.1, 0.1, -0.1),
+                packet(CYAN, c.x + 0.25, c.y - 0.2, 0.0, 0.12),
+                packet(CYAN, c.x + 0.1, c.y + 0.3, 0.3, 0.05),
+                packet(CYAN, c.x - 1.2, c.y + 0.2, 0.35, 0.0),
             ];
             stage(p, &packets, i)
         }
         LocalDensity => {
             let p = still(5, 4);
             let packets = [
-                subject(WATER, 1.95, 1.2, 0.2, 0.05),
-                matter(SAND, 1.4, 0.8, 0.0, 0.0),
-                matter(WATER, 1.7, 1.0, 0.0, 0.05),
-                matter(WATER, 2.6, 0.95, 0.0, 0.0),
-                matter(SAND, 2.1, 1.85, 0.05, 0.0),
+                subject(CYAN, 1.95, 1.2, 0.2, 0.05),
+                packet(PINK, 1.4, 0.8, 0.0, 0.0),
+                packet(CYAN, 1.7, 1.0, 0.0, 0.05),
+                packet(CYAN, 2.6, 0.95, 0.0, 0.0),
+                packet(PINK, 2.1, 1.85, 0.05, 0.0),
             ];
             stage(p, &packets, middle(&p, 1, 1))
         }
-        HardConstraint => {
-            let (p, packets) = meeting(2.1, WATER, SAND);
-            stage(p, &packets, 0)
-        }
         Feedback => {
-            let (p, packets) = meeting(2.1, WATER, SAND);
-            stage(Physics { gravity: 0.1, ..p }, &packets, 0)
+            let (p, packets) = meeting(2.1, CYAN, PINK);
+            stage(Physics { gravity: 0.033, ..p }, &packets, 0)
         }
-        Pressed => {
-            // It is stopped on the way to the middle notch, where the field passes its push on.
-            let (p, packets) = meeting(2.6, WATER, SAND);
-            stage(p, &packets, 0)
-        }
-        Limit => {
-            let (p, a) = meeting(2.1, WATER, SAND);
-            let (_, b) = meeting(2.1, SAND, WATER);
-            compare(("water into sand", p, &a), ("sand into water", p, &b))
+        HardConstraint => {
+            let (p, a) = meeting(2.1, CYAN, PINK);
+            let (_, b) = meeting(2.1, PINK, CYAN);
+            compare(("cyan (mass 1) into pink (mass 2)", p, &a), ("pink (mass 2) into cyan (mass 1)", p, &b))
         }
         Impulses => {
-            let p = Physics { gravity: 0.2, burn: 0.0, ..Physics::new(4, 4) };
-            stage(p, &[subject(SAND, 1.6, 1.0, 0.15, 0.0)], 0)
+            let p = Physics { gravity: 0.067, burn: 0.0, ..Physics::new(4, 4) };
+            stage(p, &[subject(PINK, 1.6, 1.0, 0.15, 0.0)], 0)
         }
         Easing => {
-            let p = Physics { easing: 1.0, ..still(5, 4) };
+            let p = Physics { easing: 0.33, ..still(5, 4) };
             let i = middle(&p, 1, 2);
             let c = p.space.spot(i);
-            let mut packets = vec![subject(WATER, c.x + 0.16, c.y - 0.05, 0.0, 0.0)];
-            packets.extend(packed(c, WATER, 9, 0.3));
+            let mut packets = vec![subject(CYAN, c.x + 0.16, c.y - 0.05, 0.0, 0.0)];
+            packets.extend(packed(c, CYAN, 9, 0.3));
             Stage { opens: 0, ..stage(p, &packets, i) }
         }
         Movement => {
-            let (p, packets) = meeting(2.1, WATER, SAND);
-            let mut u = Universe::new(Physics { gravity: 0.1, ..p }, &packets);
-            // Up to where the sand is in its way.
+            let (p, packets) = meeting(2.1, CYAN, PINK);
+            let mut u = Universe::new(Physics { gravity: 0.033, ..p }, &packets);
+            // Up to where the pink packets are in its way.
             u.advance();
             let mut next = u.clone();
             next.advance();
@@ -556,17 +549,13 @@ pub fn build(item: Item) -> Stage {
             s
         }
         Velocity => {
-            let p = Physics { gravity: 0.12, ..still(5, 4) };
-            stage(p, &[subject(SAND, 1.0, 1.3, 0.42, -0.2)], 0)
+            let p = Physics { gravity: 0.04, ..still(5, 4) };
+            stage(p, &[subject(PINK, 1.0, 1.3, 0.42, -0.2)], 0)
         }
-        Momentum => stage(still(4, 3), &[subject(SAND, 0.8, 0.5, 0.35, 0.0), matter(WATER, 0.8, 1.3, 0.35, 0.0)], 0),
+        Momentum => stage(still(4, 3), &[subject(PINK, 0.8, 0.5, 0.35, 0.0), packet(CYAN, 0.8, 1.3, 0.35, 0.0)], 0),
         Mass => {
             // One impulse, given to both.
-            stage(
-                still(4, 3),
-                &[subject(SAND, 0.8, 0.5, 0.5 / SAND, 0.0), matter(WATER, 0.8, 1.3, 0.5 / WATER, 0.0)],
-                0,
-            )
+            stage(still(4, 3), &[subject(PINK, 0.8, 0.5, 0.5 / PINK, 0.0), packet(CYAN, 0.8, 1.3, 0.5 / CYAN, 0.0)], 0)
         }
         _ => {
             let (p, packets) = everyday();

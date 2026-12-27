@@ -1,4 +1,4 @@
-//! Prints how a pour of water and sand settles: heights, speeds, energy and the books, by phase.
+//! Prints how a pour of heavy (2) and light (1) packets settles: heights, speeds, energy and the books, by phase.
 //! `cargo run --release -p v4 --example settle`
 
 use v4::*;
@@ -19,7 +19,7 @@ fn main() {
     }
     let mut u = Universe::new(physics, &packets);
     let start = u.momentum();
-    println!("phase  sand_y water_y  speed  moved  most_in_cell  drift lost");
+    println!("phase  heavy_y light_y  speed  moved  most_in_cell  drift lost");
     for phase in 0..=1200 {
         let before: Vec<Pos> = u.packets().map(|p| p.position).collect();
         if phase % 100 == 0 {
@@ -47,8 +47,8 @@ fn main() {
         let row: Vec<String> = (0..16)
             .map(|c| {
                 let cell = &u.cells[r * 16 + c];
-                let sand = cell.cached.iter().filter(|p| p.mass == 2.0).count();
-                format!("{sand}/{}", cell.cached.len() - sand)
+                let heavy = cell.cached.iter().filter(|p| p.mass == 2.0).count();
+                format!("{heavy}/{}", cell.cached.len() - heavy)
             })
             .collect();
         println!("{}{}", if r % 2 == 1 { "  " } else { "" }, row.join(" ").replace("0/0", " . "));

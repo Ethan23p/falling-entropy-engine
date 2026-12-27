@@ -51,7 +51,8 @@ impl Cell {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Feedback {
     pub packet: Packet,
-    pub constraint: Option<Constraint>,
+    /// Every hard constraint the cell finds on the packet's trajectory.
+    pub constraints: Vec<Constraint>,
     pub impulses: Vec<Impulse>,
 }
 
@@ -103,10 +104,10 @@ pub struct Press {
 }
 
 /// A packet a cell just updated, and what it pressed into.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
     pub packet: Packet,
-    pub press: Option<Press>,
+    pub presses: Vec<Press>,
 }
 
 /// A cell's momentum books, so that every bit of momentum is accounted for.
