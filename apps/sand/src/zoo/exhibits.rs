@@ -459,7 +459,7 @@ pub fn build(item: Item) -> Stage {
         }
         Pull => {
             let p = Physics { gravity: Physics::new(2, 2).gravity * 0.1, ..still(4, 4) };
-            play(p, &[packet(YELLOW, 0.8, -0.3), packet(PINK, 1.75, -0.3), packet(VIOLET, 2.7, -0.3)])
+            play(p, &[packet(YELLOW, 0.8, -0.2), packet(PINK, 1.75, -0.2), packet(VIOLET, 2.7, -0.2)])
         }
         Intend => {
             let p = Physics { gravity: 0.0006, ..still(5, 4) };

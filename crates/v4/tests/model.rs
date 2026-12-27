@@ -80,6 +80,20 @@ fn cache_one_cell_per_packet_and_inside_the_field() {
 }
 
 #[test]
+fn bounds_hold_no_place_outside_every_hexagon() {
+    let space = Physics::new(5, 5).space;
+    let (a, b) = space.bounds();
+    let sides = [Pos::new(1.0, 0.0), Pos::new(0.5, 0.75f32.sqrt()), Pos::new(-0.5, 0.75f32.sqrt())];
+    for k in 0..=100 {
+        for n in 0..=100 {
+            let p = a + Pos::new((b.x - a.x) * k as f32 / 100.0, (b.y - a.y) * n as f32 / 100.0);
+            let from = p - space.spot(space.region(p));
+            assert!(sides.iter().all(|s| from.dot(*s).abs() <= 0.5 + 1e-4), "{p:?} is outside its cell's region");
+        }
+    }
+}
+
+#[test]
 fn gravity_counts_once_however_many_cells_signal_it() {
     let physics = Physics::new(6, 6);
     let p = packet(2.0, 2.2, 2.1, 0.0, 0.0);

@@ -125,14 +125,16 @@ impl Space {
     }
 
     /// The play field's shape: its rectangle, as (least corner, greatest corner). On the offset
-    /// lattice the sides run through the outermost cells of the wider rows: any farther out, the
-    /// regions of every other row would touch, and a packet could pass between cells that can't
-    /// read each other. On the aligned one they run a quarter of a cell past the outermost cells.
+    /// lattice it runs where every place inside it is in some cell's hexagon: the sides through the
+    /// outermost cells of the wider rows, the top and bottom at the notches between hexagons. On the aligned one they run a quarter of a cell past the outermost cells.
     pub fn bounds(&self) -> (Pos, Pos) {
         let last = self.spot(self.len() - 1);
         match self.lattice {
             Lattice::Aligned => (Pos::new(-0.25, -0.5), last + Pos::new(0.25, 0.5)),
-            Lattice::Offset => (Pos::new(0.0, -0.5), Pos::new(self.columns as f32 - 0.5, last.y + 0.5)),
+            Lattice::Offset => {
+                let notch = 0.5 / 3f32.sqrt();
+                (Pos::new(0.0, -notch), Pos::new(self.columns as f32 - 0.5, last.y + notch))
+            }
         }
     }
 }
