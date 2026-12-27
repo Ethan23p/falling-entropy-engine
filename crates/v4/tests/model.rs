@@ -295,7 +295,7 @@ fn momentum_rest_is_turning_without_traveling() {
 #[test]
 fn momentum_rest_still_means_to_go_down_and_falls_without_the_boundary() {
     // With contentment's dead zone and without it.
-    for contentment in [0.0, Physics::new(2, 2).constants.contentment] {
+    for contentment in [0.0, 0.0005] {
         let column = |rows| Physics::of(Space::column(rows)).with(|c| c.contentment = contentment);
         let rested = alone(column(3), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
         assert!(rested[400..].iter().all(|p| p.intention.y > p.position.y), "it means to go down");
@@ -408,7 +408,8 @@ fn conservation_a_crowd_passing_energy_around_keeps_all_of_it() {
 fn together(n: usize) -> (Vec<f32>, f32) {
     let physics = passing(frictionless(Physics::new(9, 5)));
     let c = physics.space.spot(physics.space.at(2, 4).unwrap());
-    let mut packets = vec![packet(4.0, c.x, c.y, 0.0, 0.0)];
+    // Dense enough to turn them back before they are in its cell, and part of its field themselves.
+    let mut packets = vec![packet(5.0, c.x, c.y, 0.0, 0.0)];
     let from = |side: f32| Packet { colour: 1, ..packet(1.0, c.x - 2.0 * side, c.y, 0.05 * side, 0.0) };
     packets.extend([1.0, -1.0][..n].iter().map(|side| from(*side)));
     let mut u = Universe::new(physics, &packets);
@@ -447,7 +448,9 @@ fn thrown(mass: f32, into: f32) -> f32 {
 }
 
 #[test]
-fn density_turns_back_a_light_packet_and_lets_a_heavy_one_through() {
-    assert!(thrown(1.0, 4.0) < 0.0, "yellow should bounce off pink");
-    assert!(thrown(5.0, 1.0) > 0.0, "violet should pass through yellow");
+fn density_is_too_dense_for_every_mass_alike() {
+    for mass in [1.0, 5.0] {
+        assert!(thrown(mass, 4.0) < 0.0, "{mass} should turn back from a dense field");
+    }
+    assert!(thrown(1.0, 0.25) > 0.0, "a thin one should let it through");
 }

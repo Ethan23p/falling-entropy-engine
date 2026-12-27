@@ -255,7 +255,7 @@ impl Cell {
         Some(Slide { to: next.first().map_or(leg.intention, |c| c.point), stopped: next })
     }
 
-    /// Where the packet's trajectory would climb the local density past its limit, by the fields of
+    /// Where the packet's trajectory would climb past the local density that is too dense, by the fields of
     /// its locale that this cell can read: one constraint for each of them that rises there. Going
     /// down the gradient is always open.
     fn too_dense(&self, neighbours: &[Neighbour], packet: &Packet, constants: &Constants) -> Vec<Constraint> {
@@ -266,7 +266,7 @@ impl Cell {
             let at = packet.position + path * t;
             known.iter().map(|(_, field)| field.at(at).max(0.0)).sum::<f32>() / 3.0
         };
-        let limit = constants.limit(packet.mass);
+        let limit = constants.dense;
         let mut before = (0.0, density(0.0));
         for k in 1..=LOOKS {
             let here = (k as f32 / LOOKS as f32, density(k as f32 / LOOKS as f32));
