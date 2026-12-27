@@ -1,6 +1,6 @@
 //! Packets, the physics bodies: matter with a position of its own, moving between fields.
 
-use crate::cell::{Constraint, Feedback, Impulse, first_met};
+use crate::cell::{Cell, Constraint, Feedback, Impulse, Obstruction, first_met};
 use crate::{Constants, Pos};
 
 /// The farthest a packet means to move in a phase, 1 / sqrt(3) cell separations: from anywhere in a
@@ -38,6 +38,11 @@ pub struct Packet {
     pub locale: Locale,
     /// Free-flowing, like heat: what it has spent on turning.
     pub energy: f32,
+    /// What it bounced off in its last update, for the cells whose fields those are.
+    pub bounces: [Bounce; 6],
+    /// What bounced off the field it was part of, passed on by that field's cell. It takes that up in
+    /// its next update.
+    pub passed: Pos,
     /// What its last update came to.
     pub outcome: Outcome,
     pub phase: u32,
@@ -57,6 +62,8 @@ impl Packet {
             intention,
             locale,
             energy: 0.0,
+            bounces: Default::default(),
+            passed: Default::default(),
             outcome,
             phase: 0,
             colour,
@@ -78,6 +85,16 @@ impl Packet {
     /// sets it, so nothing changes a velocity except momentum gained or spent.
     pub fn velocity(&self) -> Pos {
         self.momentum * (1.0 / self.mass)
+    }
+
+    /// What it left with one of the packets making the field of the cell that way.
+    pub(crate) fn left_with(&self, way: Pos, cell: &Cell, own: bool, with: &Packet) -> Pos {
+        let left = self.bounces.iter().filter(|b| b.off == way).fold(Pos::default(), |a, b| a + b.left);
+        if left == Pos::default() {
+            return left;
+        }
+        let all: f32 = cell.moved.iter().map(|p| p.mass).sum();
+        left * (with.mass / if own { all - self.mass } else { all })
     }
 
     /// The energy it holds by being on the move.
@@ -128,16 +145,52 @@ impl Packet {
         let moving = entered + turned - given;
         let arrived = next.momentum;
 
-        // Whatever stopped it reflects the momentum heading into it, and doesn't move, so it gives
-        // nothing. Several constraints at one point push as one, each by how squarely it is met.
+        // What its cell passed on to it: whatever bounced off the field it was part of, a phase ago.
+        let swing = (next.momentum + self.passed * 0.5) * (1.0 / self.mass);
+        let (mut exchanged, cost) = next.push(self.passed, swing, constants);
+        turning += cost;
+
+        // Whatever stopped it turns around the momentum heading into it. Several constraints at one
+        // point push as one, each by how squarely it is met. A boundary doesn't budge, so it turns all
+        // of it and gives nothing. A density field budges by the mass of the packets making it: the
+        // packet turns less, and leaves the rest with them.
         let mut pushed = Pos::default();
+        let mut left = Vec::new();
         for stopped in [&stopped, slide.map_or(&Vec::new(), |s| &s.stopped)] {
+            // Its own field with nothing else in it has nobody to exchange with.
+            let stopped: Vec<&Constraint> =
+                stopped.iter().filter(|c| c.body.is_none_or(|body| body.mass > 0.0)).collect();
             let met = stopped.iter().map(|c| c.toward * next.momentum.dot(c.toward).max(0.0));
             let toward = met.fold(Pos::default(), |a, b| a + b).unit();
-            let push = toward * (next.momentum.dot(toward).max(0.0) * -2.0);
-            turning += next.push(push, Pos::default(), constants).1;
+            let shares: Vec<f32> = stopped.iter().map(|c| next.momentum.dot(c.toward).max(0.0)).collect();
+            let all: f32 = shares.iter().sum::<f32>().max(1e-12);
+            // How readily what stopped it budges, and how fast it is already going that way.
+            let (mut budges, mut going) = (0.0, 0.0);
+            for (c, share) in stopped.iter().zip(&shares).filter(|(_, share)| **share > 0.0) {
+                if let Some(body) = c.body {
+                    let share = share / all;
+                    budges += share * share / body.mass;
+                    going += share * body.momentum.dot(toward) / body.mass;
+                }
+            }
+            let closing = next.momentum.dot(toward) / self.mass - going;
+            let push = if budges.is_finite() && going.is_finite() {
+                toward * (closing.max(0.0) * -2.0 / (1.0 / self.mass + budges))
+            } else {
+                Pos::default()
+            };
+            for (c, share) in stopped.iter().zip(&shares) {
+                if let (Obstruction::Density(off), Some(_)) = (c.obstruction, c.body) {
+                    left.push(Bounce { off, left: push * (-share / all) });
+                }
+            }
+            let swing = (next.momentum + push * 0.5) * (1.0 / self.mass);
+            let (given, cost) = next.push(push, swing, constants);
+            exchanged += given;
+            turning += cost;
             pushed += push;
         }
+        next.bounces = std::array::from_fn(|n| left.get(n).copied().unwrap_or_default());
 
         // Contentment: in the dead zone, the magnitude reverts to zero.
         let mut dropped = 0.0;
@@ -147,7 +200,18 @@ impl Packet {
         }
 
         next.energy += turning + dropped;
-        next.outcome = Outcome { covered, entered, turned, moving, arrived, pushed, turning, dropped };
+        next.outcome = Outcome {
+            covered,
+            entered,
+            turned,
+            moving,
+            arrived,
+            pushed,
+            passed: self.passed,
+            exchanged,
+            turning,
+            dropped,
+        };
 
         // Its next intention takes in the impulses, each kind once, however many cells signal it.
         // They change its velocity evenly over the phase, so it means to go halfway between the
@@ -166,6 +230,15 @@ impl Packet {
     }
 }
 
+/// Momentum a packet left with a density field it bounced off. It publishes that and is done: it
+/// waits for no answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bounce {
+    /// The way to the cell whose field it is.
+    pub off: Pos,
+    pub left: Pos,
+}
+
 /// What a packet's last update came to: how far it went, and where its energy came from and went.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Outcome {
@@ -181,6 +254,10 @@ pub struct Outcome {
     pub arrived: Pos,
     /// Momentum from whatever was in the way.
     pub pushed: Pos,
+    /// Momentum from packets that bounced off the field it was part of.
+    pub passed: Pos,
+    /// The energy it got from exchanges with other packets' fields. Below zero where it gave.
+    pub exchanged: f32,
     /// The energy spent on turning: every change of its velocity, whether it traveled or not.
     pub turning: f32,
     /// The energy burned by contentment.

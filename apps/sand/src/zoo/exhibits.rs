@@ -35,10 +35,13 @@ pub enum Item {
     Walls,
     Dense,
     ByMass,
+    Passing,
+    PassingFew,
     Drag,
     Friction,
     Contentment,
     Pit,
+    PassingPit,
     One,
     ManyColors,
     TwoColors,
@@ -149,6 +152,18 @@ pub const MENU: &[Entry] = &[
         "The heavier a packet, the denser the space it can move into. On top, yellow (mass 1) deflects off cyan. Below, violet (mass 5) goes straight through the same cyan.",
     ),
     e(
+        Passing,
+        0,
+        "Passing motion on",
+        "A packet bounces off a field and publishes what it left there (red). The field's cell passes that on to the packets making the field, one phase later (green). A field gives way by its mass. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. None of the motion is lost.",
+    ),
+    e(
+        PassingFew,
+        1,
+        "Into a few",
+        "The same, into a cell with three packets. The cell shares what was left with it by mass, so all three move as one, and the field with them. Ideal: they drift on together, and the first packet bounces back.",
+    ),
+    e(
         Drag,
         0,
         "Drag",
@@ -171,6 +186,12 @@ pub const MENU: &[Entry] = &[
         0,
         "All together",
         "Every principle above at once, and nothing else: 25 packets of five masses, let go over a field of cells. Its numbers are my placeholders, listed under Physics. Ideal: like a ball pit which is restless and self-organizes, until every ball is settled.",
+    ),
+    e(
+        PassingPit,
+        1,
+        "All together, passing motion on",
+        "The same start as All together, with fields passing on what bounces off them. Compare the two. When several packets bounce off one field in the same phase, each acts as if it had the field to itself, so together they leave a little more than they had. That part is still open.",
     ),
     e(
         One,
@@ -261,7 +282,7 @@ pub const MENU: &[Entry] = &[
         Update,
         0,
         "Cell update",
-        "One update, a step per notch. Update the cached packets and publish them; cache those that are now in the region; publish new feedback; update the fields. Each step reads only what neighbours have published.",
+        "One update, a step per notch. Update the cached packets and publish them; pass on what bounced off the cell's field; cache those that are now in the region; publish new feedback; update the fields. Each step reads only what neighbours have published.",
     ),
     e(
         Modes,
@@ -307,6 +328,7 @@ pub fn source(item: Item) -> Option<&'static str> {
         Drag => "board, constants: burn, drag",
         Friction => "board, constants: burn, friction",
         Contentment => "board, velocity: contentment",
+        Passing | PassingFew | PassingPit => "your message here, Dec 27: I just bounced off of you",
         Pit => "board: like a ball pit which is restless and self-organizes",
         Hypothetical => "Logseq, What happens when two packets hit each other?",
         One | ManyColors | TwoColors => "your message here, Dec 27",
@@ -457,14 +479,14 @@ fn hypothetical() -> Stage {
 }
 
 /// Packets of five masses over a field of cells, in rows, for the whole model to deal with.
-fn pit() -> Stage {
+fn pit(transfer: bool) -> Stage {
     let masses = [PINK, YELLOW, VIOLET, CYAN, GREEN];
     let place = |k: usize| {
         let (row, column) = (k / 5, k % 5);
         let lean = 0.13 * (row % 2) as f32;
         packet(masses[(k * 3) % 5], 0.55 + column as f32 + lean, -0.2 + 0.5 * row as f32)
     };
-    play(Physics::new(6, 6), &(0..25).map(place).collect::<Vec<_>>())
+    play(Physics::new(6, 6).with(|c| c.transfer = transfer), &(0..25).map(place).collect::<Vec<_>>())
 }
 
 fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
@@ -553,6 +575,20 @@ pub fn build(item: Item) -> Stage {
             };
             both(("yellow, mass 1", p, &meeting(YELLOW)), ("violet, mass 5", p, &meeting(VIOLET)))
         }
+        Passing => {
+            let p = still(7, 2).with(|c| c.transfer = true);
+            let c = p.space.spot(middle(&p, 0, 3));
+            let into = |mass, other| [mark(thrown(mass, 0.0, c.y, 0.018, 0.0)), packet(other, c.x, c.y)];
+            both(("cyan into cyan", p, &into(CYAN, CYAN)), ("yellow into pink", p, &into(YELLOW, PINK)))
+        }
+        PassingFew => {
+            let p = still(7, 4).with(|c| c.transfer = true);
+            let c = p.space.spot(middle(&p, 1, 3));
+            let three = [(0.2, 0.05), (-0.12, 0.2), (-0.08, -0.25)];
+            let mut packets: Vec<Packet> = three.iter().map(|o| packet(CYAN, c.x + o.0, c.y + o.1)).collect();
+            packets.push(mark(thrown(CYAN, 0.2, c.y, 0.018, 0.0)));
+            play(p, &packets)
+        }
         Drag => {
             let start = [mark(thrown(CYAN, 0.0, 0.0, 0.03, 0.0))];
             both(("no drag", still(6, 2), &start), ("drag", still(6, 2).with(|c| c.drag = 0.012), &start))
@@ -572,7 +608,8 @@ pub fn build(item: Item) -> Stage {
                 ("violet, mass 5", p, &[mark(thrown(VIOLET, 0.0, 0.0, 0.05, 0.0))]),
             )
         }
-        Pit => pit(),
+        Pit => pit(false),
+        PassingPit => pit(true),
         Momentum => {
             // Room for its energy on the right, and its velocity under that.
             let s = columns(4, &[("", stacked(&[CYAN]))]);
@@ -651,7 +688,7 @@ pub fn build(item: Item) -> Stage {
                 frames.push(u.clone());
             }
             s.panes[0].frames = frames;
-            s.notches = vec!["start", "packets", "cache", "feedback", "fields"];
+            s.notches = vec!["start", "packets", "exchange", "cache", "feedback", "fields"];
             s.opens = 0;
             s
         }
@@ -682,6 +719,15 @@ mod tests {
         let y = |k: usize| stage.panes[0].frames[k].packets().next().unwrap().position.y;
         assert!((GOES - 60..=GOES).all(|k| (y(k) - 2.2).abs() < 1e-3), "{}", y(GOES));
         assert!((GOES..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
+    }
+
+    /// Of two alike, one stops and the other goes on.
+    #[test]
+    fn exhibits_a_packet_passes_its_motion_on() {
+        let stage = build(Item::Passing);
+        let now: Vec<Packet> = stage.panes[0].frames[180].packets().collect();
+        let speed = |subject: bool| now.iter().find(|p| is_subject(p) == subject).unwrap().velocity().x;
+        assert!(speed(true).abs() < 1e-5 && (speed(false) - 0.018).abs() < 1e-5, "{now:?}");
     }
 
     /// Most of the time some cell holds two, so that the sum and the center of mass show.

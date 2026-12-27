@@ -470,6 +470,33 @@ impl Zoo {
         }
     }
 
+    /// What each packet left with the field it bounced off, there, and what each packet was then
+    /// passed, for a while after.
+    fn draw_passing(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        const LASTS: usize = 50;
+        let k = a.scale;
+        let Some(pane) = self.stage.panes.iter().find(|p| p.offset == w.offset) else { return };
+        let long = |v: Pos| (v * 14.0).at_most(0.9);
+        for back in (0..LASTS.min(self.notch + 1)).rev() {
+            let fade = 1.0 - back as f32 / LASTS as f32;
+            let then = &pane.frames[self.notch - back];
+            // As published: a cell that caches a packet has no more use for its bounces.
+            for p in then.map().cells.iter().flat_map(|c| &c.moved) {
+                for b in p.bounces.iter().filter(|b| b.left != Pos::default()) {
+                    let to = a.px(p.position + long(b.left) + w.offset);
+                    overlay::arrow(shapes, a.px(p.position + w.offset), to, k * 0.035, rgba(BLOCKED, fade));
+                }
+            }
+            for p in then.packets() {
+                if p.outcome.passed != Pos::default() {
+                    let from = p.position + Pos::new(0.0, 0.3);
+                    let to = from + long(p.outcome.passed);
+                    overlay::arrow(shapes, a.px(from + w.offset), a.px(to + w.offset), k * 0.035, rgba(DENSITY, fade));
+                }
+            }
+        }
+    }
+
     /// How gravity pushes the packet, and what the boundary pushes back with, at one scale.
     fn draw_exchange(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         const LASTS: usize = 18;
@@ -672,6 +699,7 @@ impl Zoo {
                 }
             }
             Walls => self.draw_stopped(shapes, a, w),
+            Passing | PassingFew => self.draw_passing(shapes, a, w),
             Dense | ByMass => {
                 if let Some(p) = &w.subject {
                     self.draw_too_dense(shapes, a, w, p);
@@ -747,18 +775,18 @@ impl Zoo {
                 tag(shapes, at(here) + Vec2::new(0.0, k * 0.12), text, k * 0.24, ink);
             }
             Update => match self.notch {
-                2 => {
+                3 => {
                     for p in &cell.cached {
                         ring(shapes, at(p.position), k * 0.32, rgba(CELL, 1.0), k * 0.03);
                     }
                 }
-                3 => {
+                4 => {
                     for f in &cell.feedback {
                         overlay::arrow(shapes, at(here), at(f.packet.position), k * 0.025, rgba(CELL, 0.9));
                     }
                 }
-                4 => self.draw_fall(shapes, a, w, cell.density()),
-                1 => {
+                5 => self.draw_fall(shapes, a, w, cell.density()),
+                1 | 2 => {
                     // Updated, but still in the cell that held them: where each one went.
                     for (p, m) in cell.cached.iter().zip(&cell.moved) {
                         self.draw_packet(shapes, a, w.offset, m, 0.6);
@@ -1171,7 +1199,21 @@ impl Zoo {
                     row(&format!("{title}: top to bottom"), order);
                 }
             }
-            Pit => {
+            Passing | PassingFew => {
+                for (s, pane) in shown.iter().zip(&self.stage.panes) {
+                    let across =
+                        pane.frames[self.notch].packets().map(|q| q.momentum.x + q.passed.x).sum::<f32>() * RATE;
+                    let mut all: Vec<Packet> = s.u.packets().copied().collect();
+                    all.sort_by_key(|q| !is_subject(q));
+                    let each = all.iter().map(|q| format!("{:.2}", q.velocity().x * RATE)).collect::<Vec<_>>();
+                    let title = if pane.caption.is_empty() { "now" } else { pane.caption };
+                    row(title, format!("moving {} cells per second to the right", each.join(", ")));
+                    row("", format!("mass x velocity, all together: {:.2}", across));
+                }
+                row("red", "what a packet left with the field it bounced off".into());
+                row("green", "what a cell passed on to a packet of its field".into());
+            }
+            Pit | PassingPit => {
                 // Within a hundredth of a cell of where it was a quarter of a second ago.
                 let before = &self.stage.panes[0].frames[self.notch.saturating_sub(15)];
                 let near = |q: &&Packet| {
