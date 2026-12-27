@@ -1,16 +1,20 @@
 //! What the zoo holds: every concept on the v4 board, in its order, and the small universe each one
 //! is shown in. The universes are `v4`'s own, run by its own update; an exhibit only chooses where
-//! packets start, and sometimes a longer stride, so that three phases are enough to see it.
+//! packets start, and sometimes a faster pace, so that three phases are enough to see it.
 
 use v4::{Lattice, Packet, Physics, Pos, STEPS, Space, Universe};
 
 use Item::*;
 
-/// Packets here come in three masses, told apart by colour. They stand for nothing else.
+/// Packets here come in five masses, told apart by colour. They stand for nothing else.
 pub const PINK: f32 = 4.0;
 pub const CYAN: f32 = 2.0;
 pub const YELLOW: f32 = 1.0;
+pub const GREEN: f32 = 3.0;
+pub const VIOLET: f32 = 5.0;
 const PINK_INK: u32 = 0xff7ac0;
+const GREEN_INK: u32 = 0x7ed956;
+const VIOLET_INK: u32 = 0x9a7cfe;
 const YELLOW_INK: u32 = 0xffd23e;
 const CYAN_INK: u32 = 0x3cc8e0;
 /// The subject's colour is its mass's with this bit set. Packets have no identity, so the zoo
@@ -19,6 +23,9 @@ const MARK: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
+    One,
+    ManyColors,
+    TwoColors,
     Hypothetical,
     Loss,
     Physics_,
@@ -65,16 +72,34 @@ const fn e(item: Item, depth: u8, name: &'static str, note: &'static str) -> Ent
 
 pub const MENU: &[Entry] = &[
     e(
+        One,
+        0,
+        "One packet",
+        "Ideal: it falls straight down, faster and faster, with nothing to slow it. It lands, bounces lower each time, and comes to rest on the floor. Then it stays, perfectly still.",
+    ),
+    e(
+        ManyColors,
+        0,
+        "A column of five colors",
+        "Ideal: they fall together, and sort themselves out as they land. Heavier ones slip down past lighter ones, so it ends with violet (mass 5) lowest and yellow (mass 1) highest. Each finds its own space, and all come to rest.",
+    ),
+    e(
+        TwoColors,
+        0,
+        "A column of two colors",
+        "Ideal: pink (mass 4) and cyan (mass 2) start out alternating. By the end the pink are together below and the cyan together above, evenly spaced within each group, and all come to rest.",
+    ),
+    e(
         Hypothetical,
         0,
         "Three cells, four packets",
-        "The hypothetical from the design notes: one yellow (mass 1), two cyan (mass 2), one pink (mass 4). Left, pink starts lowest and keeps the bottom cell. Right, the cyan pair starts lowest: pink rests on them for a while, then passes through, and they end up in the middle. There both cyan pick the same spot, marked 2+2. Rings are where each packet is heading.",
+        "Ideal: whichever starts lowest, pink (mass 4) ends in the bottom cell, both cyan (mass 2) in the middle, and yellow (mass 1) on top. On the right pink first rests on the cyan pair, then slips through.",
     ),
     e(
         Loss,
         1,
         "What moves them",
-        "One rule. Each packet looks one cell separation around itself and heads for the place with the least loss: the local density there, plus its own mass times the height. The shade is that loss for the outlined packet, brightest where it is least. It leaves out the packet's own mass.",
+        "One rule. A packet is drawn to the place within one cell separation that has the least loss: the local density there, plus its own mass times the height. The more the loss falls on the way, the harder it is drawn, and it keeps the velocity that gives it. The shade is that loss for the outlined packet, brightest where it is least. Rings are where each is drawn.",
     ),
     e(
         Physics_,
@@ -93,7 +118,7 @@ pub const MENU: &[Entry] = &[
         Gravity,
         1,
         "Gravity",
-        "One uniform pull, the same everywhere: a linear field with a single value and a direction. Every cell signals it, and a packet counts it once. With nothing else around, all three masses fall side by side.",
+        "One uniform pull, the same everywhere: a linear field with a single value and a direction. Every cell signals it, and a packet counts it once. With nothing else around, every mass falls the same.",
     ),
     e(
         Vacuum,
@@ -189,19 +214,19 @@ pub const MENU: &[Entry] = &[
         Velocity,
         1,
         "Velocity",
-        "A vector: the move the packet made in its last phase, magnitude and directionality. Nothing carries over from phase to phase yet. Drawn four times as long.",
+        "A vector: magnitude and directionality. It carries over from phase to phase, and whatever draws the packet adds to it. Drawn twice as long.",
     ),
     e(
         Intention,
         1,
         "Intention",
-        "Where the packet is heading: the place with the least loss, as its cells last told it. It gets there a stride at a time.",
+        "Where the packet is drawn: the place with the least loss, as its cells last told it.",
     ),
     e(
         Colour,
         1,
         "Color",
-        "Simple, for telling packets apart. In this zoo yellow has mass 1, cyan 2 and pink 4. No rule reads the color.",
+        "Simple, for telling packets apart. In this zoo yellow has mass 1, cyan 2, green 3, pink 4 and violet 5. No rule reads the color.",
     ),
     e(
         Mass,
@@ -227,6 +252,8 @@ pub struct Pane {
 pub struct Stage {
     pub panes: Vec<Pane>,
     pub notches: Vec<&'static str>,
+    /// A play field: it runs through its frames by itself, and starts over.
+    pub live: bool,
     /// The notch it opens on.
     pub opens: usize,
     pub least: Pos,
@@ -236,9 +263,9 @@ pub struct Stage {
 }
 
 const PHASES: [&str; 3] = ["phase - 1", "phase", "phase + 1"];
-/// How many phases apart the hypothetical's notches are.
-const APART: usize = 10;
-const LONG: [&str; 11] = ["0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"];
+/// How fast a play field runs, in phases per second, and how long until it starts over.
+pub const RATE: f32 = 60.0;
+pub const SECONDS: f32 = 8.0;
 
 pub fn is_subject(p: &Packet) -> bool {
     p.colour & MARK != 0
@@ -248,6 +275,8 @@ fn packet(mass: f32, x: f32, y: f32) -> Packet {
     let colour = match mass {
         PINK => PINK_INK,
         CYAN => CYAN_INK,
+        GREEN => GREEN_INK,
+        VIOLET => VIOLET_INK,
         _ => YELLOW_INK,
     };
     Packet::new(mass, Pos::new(x, y), colour)
@@ -258,49 +287,54 @@ fn subject(mass: f32, x: f32, y: f32) -> Packet {
     Packet { colour: p.colour | MARK, ..p }
 }
 
-/// `n` frames, each `apart` phases after the last.
-fn run(physics: Physics, packets: &[Packet], n: usize, apart: usize) -> Vec<Universe> {
+/// The universe over `n` phases.
+fn run(physics: Physics, packets: &[Packet], n: usize) -> Vec<Universe> {
     let mut frames = vec![Universe::new(physics, packets)];
     for _ in 1..n {
         let mut next = frames.last().expect("a frame").clone();
-        for _ in 0..apart {
-            next.advance();
-        }
+        next.advance();
         frames.push(next);
     }
     frames
 }
 
+/// Play fields side by side, each a column of `rows` cells: set starts that run for a while.
+fn play(rows: usize, starts: &[(&'static str, Vec<Packet>)]) -> Stage {
+    let physics = Physics::of(Space::column(rows));
+    let n = (RATE * SECONDS) as usize;
+    let apart = 1.9;
+    let pane = |(k, (caption, packets)): (usize, &(&'static str, Vec<Packet>))| Pane {
+        frames: run(physics, packets, n),
+        offset: Pos::new(k as f32 * apart, 0.0),
+        caption,
+    };
+    let panes: Vec<Pane> = starts.iter().enumerate().map(pane).collect();
+    let most = Pos::new((starts.len() - 1) as f32 * apart + 0.7, rows as f32 - 0.4);
+    let least = Pos::new(-0.7, if starts[0].0.is_empty() { -0.6 } else { -0.75 });
+    Stage { panes, notches: vec![""; n], live: true, opens: 0, least, most, cell: 1 }
+}
+
+/// Packets of these masses one above the other, spaced apart, from the top of a column.
+fn stacked(masses: &[f32]) -> Vec<Packet> {
+    masses.iter().enumerate().map(|(k, &m)| packet(m, 0.0, 0.9 * k as f32)).collect()
+}
+
 /// The hypothetical: three cells, one above the other, with one yellow, two cyan and one pink, from
 /// two starts side by side.
 fn hypothetical(marked: bool) -> Stage {
-    let physics = Physics::of(Space::column(3));
     let pink = if marked { subject } else { packet };
     let low = [packet(YELLOW, -0.1, 0.2), packet(CYAN, -0.2, 0.9), packet(CYAN, 0.2, 1.0), pink(PINK, 0.05, 2.1)];
     let high = [packet(YELLOW, -0.1, 0.2), packet(CYAN, -0.2, 2.1), packet(CYAN, 0.2, 2.2), pink(PINK, 0.05, 1.0)];
-    let pane = |packets: &[Packet], x, caption| Pane {
-        frames: run(physics, packets, LONG.len(), APART),
-        offset: Pos::new(x, 0.0),
-        caption,
-    };
-    Stage {
-        panes: vec![pane(&low, 0.0, "pink starts lowest"), pane(&high, 1.9, "cyan starts lowest")],
-        notches: LONG.to_vec(),
-        opens: 0,
-        least: Pos::new(-0.7, -0.75),
-        most: Pos::new(2.6, 2.6),
-        cell: 1,
-    }
+    play(3, &[("pink starts lowest", low.to_vec()), ("cyan starts lowest", high.to_vec())])
 }
 
 fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
     let (least, most) = physics.space.bounds();
-    let pane = Pane { frames: run(physics, packets, PHASES.len(), 1), offset: Pos::default(), caption: "" };
-    Stage { panes: vec![pane], notches: PHASES.to_vec(), opens: 1, least, most, cell }
+    let pane = Pane { frames: run(physics, packets, PHASES.len()), offset: Pos::default(), caption: "" };
+    Stage { panes: vec![pane], notches: PHASES.to_vec(), live: false, opens: 1, least, most, cell }
 }
 
-/// A few packets of every mass, the subject among them, taking longer strides than they ship with
-/// so that a phase shows.
+/// A few packets, the subject among them, at a faster pace than ships so that a phase shows.
 fn everyday() -> (Physics, Vec<Packet>) {
     let packets = vec![
         subject(PINK, 1.75, 1.45),
@@ -315,14 +349,17 @@ fn everyday() -> (Physics, Vec<Packet>) {
 }
 
 fn brisk(columns: usize, rows: usize) -> Physics {
-    Physics { stride: 0.25, ..Physics::new(columns, rows) }
+    Physics { pace: 0.9, ..Physics::new(columns, rows) }
 }
 
 pub fn build(item: Item) -> Stage {
     let middle = |p: &Physics, r, c| p.space.at(r, c).expect("on the field");
     match item {
         Hypothetical => hypothetical(false),
-        Loss => Stage { opens: 2, ..hypothetical(true) },
+        Loss => hypothetical(true),
+        One => play(7, &[("", stacked(&[CYAN]))]),
+        ManyColors => play(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))]),
+        TwoColors => play(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))]),
         Lattice_ => {
             // Drawn from `Lattice` alone: the universe behind it is empty.
             let mut s = stage(brisk(3, 3), &[], 4);

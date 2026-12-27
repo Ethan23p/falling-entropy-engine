@@ -10,14 +10,21 @@ const SIGHT: f32 = 1.0;
 const WAYS: usize = 24;
 const NEAR: [f32; 12] = [0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 
+/// The farthest a packet moves in a phase, 1 / sqrt(3) cell separations: from anywhere in a region
+/// that ends in the same region or an adjacent one, whose cell can take the packet up.
+const FARTHEST: f32 = 0.577_35;
+/// Losses closer than this are as good as each other.
+const EVEN: f32 = 1e-4;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Packet {
     /// Matter is mass alone.
     pub mass: f32,
     pub position: Pos,
-    /// The move it made in its last phase.
+    /// A vector, like a joystick: how far it moves in a phase, and which way. It carries over from
+    /// phase to phase.
     pub velocity: Pos,
-    /// Where it was heading when it made that move.
+    /// The place its cells last drew it toward.
     pub intention: Pos,
     pub phase: u32,
     /// For telling packets apart, nothing else.
@@ -45,23 +52,46 @@ impl Packet {
         (density, self.mass * height)
     }
 
-    /// The packet's part of its cell's update: of the places around it, it heads for the one with
-    /// the least loss, a stride at a time. Where it is already the best place, it stays.
+    /// The packet's part of its cell's update. Of the places around it, the one with the least loss
+    /// draws it, as hard as the loss falls on the way there; that adds to the velocity it already
+    /// has. It moves by its velocity, and what a boundary cuts short comes back deflected.
     pub fn resolve(&self, feedback: &[&Feedback], physics: &Physics) -> Packet {
-        let mut best = (self.loss(self.position, feedback) - 1e-5, self.position);
+        let here = self.loss(self.position, feedback);
+        let mut best = (here, self.position);
         for near in NEAR {
             for k in 0..WAYS {
                 let (y, x) = (k as f32 / WAYS as f32 * std::f32::consts::TAU).sin_cos();
                 let place = inside(self.position + Pos::new(x, y) * (near * SIGHT), feedback);
                 let loss = self.loss(place, feedback);
-                if loss < best.0 {
+                // Of places as good as each other, the nearest.
+                let nearer = place.distance(self.position) < best.1.distance(self.position) - 1e-4;
+                if loss < best.0 - EVEN || (nearer && loss < (best.0 + EVEN).min(here - EVEN)) {
                     best = (loss, place);
                 }
             }
         }
-        let intention = best.1;
-        let velocity = (intention - self.position).at_most(physics.stride);
-        Packet { position: self.position + velocity, velocity, intention, phase: self.phase + 1, ..*self }
+        // How steeply the loss falls on the way there is how hard it is drawn.
+        let (loss, intention) = best;
+        let way = intention - self.position;
+        let pull = way.unit() * ((here - loss) / way.length().max(EVEN) / self.mass);
+        // Drag comes from what it moves through: none where there is nothing.
+        let crowd = self.loss_parts(self.position, feedback).0;
+        let mut velocity = self.velocity * (1.0 - physics.drag * crowd).max(0.0) + pull * (physics.pace * physics.pace);
+        velocity = velocity.at_most(FARTHEST);
+        // Contentment: in the dead zone, the magnitude reverts to zero.
+        if velocity.length() < physics.contentment {
+            velocity = Pos::default();
+        }
+        let mut position = self.position + velocity;
+        for f in fields(feedback).filter(|f| f.kind == Kind::Boundary) {
+            let past = f.at(position) - 1.0;
+            if past > 0.0 {
+                position -= f.rises * (past / f.slope);
+                let into = velocity.dot(f.rises).max(0.0);
+                velocity -= f.rises * (into * (2.0 - physics.friction));
+            }
+        }
+        Packet { position, velocity, intention, phase: self.phase + 1, ..*self }
     }
 }
 
