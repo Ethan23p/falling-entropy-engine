@@ -192,17 +192,14 @@ pub struct Constants {
     /// The gravity field's one value: the momentum it grants a packet each phase, downward,
     /// per unit of its mass.
     pub gravity: f32,
-    /// How dense is too dense: the local density a packet can't climb past.
+    /// How dense is too dense: the local density no packet can climb past, whatever its mass.
     pub dense: f32,
-    /// Whether that is per unit of the packet's mass. If not, it is the fields' alone, and the same
-    /// for every packet.
-    pub by_mass: bool,
     /// The efficiency of movement: the share of its momentum a packet spends on a phase's move.
     pub drag: f32,
     /// The efficiency of transfer between entities: what changing a velocity costs, as a share of
     /// the energy the change would hold as a velocity of its own.
     pub friction: f32,
-    /// The dead zone, per unit of mass: a packet slower than this comes to rest.
+    /// The dead zone, per unit of mass: a packet slower than this comes to rest. Off for now, at 0.
     pub contentment: f32,
     /// Whether a density field passes on what bounces off it to the packets making it. If not, it
     /// stands as firm as a boundary.
@@ -215,15 +212,8 @@ impl Physics {
     }
 
     pub fn of(space: Space) -> Physics {
-        let constants = Constants {
-            gravity: 0.0033,
-            dense: 0.6,
-            by_mass: true,
-            drag: 0.005,
-            friction: 0.16,
-            contentment: 0.0005,
-            transfer: false,
-        };
+        let constants =
+            Constants { gravity: 0.0033, dense: 1.0, drag: 0.005, friction: 0.16, contentment: 0.0, transfer: false };
         Physics { space, constants }
     }
 
@@ -231,12 +221,5 @@ impl Physics {
     pub fn with(mut self, change: impl FnOnce(&mut Constants)) -> Physics {
         change(&mut self.constants);
         self
-    }
-}
-
-impl Constants {
-    /// The local density a packet of `mass` can't climb past.
-    pub fn limit(&self, mass: f32) -> f32 {
-        if self.by_mass { self.dense * mass } else { self.dense }
     }
 }

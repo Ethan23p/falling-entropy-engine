@@ -36,14 +36,12 @@ pub enum Item {
     Intend,
     Drag,
     Friction,
-    Contentment,
     Regions,
     Density,
     Local,
     Pull,
     Walls,
     Dense,
-    ByMass,
     Passing,
     PassingFew,
     Update,
@@ -85,8 +83,6 @@ pub enum Set {
     Gravity,
     Drag,
     Friction,
-    Contentment,
-    /// Per unit of the packet's mass if above 0, or the same for every packet, its value negated.
     Dense,
     Transfer,
     /// The mass of the outlined packet, and of the others.
@@ -109,19 +105,8 @@ const fn d(sets: Set, name: &'static str, options: &'static [(&'static str, f32)
 const GRAVITY: Dial = d(Set::Gravity, "gravity", &[("0.0017", 0.00165), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1);
 const DRAG: Dial = d(Set::Drag, "drag", &[("0", 0.0), ("0.005", 0.005), ("0.02", 0.02)], 1);
 const FRICTION: Dial = d(Set::Friction, "friction", &[("0", 0.0), ("0.16", 0.16), ("0.4", 0.4)], 1);
-const CONTENT: &[(&str, f32)] = &[("off", 0.0), ("0.0005 x mass", 0.0005), ("0.002 x mass", 0.002)];
-const CONTENTMENT: Dial = d(Set::Contentment, "contentment", CONTENT, 1);
-const RESTLESS: Dial = d(Set::Contentment, "contentment", CONTENT, 0);
-const LIMITS: &[(&str, f32)] = &[
-    ("0.4 x mass", 0.4),
-    ("0.6 x mass", 0.6),
-    ("1 for all", -1.0),
-    ("1.5 for all", -1.5),
-    ("2 for all", -2.0),
-    ("3 for all", -3.0),
-];
+const LIMITS: &[(&str, f32)] = &[("0.75", 0.75), ("1", 1.0), ("1.5", 1.5), ("2", 2.0), ("3", 3.0)];
 const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 1);
-const DENSE_FOR_ALL: Dial = d(Set::Dense, "too dense above", LIMITS, 2);
 const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
 const FIRM: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 1);
 const MASSES: &[(&str, f32)] = &[("1", YELLOW), ("2", CYAN), ("3", GREEN), ("4", PINK), ("5", VIOLET)];
@@ -135,9 +120,9 @@ const fn speed(options: &'static [(&'static str, f32)]) -> Dial {
     d(Set::Speed, "coming in at, cells per second", options, 1)
 }
 const NO_FRICTION: Dial = d(Set::Friction, "friction", FRICTION.options, 0);
-const FALLS: &[Dial] = &[mass(1), GRAVITY, DRAG, FRICTION, RESTLESS];
-const ALONE: &[Dial] = &[GRAVITY, DRAG, FRICTION, CONTENTMENT];
-const COLUMN: &[Dial] = &[DENSE, TRANSFER, GRAVITY, DRAG, FRICTION, CONTENTMENT];
+const FALLS: &[Dial] = &[mass(1), GRAVITY, DRAG, FRICTION];
+const ALONE: &[Dial] = &[GRAVITY, DRAG, FRICTION];
+const COLUMN: &[Dial] = &[DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
 
 /// The options picked for a view's dials, in order.
 pub struct Picked<'a> {
@@ -167,10 +152,7 @@ impl Picked<'_> {
             set(&mut c.gravity, Set::Gravity);
             set(&mut c.drag, Set::Drag);
             set(&mut c.friction, Set::Friction);
-            set(&mut c.contentment, Set::Contentment);
-            if let Some(limit) = self.find(Set::Dense) {
-                (c.dense, c.by_mass) = (limit.abs(), limit > 0.0);
-            }
+            set(&mut c.dense, Set::Dense);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
         })
     }
@@ -197,7 +179,6 @@ pub const MENU: &[Exhibit] = &[
                 d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
                 DENSE,
                 TRANSFER,
-                CONTENTMENT,
                 d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
                 d(Set::Floor, "floor", &[("points", 0.0), ("flat", 1.0)], 0),
                 d(Set::Size, "size", &[("25 packets", 0.0), ("150 packets", 1.0)], 0),
@@ -218,14 +199,13 @@ pub const MENU: &[Exhibit] = &[
                 others(4),
                 mass(4),
                 speed(&[("3", 3.0), ("6", 6.0), ("9", 9.0)]),
-                DENSE_FOR_ALL,
+                DENSE,
                 TRANSFER,
                 d(Set::Count, "packets in the row", &[("1", 1.0), ("2", 2.0), ("4", 4.0), ("5", 5.0)], 2),
                 d(Set::Apart, "apart, in cells", &[("0.5", 0.5), ("1", 1.0)], 1),
                 d(Set::Gravity, "gravity", &[("0", 0.0), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1),
                 DRAG,
                 FRICTION,
-                CONTENTMENT,
                 d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),
             ],
         )],
@@ -310,20 +290,6 @@ pub const MENU: &[Exhibit] = &[
                 "A change in velocity costs momentum, the most for turning around. The lower packet pays for it, the upper one doesn't.",
                 &[d(Set::Friction, "friction", &[("0.05", 0.05), ("0.16", 0.16), ("0.4", 0.4)], 1)],
             ),
-            v(
-                Contentment,
-                "contentment",
-                "Prevents jittering: below a small speed, a packet's velocity goes to zero. The heavier the packet, the sooner.",
-                &[
-                    d(
-                        Set::Contentment,
-                        "contentment",
-                        &[("0.0008 x mass", 0.0008), ("0.0016 x mass", 0.0016), ("0.0032 x mass", 0.0032)],
-                        1,
-                    ),
-                    d(Set::Drag, "drag", &[("0.005", 0.005), ("0.012", 0.012), ("0.03", 0.03)], 1),
-                ],
-            ),
         ],
     ),
     e(
@@ -377,20 +343,12 @@ pub const MENU: &[Exhibit] = &[
     e(
         FIELDS,
         "Too dense",
-        &[
-            v(
-                Dense,
-                "a crowd",
-                "Yellow meets the field that four pink packets make. Where that is too dense for yellow (hatched), it can't go farther in and turns away.",
-                &[DENSE, mass(0), others(3), FIRM],
-            ),
-            v(
-                ByMass,
-                "by mass",
-                "With a too-dense point that goes by mass, yellow turns back from the same cyan pair that violet goes straight through. With one point for all, both turn back at 1, and only violet does at 2, because its own mass is part of the density it meets.",
-                &[DENSE, others(1), FIRM],
-            ),
-        ],
+        &[v(
+            Dense,
+            "",
+            "Yellow meets the field that four pink packets make. Where that is too dense (hatched), it can't go farther in and turns away. How dense is too dense is the same for every packet, whatever its mass.",
+            &[DENSE, mass(0), others(3), FIRM],
+        )],
     ),
     e(
         FIELDS,
@@ -691,7 +649,6 @@ fn still(columns: usize, rows: usize) -> Physics {
         c.gravity = 0.0;
         c.drag = 0.0;
         c.friction = 0.0;
-        c.contentment = 0.0;
     })
 }
 
@@ -771,18 +728,6 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             packets.push(mark(thrown(on.get(Set::Mass), 0.5, 0.2, 0.026, 0.017)));
             play(p, &packets)
         }
-        ByMass => {
-            let p = still(6, 2);
-            let meeting = |mass| {
-                let c = p.space.spot(middle(&p, 0, 3));
-                vec![
-                    packet(on.get(Set::Others), c.x - 0.15, c.y),
-                    packet(on.get(Set::Others), c.x + 0.15, c.y),
-                    mark(thrown(mass, 0.5, c.y, 0.013, 0.0)),
-                ]
-            };
-            both(("yellow, mass 1", p, &meeting(YELLOW)), ("violet, mass 5", p, &meeting(VIOLET)))
-        }
         Passing => {
             let p = still(7, 2).with(|c| c.transfer = true);
             let c = p.space.spot(middle(&p, 0, 3));
@@ -805,13 +750,6 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         Friction => {
             let start = [mark(thrown(CYAN, 0.0, 0.0, 0.06, 0.0))];
             both(("no friction", still(4, 2).with(|c| c.friction = 0.0), &start), ("friction", still(4, 2), &start))
-        }
-        Contentment => {
-            let p = still(6, 2);
-            both(
-                ("yellow, mass 1", p, &[mark(thrown(YELLOW, 0.0, 0.0, 0.05, 0.0))]),
-                ("violet, mass 5", p, &[mark(thrown(VIOLET, 0.0, 0.0, 0.05, 0.0))]),
-            )
         }
         Momentum => {
             // Room for its energy on the right, and its velocity under that.
@@ -882,16 +820,6 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The captions say so.
-    #[test]
-    fn exhibits_yellow_turns_back_and_violet_passes_through() {
-        let stage = build(Item::ByMass, &opening(Item::ByMass));
-        let end = |pane: &Pane, k: usize| pane.frames[k].packets().find(is_subject).unwrap();
-        assert!((0..PLAYED).all(|k| end(&stage.panes[0], k).position.x < 3.0));
-        let passed = end(&stage.panes[1], 300);
-        assert!(passed.position.x > 4.0 && passed.velocity().x > 0.0 && passed.velocity().y == 0.0, "{passed:?}");
-    }
 
     #[test]
     fn exhibits_the_packet_rests_until_the_floor_goes_and_falls_at_once() {

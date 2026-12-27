@@ -471,10 +471,10 @@ impl Zoo {
         disc.outline(k * if subject { 0.035 } else { 0.015 }, rgba(if subject { INK } else { BACKDROP }, alpha));
     }
 
-    /// Hatches where it is too dense for `p`: past there it can't climb.
-    fn draw_too_dense(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, p: &Packet) {
+    /// Hatches where it is too dense: no packet can climb past there.
+    fn draw_too_dense(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let (least, most) = w.u.physics.space.extent();
-        let limit = w.u.physics.constants.limit(p.mass);
+        let limit = w.u.physics.constants.dense;
         let step = 0.12;
         let count = |d: f32| (d / step) as i32;
         for iy in 0..count(most.y - least.y) {
@@ -751,9 +751,9 @@ impl Zoo {
                 }
                 self.draw_passing(shapes, a, w);
             }
-            Dense | ByMass => {
-                if let Some(p) = &w.subject {
-                    self.draw_too_dense(shapes, a, w, p);
+            Dense => {
+                if w.subject.is_some() {
+                    self.draw_too_dense(shapes, a, w);
                     for q in u.packets() {
                         self.draw_packet(shapes, a, w.offset, q, 1.0);
                     }
@@ -761,13 +761,6 @@ impl Zoo {
                 }
                 for p in u.packets() {
                     self.draw_mass(shapes, a, w, p);
-                }
-            }
-            Contentment => {
-                if let Some(p) = &w.subject
-                    && p.velocity() == Pos::default()
-                {
-                    tag(shapes, at(p.position) + Vec2::new(0.0, k * 0.35), "at rest", k * 0.17, DENSITY);
                 }
             }
             Pull => {
@@ -1192,9 +1185,9 @@ impl Zoo {
                     row("at the outlined packet", format!("({}) / 3 = {average}", parts.join(" + ")));
                 }
             }
-            Dense | ByMass => {
+            Dense => {
                 each(&mut row, &|s, q| {
-                    let (here, limit) = (s.u.local_density(q.position), s.u.physics.constants.limit(q.mass));
+                    let (here, limit) = (s.u.local_density(q.position), s.u.physics.constants.dense);
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
@@ -1206,13 +1199,13 @@ impl Zoo {
                 );
             }
             Intend => each(&mut row, &|_, q| format!("moving {} cells per second", pair(q.velocity() * RATE))),
-            Drag | Friction | Contentment => {
+            Drag | Friction => {
                 each(&mut row, &|_, q| format!("{:.1} cells per second", q.velocity().length() * RATE));
                 let now = shown.last().map_or(p, |s| &s.u.physics);
-                let text = match self.selected {
-                    Drag => format!("{} of its velocity a phase", now.constants.drag),
-                    Friction => format!("{} of what the change in velocity holds", num(now.constants.friction)),
-                    _ => format!("{} cells per second x mass", num(now.constants.contentment * RATE)),
+                let text = if self.selected == Drag {
+                    format!("{} of its velocity a phase", now.constants.drag)
+                } else {
+                    format!("{} of what the change in velocity holds", num(now.constants.friction))
                 };
                 row("my placeholder", text);
             }
