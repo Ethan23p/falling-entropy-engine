@@ -1,6 +1,6 @@
 //! Packets, the physics bodies: matter with a position of its own, moving between fields.
 
-use crate::cell::{Constraint, Feedback, Impulse};
+use crate::cell::{Constraint, Feedback, Impulse, first_met};
 use crate::{Constants, Pos};
 
 /// The farthest a packet means to move in a phase, 1 / sqrt(3) cell separations: from anywhere in a
@@ -69,18 +69,9 @@ impl Packet {
         Packet { position: self.position + by, intention: self.intention + by, locale, ..self }
     }
 
-    /// The hard constraints that hold: every one at the first point on the trajectory where any
-    /// does. Several cells may report the same one.
+    /// The hard constraints that hold: every one at the first point on the trajectory where any does.
     pub fn stopped_by(&self, feedback: &[Feedback]) -> Vec<Constraint> {
-        let all = || feedback.iter().flat_map(|f| &f.constraints);
-        let first = all().map(|c| c.along).fold(f32::INFINITY, f32::min);
-        let mut out: Vec<Constraint> = Vec::new();
-        for c in all().filter(|c| c.along <= first + 1e-4) {
-            if !out.iter().any(|o| o.obstruction == c.obstruction && o.toward.dot(c.toward) > 0.99) {
-                out.push(*c);
-            }
-        }
-        out
+        first_met(feedback.iter().flat_map(|f| f.constraints.iter().copied()))
     }
 
     /// How it moves, a vector: magnitude and directionality, like a joystick. The momentum it holds
@@ -114,35 +105,39 @@ impl Packet {
     }
 
     /// The packet's part of its cell's update. It moves toward its intention until something stops
-    /// it, and what it holds changes only through what `Outcome` lists.
+    /// it, and on along that with the part of its movement not heading into it. What it holds changes
+    /// only through what `Outcome` lists.
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let stopped = self.stopped_by(feedback);
-        next.position = stopped.first().map_or(self.intention, |c| c.point);
+        let met = stopped.first().map_or(self.intention, |c| c.point);
+        let slide = feedback.iter().find_map(|f| f.slide.as_ref()).filter(|_| !stopped.is_empty());
+        next.position = slide.map_or(met, |s| s.to);
         let covered = next.position - self.position;
 
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
-        // against that. Where it covers nothing they still turn it: its velocity takes them whole,
-        // and what they give is for the turning alone.
-        let (mut entered, mut turned, mut moving) = (0.0, 0.0, 0.0);
-        let mut turning;
-        if stopped.is_empty() || covered.length() > ROUNDING {
-            entered = self.impulse.dot(covered).max(-self.held());
-            let against = (self.intention - self.position) * -(constants.drag * self.mass);
-            let (given, cost) = next.push(self.impulse + against, covered, constants);
-            (moving, turning) = (entered - given, cost);
-        } else {
-            let swing = (self.momentum + self.impulse * 0.5) * (1.0 / self.mass);
-            (turned, turning) = next.push(self.impulse, swing, constants);
-        }
+        // against that. Where it was already against what stops it, the part heading in covers
+        // nothing, but they still turn it: its velocity takes them whole, and what they give for that
+        // part is for the turning alone.
+        let resting = !stopped.is_empty() && (met - self.position).length() <= ROUNDING;
+        let refused = if resting { self.intention - met - covered } else { Pos::default() };
+        let entered = self.impulse.dot(covered).max(-self.held());
+        let turned = self.impulse.dot(refused);
+        let against = covered * -(constants.drag * self.mass);
+        let (given, mut turning) = next.push(self.impulse + against, covered + refused, constants);
+        let moving = entered + turned - given;
         let arrived = next.momentum;
 
         // Whatever stopped it reflects the momentum heading into it, and doesn't move, so it gives
         // nothing. Several constraints at one point push as one, each by how squarely it is met.
-        let met = stopped.iter().map(|c| c.toward * next.momentum.dot(c.toward).max(0.0));
-        let toward = met.fold(Pos::default(), |a, b| a + b).unit();
-        let pushed = toward * (next.momentum.dot(toward).max(0.0) * -2.0);
-        turning += next.push(pushed, Pos::default(), constants).1;
+        let mut pushed = Pos::default();
+        for stopped in [&stopped, slide.map_or(&Vec::new(), |s| &s.stopped)] {
+            let met = stopped.iter().map(|c| c.toward * next.momentum.dot(c.toward).max(0.0));
+            let toward = met.fold(Pos::default(), |a, b| a + b).unit();
+            let push = toward * (next.momentum.dot(toward).max(0.0) * -2.0);
+            turning += next.push(push, Pos::default(), constants).1;
+            pushed += push;
+        }
 
         // Contentment: in the dead zone, the magnitude reverts to zero.
         let mut dropped = 0.0;

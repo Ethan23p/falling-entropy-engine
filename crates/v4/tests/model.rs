@@ -221,11 +221,10 @@ fn momentum_has_an_origin_and_a_destination() {
             assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0, "{b:?} to {a:?}");
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
             // An impulse gives by how far the packet actually went along it, and nothing else.
-            // Where the packet travels, an impulse gives by how far it went, and nothing else. Where it
-            // doesn't, what the impulse gives goes into turning.
-            let traveled = o.covered.length() > 1e-5;
-            let by_travel = (o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held());
-            assert!(if traveled { by_travel && o.turned == 0.0 } else { o.moving.abs() < 1e-9 }, "{b:?} to {a:?}");
+            // An impulse gives by how far the packet went, and nothing else. What it gives where
+            // something refuses the packet goes into turning.
+            assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+            assert!(o.covered.length() <= (b.intention - b.position).length() + 1e-5, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
         }
@@ -330,6 +329,22 @@ fn boundary_a_slant_turns_a_fall_into_movement_along_it() {
         assert!(((p.held() + spent) / weight - p.position.y).abs() < 2e-3, "energy and height agree: {p:?}");
     }
     assert!(u.packets().next().unwrap().position.x > 6.0, "it went downhill");
+}
+
+#[test]
+fn boundary_a_packet_at_rest_on_a_slant_slides_from_the_start() {
+    let physics = Physics::new(9, 7).with(|c| c.contentment = 0.0);
+    let (point, slant) = (Pos::new(1.0, 1.0), 10f32.to_radians());
+    let mut u = Universe::new(physics, &[packet(2.0, 1.0, 0.99999, 0.0, 0.0)]);
+    u.lay(point, Pos::new(-slant.sin(), slant.cos()));
+    let mut x = 1.0;
+    for n in 0..120 {
+        u.advance();
+        let p = u.packets().next().unwrap();
+        assert!(p.position.x > x || n < 2, "it never waits: {p:?}");
+        x = p.position.x;
+    }
+    assert!(x > 1.5, "{x}");
 }
 
 /// A packet of `mass` thrown at a cell holding four packets of `into`.
