@@ -1,6 +1,6 @@
 //! Packets, the physics bodies: matter with a position of its own, moving between fields.
 
-use crate::cell::{Cell, Constraint, Feedback, Impulse, Obstruction, first_met};
+use crate::cell::{Constraint, Feedback, Impulse, Obstruction, first_met};
 use crate::{Constants, Pos};
 
 /// The farthest a packet means to move in a phase, 1 / sqrt(3) cell separations: from anywhere in a
@@ -83,14 +83,9 @@ impl Packet {
         self.momentum * (1.0 / self.mass)
     }
 
-    /// What it left with one of the packets making the field of the cell that way.
-    pub(crate) fn left_with(&self, way: Pos, cell: &Cell, own: bool, with: &Packet) -> Pos {
-        let left = self.bounces.iter().filter(|b| b.off == way).fold(Pos::default(), |a, b| a + b.left);
-        if left == Pos::default() {
-            return left;
-        }
-        let all: f32 = cell.moved.iter().map(|p| p.mass).sum();
-        left * (with.mass / if own { all - self.mass } else { all })
+    /// What it left with the field of the cell that way.
+    pub(crate) fn left_with(&self, way: Pos) -> Impact {
+        self.bounces.iter().filter(|b| b.off == way).fold(Impact::default(), |a, b| a + b.left)
     }
 
     /// The energy it holds by being on the move.
@@ -109,12 +104,17 @@ impl Packet {
             return (0.0, 0.0);
         }
         let given = by.dot(movement).max(-self.held());
+        (given, self.turn(by, given, constants))
+    }
+
+    /// Takes up a push and the energy it gives. Returns what the turning cost.
+    fn turn(&mut self, by: Pos, given: f32, constants: &Constants) -> f32 {
         let held = self.held() + given;
         let after = (self.momentum + by).unit() * (2.0 * self.mass * held).sqrt();
         let change = after - self.momentum;
         let turning = (constants.friction * 0.5 * change.dot(change) / self.mass).min(held);
         self.momentum = after.unit() * (2.0 * self.mass * (held - turning)).sqrt();
-        (given, turning)
+        turning
     }
 
     /// The packet's part of its cell's update. It moves toward its intention until something stops
@@ -142,16 +142,20 @@ impl Packet {
         let arrived = next.momentum;
 
         // Whatever bounced off the field it was part of, a phase ago, as that field's cell shared it.
-        let passed = feedback.iter().fold(Pos::default(), |a, f| a + f.passed);
-        let swing = (next.momentum + passed * 0.5) * (1.0 / self.mass);
-        let (mut exchanged, cost) = next.push(passed, swing, constants);
-        turning += cost;
+        let passed = feedback.iter().fold(Impact::default(), |a, f| a + f.passed);
+        let mut exchanged = passed.energy;
+        if passed.energy > 0.0 {
+            let before = next.held();
+            next.turn(passed.push, passed.energy, constants);
+            turning += before + passed.energy - next.held();
+        }
 
         // Whatever stopped it turns around the momentum heading into it. Several constraints at one
         // point push as one, each by how squarely it is met. A boundary doesn't budge, so it turns all
-        // of it and gives nothing. A density field budges by the mass of the packets making it: the
-        // packet turns less, and leaves the rest with them.
-        // The packets behind a constraint, as the cell whose field it is describes them.
+        // of it and gives nothing. A density field budges by its mass: the packet turns less, and
+        // leaves the energy that costs it with the field. Its bounce is the same whatever else bounces
+        // off that field, and the field takes in the sum.
+        // The mass behind a constraint, as the cell whose field it is says.
         let body = |c: &Constraint| match c.obstruction {
             Obstruction::Density(way) => feedback.iter().find(|f| f.by == way)?.body,
             Obstruction::Boundary => None,
@@ -166,28 +170,26 @@ impl Packet {
             let toward = met.fold(Pos::default(), |a, b| a + b).unit();
             let shares: Vec<f32> = stopped.iter().map(|c| next.momentum.dot(c.toward).max(0.0)).collect();
             let all: f32 = shares.iter().sum::<f32>().max(1e-12);
-            // How readily what stopped it budges, and how fast it is already going that way.
+            // How readily what stopped it budges, and how fast it is already moving out of the way.
+            // That is all a packet knows of it: not what else is bouncing off it.
             let (mut budges, mut going) = (0.0, 0.0);
             for (c, share) in stopped.iter().zip(&shares).filter(|(_, share)| **share > 0.0) {
                 if let Some(body) = body(c) {
-                    let share = share / all;
-                    budges += share * share / body.mass;
-                    going += share * body.momentum.dot(toward) / body.mass;
+                    budges += (share / all).powi(2) / body.mass;
+                    going += share / all * body.momentum.dot(toward) / body.mass;
                 }
             }
-            let closing = next.momentum.dot(toward) / self.mass - going;
-            let push = if budges.is_finite() && going.is_finite() {
-                toward * (closing.max(0.0) * -2.0 / (1.0 / self.mass + budges))
-            } else {
-                Pos::default()
-            };
-            for (c, share) in stopped.iter().zip(&shares) {
-                if let (Obstruction::Density(off), Some(_)) = (c.obstruction, body(c)) {
-                    left.push(Bounce { off, left: push * (-share / all) });
-                }
-            }
+            let heading = (next.momentum.dot(toward) / self.mass - going.max(0.0)).max(0.0);
+            let push = toward * (heading * -2.0 / (1.0 / self.mass + budges));
             let swing = (next.momentum + push * 0.5) * (1.0 / self.mass);
             let (given, cost) = next.push(push, swing, constants);
+            let fields: f32 = stopped.iter().zip(&shares).filter(|(c, _)| body(c).is_some()).map(|(_, s)| s).sum();
+            for (c, share) in stopped.iter().zip(&shares) {
+                if let (Obstruction::Density(off), Some(_), true) = (c.obstruction, body(c), *share > 0.0) {
+                    let energy = -given * share / fields;
+                    left.push(Bounce { off, left: Impact { push: push * (-share / all), energy } });
+                }
+            }
             exchanged += given;
             turning += cost;
             pushed += push;
@@ -202,8 +204,18 @@ impl Packet {
         }
 
         next.energy += turning + dropped;
-        next.outcome =
-            Outcome { covered, entered, turned, moving, arrived, pushed, passed, exchanged, turning, dropped };
+        next.outcome = Outcome {
+            covered,
+            entered,
+            turned,
+            moving,
+            arrived,
+            pushed,
+            passed: passed.push,
+            exchanged,
+            turning,
+            dropped,
+        };
 
         // Its next intention takes in the impulses, each kind once, however many cells signal it.
         // They change its velocity evenly over the phase, so it means to go halfway between the
@@ -228,7 +240,29 @@ impl Packet {
 pub struct Bounce {
     /// The way to the cell whose field it is.
     pub off: Pos,
-    pub left: Pos,
+    pub left: Impact,
+}
+
+/// What passes from a packet to a field, and from there to the packets making it: energy, and which
+/// way it pushes. Impacts add up, however many there are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Impact {
+    pub push: Pos,
+    pub energy: f32,
+}
+
+impl std::ops::Add for Impact {
+    type Output = Impact;
+    fn add(self, o: Impact) -> Impact {
+        Impact { push: self.push + o.push, energy: self.energy + o.energy }
+    }
+}
+
+impl std::ops::Mul<f32> for Impact {
+    type Output = Impact;
+    fn mul(self, k: f32) -> Impact {
+        Impact { push: self.push * k, energy: self.energy * k }
+    }
 }
 
 /// What a packet's last update came to: how far it went, and where its energy came from and went.

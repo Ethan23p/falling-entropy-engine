@@ -155,7 +155,7 @@ pub const MENU: &[Entry] = &[
         Passing,
         0,
         "Passing motion on",
-        "A packet bounces off a field and publishes what it left there (red). The field's cell puts that in its feedback to the packets making the field, and they take it up one phase later (green). The heavier a field is, the less it moves when something bounces off it. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. None of the motion is lost.",
+        "A packet bounces off a field and publishes what it left there (red). The field's cell puts that in its feedback to the packets making the field, and they take it up one phase later (green). The heavier a field is, the less it moves when something bounces off it. Ideal: of two alike, one stops and the other goes on. Yellow bounces back off pink and sets it drifting. The field takes in exactly the energy the packet gave up.",
     ),
     e(
         PassingFew,
@@ -191,7 +191,7 @@ pub const MENU: &[Entry] = &[
         PassingPit,
         1,
         "All together, passing motion on",
-        "The same start as All together, with fields passing on what bounces off them. Compare the two. When several packets bounce off one field in the same phase, each acts as if it had the field to itself, so together they leave a little more than they had. That part is still open.",
+        "The same start as All together, with fields passing on what bounces off them. Compare the two. Each packet bounces by itself and the field alone, the same however many others do, and the field takes in the sum. No energy is made or lost on the way. Ideal: it settles, and the masses find their own heights.",
     ),
     e(
         One,
