@@ -454,3 +454,37 @@ fn density_is_too_dense_for_every_mass_alike() {
     }
     assert!(thrown(1.0, 0.25) > 0.0, "a thin one should let it through");
 }
+
+/// 25 packets let go in rows, as in the zoo's pool, for eight seconds.
+fn pool(masses: [f32; 5], mut each: impl FnMut(&Universe)) {
+    let start = |k: usize| {
+        let (row, column) = (k / 5, k % 5);
+        let x = 0.55 + column as f32 + 0.13 * (row % 2) as f32;
+        packet(masses[(k * 3) % 5], x, -0.2 + 0.5 * row as f32, 0.0, 0.0)
+    };
+    let mut u = Universe::new(passing(Physics::new(6, 6)), &(0..25).map(start).collect::<Vec<_>>());
+    for _ in 0..480 {
+        u.advance();
+        each(&u);
+    }
+}
+
+#[test]
+fn overlap_never_between_packets_of_mass_5() {
+    pool([5.0; 5], |u| u.assert_apart(0.3));
+}
+
+/// Looking only around each packet misses none that comparing them all would find.
+#[test]
+fn overlap_finds_every_pair() {
+    let mut found = 0;
+    pool([4.0, 1.0, 5.0, 2.0, 3.0], |u| {
+        let all: Vec<Packet> = u.packets().collect();
+        let near =
+            |(k, p): (usize, &Packet)| all[k + 1..].iter().filter(|q| p.position.distance(q.position) < 0.3).count();
+        let pairs: usize = all.iter().enumerate().map(near).sum();
+        assert_eq!(overlaps(all.iter().copied(), 0.3).len(), pairs);
+        found += pairs;
+    });
+    assert!(found > 0);
+}

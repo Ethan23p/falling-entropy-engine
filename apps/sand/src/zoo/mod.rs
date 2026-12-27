@@ -12,7 +12,9 @@ use std::collections::HashMap;
 
 use engine::glam::Vec2;
 use engine::{Input, Screen, Shapes, rgba};
-use v4::{Constraint, Feedback, Field, Kind, Lattice, Map, Mode, Obstruction, Outcome, Packet, Pos, STEPS};
+use v4::{
+    Constraint, Feedback, Field, Kind, Lattice, Map, Mode, Obstruction, Outcome, Overlap, Packet, Pos, STEPS, overlaps,
+};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -27,8 +29,6 @@ const BLOCKED: u32 = 0xff5a4f;
 const WIDE: f32 = 0.3;
 /// How many phases a universe still being run gets ahead per frame drawn.
 const AHEAD: usize = 3;
-/// Packets nearer than this share a spot.
-const SHARED: f32 = 0.1;
 /// How much longer than a phase's move a velocity is drawn.
 const LONGER: f32 = 2.0;
 
@@ -218,9 +218,19 @@ impl Zoo {
             let n = self.stage.notches.len();
             let phases = self.played as usize;
             self.played -= phases as f32;
-            self.notch = (self.notch + phases) % n;
-            self.stage.run_to(self.notch);
+            for _ in 0..phases {
+                if self.stage.halts && self.overlapping(self.notch) {
+                    break;
+                }
+                self.notch = (self.notch + 1) % n;
+                self.stage.run_to(self.notch);
+            }
         }
+    }
+
+    /// Whether any packets overlap in a frame.
+    fn overlapping(&self, notch: usize) -> bool {
+        self.stage.panes.iter().any(|p| !overlaps(p.frames[notch].packets(), WIDE).is_empty())
     }
 
     pub fn areas(&self, s: Screen) -> Areas {
@@ -772,7 +782,7 @@ impl Zoo {
                 for p in u.packets() {
                     self.draw_mass(shapes, a, w, p);
                 }
-                for p in sharing(u) {
+                for p in overlapping(u).iter().flat_map(|o| &o.packets) {
                     ring(shapes, at(p.position), k * WIDE * 0.62, rgba(BLOCKED, 0.9), k * 0.03);
                 }
             }
@@ -964,6 +974,20 @@ impl Zoo {
         all
     }
 
+    /// What an exhibit of many packets says about overlaps: how many there are, and the nearest one.
+    fn overlap_lines(&self) -> Option<(String, String)> {
+        use Item::*;
+        if !matches!(self.selected, Pool | TwoColors | FiveColors | ThreeCells) {
+            return None;
+        }
+        let all: Vec<Overlap> = self.shown().flat_map(|s| overlapping(&s.u)).collect();
+        let Some(nearest) = all.iter().min_by(|a, b| a.distance.total_cmp(&b.distance)) else {
+            return Some(("no packets overlap".into(), String::new()));
+        };
+        let count = if all.len() == 1 { "1 overlap".into() } else { format!("{} overlaps, the nearest:", all.len()) };
+        Some((count, nearest.to_string()))
+    }
+
     fn draw_details(&self, shapes: &mut Shapes, a: &Areas) {
         let d = a.details;
         let size = a.size;
@@ -980,6 +1004,13 @@ impl Zoo {
         line(shapes, &mut y, name, title, INK);
         for text in wrap(shapes, view(self.selected).note, size * 0.92, right - left) {
             line(shapes, &mut y, &text, size * 0.92, NOTE_INK);
+        }
+        if let Some((count, nearest)) = self.overlap_lines() {
+            // Always two lines, so that the dials below stay where they are.
+            y += size * 0.3;
+            line(shapes, &mut y, &count, size * 0.92, if nearest.is_empty() { MUTED } else { BLOCKED });
+            let small = fit(shapes, &nearest, size * 0.92, right - left);
+            line(shapes, &mut y, &nearest, small, INK);
         }
         let mut hits = self.switch_hits.borrow_mut();
         hits.clear();
@@ -1151,7 +1182,7 @@ impl Zoo {
             }
             Pool | OneColumn | TwoColors | FiveColors | ThreeCells => {
                 // Within a hundredth of a cell of where it was a quarter of a second ago.
-                let (mut all, mut still, mut shared) = (0, 0, 0);
+                let (mut all, mut still) = (0, 0);
                 for (s, pane) in shown.iter().zip(&self.stage.panes) {
                     let before = &pane.frames[self.notch.saturating_sub(15)];
                     let near = |q: &&Packet| {
@@ -1159,10 +1190,8 @@ impl Zoo {
                     };
                     all += s.u.packets().count();
                     still += if self.notch < 15 { 0 } else { s.u.packets().filter(near).count() };
-                    shared += sharing(&s.u).count();
                 }
                 row("holding still", format!("{still} of {all}"));
-                row("sharing a spot", format!("{shared} of {all}"));
             }
             Cradle => {
                 let from = &self.stage.panes[0].frames[0];
@@ -1256,10 +1285,9 @@ fn menu_rows() -> Vec<Row> {
     rows
 }
 
-/// The packets that share a spot with another.
-fn sharing(u: &Map) -> impl Iterator<Item = &Packet> {
-    let near = |p: &Packet| u.packets().filter(|q| q.position.distance(p.position) < SHARED).count() > 1;
-    u.packets().filter(move |p| near(p))
+/// The packets that overlap, as drawn.
+fn overlapping(u: &Map) -> Vec<Overlap> {
+    overlaps(u.packets().copied(), WIDE)
 }
 
 fn name(p: &Packet) -> &'static str {
@@ -1444,7 +1472,7 @@ mod tests {
                 let frames = pane.frames.iter().step_by(7);
                 frames.flat_map(|u| u.packets().map(|p| (p.mass, p.position))).collect::<Vec<_>>()
             };
-            (stage.rate, stage.panes.iter().map(packets).collect::<Vec<_>>())
+            (stage.rate, stage.halts, stage.panes.iter().map(packets).collect::<Vec<_>>())
         };
         std::thread::scope(|scope| {
             for v in MENU.iter().flat_map(|e| e.views).filter(|v| !v.dials.is_empty()) {
@@ -1462,6 +1490,20 @@ mod tests {
                 });
             }
         });
+    }
+
+    #[test]
+    fn it_stops_where_packets_overlap() {
+        let mut zoo = Zoo::default();
+        let stop = view(Item::Pool).dials.iter().position(|d| d.name == "when packets overlap").unwrap();
+        let mut picks = opening(Item::Pool);
+        picks[stop] = 1;
+        zoo.picks.insert(Item::Pool, picks);
+        zoo.select(Item::Pool);
+        for _ in 0..200 {
+            zoo.advance(0.1);
+        }
+        assert!(zoo.overlapping(zoo.notch) && (0..zoo.notch).all(|k| !zoo.overlapping(k)), "{}", zoo.notch);
     }
 
     #[test]

@@ -96,6 +96,8 @@ pub enum Set {
     Size,
     /// How fast it plays, as a share of the usual.
     Pace,
+    /// Whether it holds still where packets overlap.
+    Halt,
 }
 
 const fn d(sets: Set, name: &'static str, options: &'static [(&'static str, f32)], opens: usize) -> Dial {
@@ -122,7 +124,8 @@ const fn speed(options: &'static [(&'static str, f32)]) -> Dial {
 const NO_FRICTION: Dial = d(Set::Friction, "friction", FRICTION.options, 0);
 const FALLS: &[Dial] = &[mass(1), GRAVITY, DRAG, FRICTION];
 const ALONE: &[Dial] = &[GRAVITY, DRAG, FRICTION];
-const COLUMN: &[Dial] = &[DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
+const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("stop there", 1.0)], 0);
+const COLUMN: &[Dial] = &[HALT, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
 
 /// The options picked for a view's dials, in order.
 pub struct Picked<'a> {
@@ -174,10 +177,11 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             Pool,
             "",
-            "Every rule at once. What to look for: do they all come to rest, and does each have room of its own? A red ring marks packets that share a spot.",
+            "Every rule at once. What to look for: do they all come to rest, and does each have room of its own? A red ring marks packets that overlap.",
             &[
                 d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
                 DENSE,
+                HALT,
                 TRANSFER,
                 d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
                 d(Set::Floor, "floor", &[("points", 0.0), ("flat", 1.0)], 0),
@@ -438,6 +442,8 @@ pub struct Stage {
     pub cell: usize,
     /// How fast a play field runs, in phases per second.
     pub rate: f32,
+    /// Whether it holds still where packets overlap.
+    pub halts: bool,
     /// The latest of a universe still being run, a few phases at a time.
     pub ahead: Option<Universe>,
 }
@@ -549,7 +555,13 @@ fn columns(rows: usize, starts: &[(&'static str, Vec<Packet>)], on: &Picked) -> 
     };
     let most = Pos::new((starts.len() - 1) as f32 * apart + 0.7, rows as f32 - 0.4);
     let least = Pos::new(-0.7, if starts[0].0.is_empty() { -0.6 } else { -0.85 });
-    Stage { panes: starts.iter().enumerate().map(pane).collect(), least, most, ..play(physics, &[]) }
+    Stage {
+        panes: starts.iter().enumerate().map(pane).collect(),
+        least,
+        most,
+        halts: on.find(Set::Halt) == Some(1.0),
+        ..play(physics, &[])
+    }
 }
 
 /// Packets of these masses one above the other, spaced apart, from the top of a column.
@@ -624,7 +636,7 @@ fn pool(on: &Picked) -> Stage {
     }
     let mut s = stage(physics, &[], 0);
     s.panes[0].frames = vec![seen(&u)];
-    Stage { notches: vec![""; PLAYED], live: true, opens: 0, ahead: Some(u), ..s }
+    Stage { notches: vec![""; PLAYED], live: true, opens: 0, ahead: Some(u), halts: on.on(Set::Halt), ..s }
 }
 
 fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
@@ -639,6 +651,7 @@ fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
         most,
         cell,
         rate: RATE,
+        halts: false,
         ahead: None,
     }
 }

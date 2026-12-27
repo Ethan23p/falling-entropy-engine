@@ -10,6 +10,7 @@
 //! - `cell`: the environment, and its update, worked out from itself and its neighbours alone.
 //! - `universe`: every cell, and which ones are neighbours.
 //! - `map`: the whole of it positioned on the play field, for looking at from outside.
+//! - `overlap`: which packets overlap, by position, for whoever looks from outside.
 //!
 //! A packet publishes where it means to go; the cells around it answer with the hard constraints on
 //! the way there and the impulses their fields impose; the packet decides.
@@ -22,6 +23,7 @@
 mod cell;
 mod field;
 mod map;
+mod overlap;
 mod packet;
 mod physics;
 mod pos;
@@ -30,6 +32,7 @@ mod universe;
 pub use cell::{Body, Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Slide, Step};
 pub use field::{Field, Kind, Mode};
 pub use map::{Map, Placed};
+pub use overlap::{Overlap, overlaps};
 pub use packet::{Bounce, Impact, Locale, Outcome, Packet};
 pub use physics::{Constants, Lattice, Physics, ROW, Space};
 pub use pos::Pos;
