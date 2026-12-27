@@ -141,16 +141,16 @@ impl Space {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Physics {
     pub space: Space,
-    /// The slope of the gravity field, one value for the whole universe. It is what a unit of mass
-    /// gains by being one cell separation lower, on the scale density is measured on.
+    /// The gravity field's one value: the velocity it gives a packet each phase, downward.
     pub gravity: f32,
-    /// How much of a unit of time a phase is.
-    pub pace: f32,
-    /// The share of its velocity a packet burns by moving for a phase through a local density of 1.
+    /// How dense is too dense: the local density a packet can't climb past, per unit of its mass.
+    pub dense: f32,
+    /// The efficiency of movement: the share of its velocity a packet burns by moving, each phase.
     pub drag: f32,
-    /// The share of its velocity into something that a packet burns by deflecting off it.
+    /// The efficiency of transfer between entities: the share of its velocity into something that
+    /// a packet burns by deflecting off it.
     pub friction: f32,
-    /// The dead zone: a packet slower than this comes to rest.
+    /// The dead zone, per unit of mass: a packet slower than this comes to rest.
     pub contentment: f32,
 }
 
@@ -160,6 +160,11 @@ impl Physics {
     }
 
     pub fn of(space: Space) -> Physics {
-        Physics { space, gravity: 0.2, pace: 0.13, drag: 0.7, friction: 0.5, contentment: 0.0015 }
+        Physics { space, gravity: 0.0033, dense: 0.6, drag: 0.005, friction: 0.4, contentment: 0.0005 }
+    }
+
+    /// The local density a packet of `mass` can't climb past.
+    pub fn limit(&self, mass: f32) -> f32 {
+        self.dense * mass
     }
 }
