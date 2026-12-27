@@ -77,7 +77,7 @@ pub const MENU: &[Entry] = &[
         Regions,
         0,
         "Cells and their regions",
-        "Each hexagon is a cell's region. A cell holds the packets inside it, and lights up while it does. When a packet crosses a side, its cell hands it to the neighbor there. A cell knows only itself and its neighbors.",
+        "Each hexagon is a cell's region. A cell holds the packets inside it, and lights up while it does. Each cell reads only its neighbors and itself, and caches the packets that are in its own region.",
     ),
     e(
         Value,
@@ -217,7 +217,7 @@ pub const MENU: &[Entry] = &[
         CellCached,
         1,
         "Cached packets",
-        "The packets in the cell's region. When one crosses a side, this cell hands it to the neighbour there, which caches it: each packet is always held by exactly one cell.",
+        "The packets in the cell's region. Every cell reads what its neighbours publish and caches what is in its own region: each packet is always held by exactly one cell.",
     ),
     e(
         CellFeedback,
@@ -235,7 +235,7 @@ pub const MENU: &[Entry] = &[
         Update,
         0,
         "Cell update",
-        "One update, a step per notch. Update the packets in the region and hand on those that left; cache those handed here; publish new feedback; update the fields. Each step reads only what neighbours have published.",
+        "One update, a step per notch. Update the cached packets and publish them; cache those that are now in the region; publish new feedback; update the fields. Each step reads only what neighbours have published.",
     ),
     e(
         Modes,

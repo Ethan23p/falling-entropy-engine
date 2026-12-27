@@ -8,9 +8,9 @@ use std::cmp::Ordering;
 /// the same thing whether or not a neighbour is a step ahead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Update the packets in the region from their feedback, and publish them.
+    /// Update the cached packets from their feedback, and publish them.
     Packets,
-    /// Take up the packets handed to this cell, and name the cells that answer each.
+    /// Cache the packets in the region, whichever neighbour published them.
     Cache,
     /// Publish new feedback for each packet in the cell's field.
     Feedback,
@@ -32,7 +32,8 @@ pub struct Cell {
     pub cached: Vec<Packet>,
     /// Published feedback, one entry per packet in the cell's field.
     pub feedback: Vec<Feedback>,
-    /// The packets it just updated, each handed to the cell it moved into.
+    /// The packets it just updated, wherever they are now. The cells whose regions they are in
+    /// cache them.
     pub moved: Vec<Packet>,
 }
 
@@ -81,35 +82,39 @@ impl Cell {
 
     /// The first state of a cell that packets were just placed in.
     pub fn settle_in(&self, neighbours: &[&Cell]) -> Cell {
-        let cached = self.cached.iter().map(|p| self.take_up(p, neighbours)).collect();
+        let cached = self.cached.iter().map(|p| self.around(p, neighbours)).collect();
         Cell { cached, ..self.clone() }.update_fields()
     }
 
-    /// Resolves each packet in the region from its feedback, and hands it to the cell it moves
-    /// into: this one, or the neighbour across the side it crossed.
+    /// Resolves each packet in the region from its feedback, and publishes its new state, wherever
+    /// that puts it.
     fn update_packets(&self, neighbours: &[&Cell], constants: &Constants) -> Cell {
         let resolve = |p: &Packet| {
             let from = |at: Pos| self.and(neighbours).find(|c| c.position == at);
             let answer = |c: &'_ Cell| c.feedback.iter().find(|f| f.packet == *p).cloned();
             let feedback: Vec<Feedback> = p.locale.cells().filter_map(from).filter_map(answer).collect();
-            let mut next = p.resolve(&feedback.iter().collect::<Vec<_>>(), constants);
-            let nearest = self.and(neighbours).map(|c| c.position).min_by(|a, b| nearer(next.position, a, b));
-            next.locale = Locale([nearest, None, None]);
-            next
+            p.resolve(&feedback.iter().collect::<Vec<_>>(), constants)
         };
         Cell { moved: self.cached.iter().map(resolve).collect(), ..self.clone() }
     }
 
-    /// Takes up the packets handed to this cell, by itself or by a neighbour. Each was handed to one
-    /// cell, so one cell caches it.
+    /// Caches the packets positioned in this cell's region, out of what it and its neighbours
+    /// published. Every cell reads the same published positions, so the one a packet left stops
+    /// caching it in the same phase that the one it entered starts.
     fn cache_packets(&self, neighbours: &[&Cell]) -> Cell {
-        let handed = self.and(neighbours).flat_map(|c| &c.moved);
-        let mine = handed.filter(|p| p.locale.holder() == Some(self.position));
-        Cell { cached: mine.map(|p| self.take_up(p, neighbours)).collect(), ..self.clone() }
+        let published = self.and(neighbours).flat_map(|c| &c.moved);
+        let mine = published.filter(|p| self.caches(neighbours, p.position));
+        Cell { cached: mine.map(|p| self.around(p, neighbours)).collect(), ..self.clone() }
     }
 
-    /// Names a packet's locale: this cell and the two neighbours around the packet with it.
-    fn take_up(&self, p: &Packet, neighbours: &[&Cell]) -> Packet {
+    /// Whether `p` is in this cell's region and no neighbour's: on a side they share, one of them
+    /// has it.
+    fn caches(&self, neighbours: &[&Cell], p: Pos) -> bool {
+        neighbours.iter().all(|n| nearer(p, &self.position, &n.position).is_lt())
+    }
+
+    /// The packet with its locale: this cell and the two neighbours around the packet with it.
+    fn around(&self, p: &Packet, neighbours: &[&Cell]) -> Packet {
         let mut near: Vec<Pos> = neighbours.iter().map(|c| c.position).collect();
         near.sort_by(|a, b| nearer(p.position, a, b));
         let second = near.first().copied();
