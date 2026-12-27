@@ -2,7 +2,7 @@
 //! rules are in `cell`. Where a cell sits is known here, never there.
 
 use crate::cell::{Cell, Feedback, Neighbour, STEPS};
-use crate::{Map, Packet, Physics, Pos};
+use crate::{Field, Map, Packet, Physics, Pos};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Universe {
@@ -27,9 +27,33 @@ impl Universe {
             u.cells[i].cached.push(p);
         }
         u.cells = (0..u.cells.len()).map(|i| u.cells[i].settle_in(&u.neighbours(i))).collect();
-        u.cells =
-            (0..u.cells.len()).map(|i| u.cells[i].publish_feedback(&u.neighbours(i), &physics.constants)).collect();
+        u.answer_again();
         u
+    }
+
+    /// Lays a straight surface across the play field through `point`, with `out` the way into it. It is
+    /// a boundary field like those of the edge, and each cell gets its own, from where it sits.
+    pub fn lay(&mut self, point: Pos, out: Pos) {
+        for i in 0..self.cells.len() {
+            let origin = point - self.physics.space.spot(i);
+            self.cells[i].fields.push(Field { value: 1.0, origin, ..Field::boundary(out.unit()) });
+        }
+        self.answer_again();
+    }
+
+    /// Takes away the surface laid last.
+    pub fn lift(&mut self) {
+        for cell in &mut self.cells {
+            cell.fields.pop();
+        }
+        self.answer_again();
+    }
+
+    /// Every cell answers its packets again, by the fields it has now.
+    fn answer_again(&mut self) {
+        let constants = &self.physics.constants;
+        self.cells =
+            (0..self.cells.len()).map(|i| self.cells[i].publish_feedback(&self.neighbours(i), constants)).collect();
     }
 
     /// What cell `i` can read besides itself: each neighbour, and the way there.

@@ -24,6 +24,8 @@ const MARK: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Momentum,
+    Floorless,
+    Slant,
     Regions,
     Value,
     Origin,
@@ -79,6 +81,18 @@ pub const MENU: &[Entry] = &[
         0,
         "Momentum",
         "Velocity moves in two ways. Traveling changes the packet's position. Turning changes the velocity itself, straight through the center, and no position shows it. Both cost energy. Height + held + traveling + turning always adds up to the same, and the blue ends level with the packet. At rest it travels nowhere, but gravity keeps turning it down and the boundary up.",
+    ),
+    e(
+        Floorless,
+        1,
+        "Resting, then the floor goes",
+        "One packet comes to rest on a surface. Even at rest it means to go down, each phase. At 4.5 seconds the surface is gone. Ideal: it falls at once.",
+    ),
+    e(
+        Slant,
+        1,
+        "A slanted surface",
+        "The same formula, off a surface at an angle. The surface turns around only the part of the velocity heading into it (red), so gravity's pull ends up as movement along it. Ideal: it hops lower and lower, runs downhill, and comes to rest at the bottom. Open: the lower one waits, because a packet stops where it meets a surface, even while its velocity along it builds up.",
     ),
     e(
         Regions,
@@ -280,7 +294,7 @@ pub const MENU: &[Entry] = &[
 /// Where an experiment comes from in Ethan's own words.
 pub fn source(item: Item) -> Option<&'static str> {
     let text = match item {
-        Momentum => "your messages here, Dec 27",
+        Momentum | Floorless | Slant => "your messages here, Dec 27",
         Regions => "board, a cell's live state: cached packets",
         Value => "board, local density: sum of each packets' mass",
         Origin => "board, local density: find center of mass (origin)",
@@ -369,6 +383,28 @@ fn run(physics: Physics, packets: &[Packet], n: usize) -> Vec<Universe> {
     }
     frames
 }
+
+/// A straight surface across a play field: a point on it, and how far it slants, in degrees.
+type Surface = (Pos, f32);
+
+/// The same with one packet and a surface laid across the field, gone from phase `until` on.
+fn run_on(physics: Physics, start: Packet, (point, slant): Surface, until: usize) -> Vec<Universe> {
+    let mut u = Universe::new(physics.with(|c| c.contentment = 0.0), &[mark(start)]);
+    let (across, down) = slant.to_radians().sin_cos();
+    u.lay(point, Pos::new(-across, down));
+    let mut frames = vec![u.clone()];
+    for n in 1..PLAYED {
+        u.advance();
+        if n == until {
+            u.lift();
+        }
+        frames.push(u.clone());
+    }
+    frames
+}
+
+/// The phase in which the floor goes.
+pub const GOES: usize = (RATE * 4.5) as usize;
 
 /// Columns of `rows` cells side by side, with set starts, running everything.
 fn columns(rows: usize, starts: &[(&'static str, Vec<Packet>)]) -> Stage {
@@ -545,6 +581,19 @@ pub fn build(item: Item) -> Stage {
             let panes = vec![Pane { frames: run(physics, &packets, PLAYED), offset: Pos::default(), caption: "" }];
             Stage { panes, most: Pos::new(4.7, s.most.y + 1.6), ..s }
         }
+        Floorless => {
+            let mut s = columns(6, &[("", stacked(&[CYAN]))]);
+            let physics = s.panes[0].frames[0].physics;
+            s.panes[0].frames = run_on(physics, packet(CYAN, 0.0, 0.0), (Pos::new(0.0, 2.2), 0.0), GOES);
+            s
+        }
+        Slant => {
+            let (steep, gentle) = (Physics::new(7, 5), Physics::new(7, 3));
+            let mut s = both(("steep", steep, &[]), ("gentle, starting at rest on it", gentle, &[]));
+            s.panes[0].frames = run_on(steep, packet(CYAN, 0.3, 0.0), (Pos::new(0.0, 0.7), 30.0), PLAYED);
+            s.panes[1].frames = run_on(gentle, packet(CYAN, 0.3, 0.7528), (Pos::new(0.0, 0.7), 10.0), PLAYED);
+            s
+        }
         One => columns(7, &[("", stacked(&[CYAN]))]),
         ManyColors => columns(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))]),
         TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))]),
@@ -625,6 +674,14 @@ mod tests {
         assert!((0..PLAYED).all(|k| end(&stage.panes[0], k).position.x < 3.0));
         let passed = end(&stage.panes[1], 300);
         assert!(passed.position.x > 4.0 && passed.velocity().x > 0.0 && passed.velocity().y == 0.0, "{passed:?}");
+    }
+
+    #[test]
+    fn exhibits_the_packet_rests_until_the_floor_goes_and_falls_at_once() {
+        let stage = build(Item::Floorless);
+        let y = |k: usize| stage.panes[0].frames[k].packets().next().unwrap().position.y;
+        assert!((GOES - 60..=GOES).all(|k| (y(k) - 2.2).abs() < 1e-3), "{}", y(GOES));
+        assert!((GOES..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
     }
 
     /// Most of the time some cell holds two, so that the sum and the center of mass show.

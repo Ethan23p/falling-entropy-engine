@@ -49,7 +49,9 @@ fn layers(item: Item) -> Layers {
         Cell | CellPosition | CellFields | PositionField | CellFeedback => Layers { cell: true, ..PLAIN },
         CellPhase | CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
-        _ if source(item).is_some() => Layers { held: true, fields: !matches!(item, Regions | Momentum), ..PLAIN },
+        _ if source(item).is_some() => {
+            Layers { held: true, fields: !matches!(item, Regions | Momentum | Floorless | Slant), ..PLAIN }
+        }
         _ => PLAIN,
     }
 }
@@ -353,6 +355,17 @@ impl Zoo {
                 overlay::line(shapes, at(middle - along), at(middle + along), k * wide, rgba(ink, 0.9));
             }
         }
+        // Any surface laid across it: every cell has the same line, so the first one's will do.
+        let (least, most) = u.physics.space.extent();
+        for f in u.cells[0].fields.iter().filter(|f| f.kind == Kind::Boundary && f.value == 1.0) {
+            let way = Pos::new(f.rises.y, -f.rises.x);
+            let reach = |edge: f32, from: f32, step: f32| if step == 0.0 { f32::NAN } else { (edge - from) / step };
+            // From where it comes onto the play field to where it leaves.
+            let (x, y) = (|e| reach(e, f.origin.x, way.x), |e| reach(e, f.origin.y, way.y));
+            let from = x(least.x).min(x(most.x)).max(y(least.y).min(y(most.y)));
+            let to = x(least.x).max(x(most.x)).min(y(least.y).max(y(most.y)));
+            overlay::line(shapes, at(f.origin + way * from), at(f.origin + way * to), k * 0.05, rgba(BLOCKED, 0.9));
+        }
         if l.cell {
             hex_outline(shapes, at(u.cells[self.stage.cell].position), k, k * 0.035, rgba(CELL, 1.0));
         }
@@ -423,6 +436,16 @@ impl Zoo {
                     let size = Vec2::new(a.scale * step * 0.8, a.scale * 0.015);
                     shapes.rect(a.px(q + w.offset), size, rgba(BLOCKED, 0.8)).rotate(-0.8);
                 }
+            }
+        }
+    }
+
+    /// Everywhere the subject has been.
+    fn draw_path(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        let Some(pane) = self.stage.panes.iter().find(|p| p.offset == w.offset) else { return };
+        for u in pane.frames[..=self.notch].iter().step_by(4) {
+            for p in u.packets().filter(is_subject) {
+                shapes.circle(a.px(p.position + w.offset), a.scale * 0.03, rgba(p.colour, 0.55));
             }
         }
     }
@@ -639,6 +662,14 @@ impl Zoo {
             Momentum => {
                 self.draw_exchange(shapes, a, w);
                 self.draw_books(shapes, a);
+            }
+            Floorless | Slant => {
+                self.draw_path(shapes, a, w);
+                self.draw_stopped(shapes, a, w);
+                if let Some(p) = &w.subject {
+                    let to = p.position + p.velocity() * 8.0;
+                    overlay::arrow(shapes, at(p.position), at(to), k * 0.04, rgba(VELOCITY, 1.0));
+                }
             }
             Walls => self.draw_stopped(shapes, a, w),
             Dense | ByMass => {
@@ -1098,6 +1129,20 @@ impl Zoo {
                 row("energy is counted in", "what gravity gives over one cell of falling".into());
                 row("velocity is counted in", "what gravity adds in one phase".into());
                 row("my placeholders", format!("drag {}, friction {}", p.constants.drag, num(p.constants.friction)));
+            }
+            Floorless | Slant => {
+                let one = 1.0 / p.constants.gravity;
+                each(&mut row, &|_, q| {
+                    let v = q.velocity() * one;
+                    let (across, down) =
+                        (if v.x < 0.0 { "left" } else { "right" }, if v.y < 0.0 { "up" } else { "down" });
+                    format!("velocity {:.1} {down}, {:.1} {across}", v.y.abs(), v.x.abs())
+                });
+                each(&mut row, &|_, q| {
+                    let way = q.intention - q.position;
+                    format!("means to go {:.4} {}", way.y.abs(), if way.y > 0.0 { "down" } else { "up" })
+                });
+                row("velocity is counted in", "what gravity adds in one phase".into());
             }
             One => {
                 for q in u.packets() {
