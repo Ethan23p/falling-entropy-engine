@@ -218,7 +218,7 @@ impl Cell {
         let mine = |c: &Constraint| self.holds(c.point);
         let mut constraints: Vec<Constraint> =
             self.fields.iter().filter_map(|f| boundary(f, packet)).filter(mine).collect();
-        constraints.extend(self.too_dense(neighbours, packet, constants));
+        constraints.extend(self.too_dense(neighbours, packet, packet, constants));
         let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
         let impulses =
             gravity.map(|f| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) }).collect();
@@ -239,7 +239,7 @@ impl Cell {
                 theirs.collect::<Vec<_>>()
             };
             let sides = self.and(neighbours).flat_map(|n| read(&n));
-            let all = sides.chain(self.too_dense(neighbours, leg, constants));
+            let all = sides.chain(self.too_dense(neighbours, packet, leg, constants));
             first_met(all.filter(|c| c.toward.dot(way) > least))
         };
         let stopped = met(packet, 0.0);
@@ -255,41 +255,50 @@ impl Cell {
         Some(Slide { to: next.first().map_or(leg.intention, |c| c.point), stopped: next })
     }
 
-    /// Where the packet's trajectory would climb past the local density that is too dense, by the fields of
-    /// its locale that this cell can read: one constraint for each of them that rises there. Going
-    /// down the gradient is always open.
-    fn too_dense(&self, neighbours: &[Neighbour], packet: &Packet, constants: &Constants) -> Vec<Constraint> {
-        let path = packet.intention - packet.position;
-        let read = |way: Pos| self.read(neighbours, way).map(|c| (way, c.density().shifted(way)));
+    /// Where the packet's trajectory `leg` would enter, or go deeper into, somewhere too dense, by the
+    /// fields of its locale that this cell can read. Each field that is part of it there refuses the
+    /// way toward its own origin; the way out is always open. A packet meets the others' density: its
+    /// own mass is left out.
+    fn too_dense(
+        &self,
+        neighbours: &[Neighbour],
+        packet: &Packet,
+        leg: &Packet,
+        constants: &Constants,
+    ) -> Vec<Constraint> {
+        let path = leg.intention - leg.position;
+        // The fields a cell reads here are a phase old, so its mass is in them where it was then.
+        let was = packet.position - packet.outcome.covered;
+        let home = packet.locale.cells().min_by(|a, b| nearer(was, a, b));
+        let others = |way: Pos, field: Field| if home == Some(way) { field.without(packet.mass, was) } else { field };
+        let read = |way: Pos| self.read(neighbours, way).map(|c| (way, others(way, c.density().shifted(way))));
         let known: Vec<(Pos, Field)> = packet.locale.cells().filter_map(read).collect();
         let density = |t: f32| {
-            let at = packet.position + path * t;
+            let at = leg.position + path * t;
             known.iter().map(|(_, field)| field.at(at).max(0.0)).sum::<f32>() / 3.0
         };
         let limit = constants.dense;
-        let mut before = (0.0, density(0.0));
-        for k in 1..=LOOKS {
-            let here = (k as f32 / LOOKS as f32, density(k as f32 / LOOKS as f32));
-            if here.1 > limit && here.1 > before.1 + 1e-6 {
-                let (mut clear, mut blocked) = (before.0, here.0);
-                for _ in 0..if before.1 <= limit { 12 } else { 0 } {
-                    let mid = (clear + blocked) * 0.5;
-                    if density(mid) > limit { blocked = mid } else { clear = mid }
-                }
-                let point = packet.position + path * clear;
-                let rises = |&(cell, field): &(Pos, Field)| {
-                    let toward = (field.origin - point).unit();
-                    let rising = field.at(point + path * (blocked - clear)) > 0.0 && toward.dot(path) > 0.0;
-                    rising.then_some(Constraint {
-                        obstruction: Obstruction::Density(cell),
-                        point,
-                        toward,
-                        along: clear,
-                    })
-                };
-                return known.iter().filter_map(rises).collect();
+        let looks = (0..=LOOKS).map(|k| k as f32 / LOOKS as f32);
+        for (before, here) in looks.clone().zip(looks.skip(1)) {
+            if density(here) <= limit {
+                continue;
             }
-            before = here;
+            // Where it starts being too dense, or right away if it already is.
+            let (mut clear, mut blocked) = (before, here);
+            for _ in 0..if density(before) <= limit { 12 } else { 0 } {
+                let mid = (clear + blocked) * 0.5;
+                if density(mid) > limit { blocked = mid } else { clear = mid }
+            }
+            let point = leg.position + path * clear;
+            let refuses = |&(cell, field): &(Pos, Field)| {
+                let toward = (field.origin - point).unit();
+                let ahead = field.at(point + path * (blocked - clear)) > 0.0 && toward.dot(path) > 0.0;
+                ahead.then_some(Constraint { obstruction: Obstruction::Density(cell), point, toward, along: clear })
+            };
+            let all: Vec<Constraint> = known.iter().filter_map(refuses).collect();
+            if !all.is_empty() {
+                return all;
+            }
         }
         Vec::new()
     }

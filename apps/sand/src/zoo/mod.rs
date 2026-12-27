@@ -481,7 +481,7 @@ impl Zoo {
         disc.outline(k * if subject { 0.035 } else { 0.015 }, rgba(if subject { INK } else { BACKDROP }, alpha));
     }
 
-    /// Hatches where it is too dense: no packet can climb past there.
+    /// Hatches where it is too dense for the outlined packet to go farther in.
     fn draw_too_dense(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let (least, most) = w.u.physics.space.extent();
         let limit = w.u.physics.constants.dense;
@@ -490,7 +490,8 @@ impl Zoo {
         for iy in 0..count(most.y - least.y) {
             for ix in 0..count(most.x - least.x) {
                 let q = least + Pos::new(ix as f32 + 0.5, iy as f32 + 0.5) * step;
-                if w.u.local_density(q) > limit {
+                let met = w.subject.as_ref().map_or_else(|| w.u.local_density(q), |p| w.u.density_met(p, q));
+                if met > limit {
                     let size = Vec2::new(a.scale * step * 0.8, a.scale * 0.015);
                     shapes.rect(a.px(q + w.offset), size, rgba(BLOCKED, 0.8)).rotate(-0.8);
                 }
@@ -634,22 +635,6 @@ impl Zoo {
         }
         line(shapes, Pos::new(left, zero), Pos::new(right, zero), MUTED);
 
-        // At rest it travels nowhere and still turns each phase, far too little to see above: magnified.
-        const SWINGS: usize = 4;
-        let last = &all[(self.notch + 1).saturating_sub(SWINGS)..=self.notch];
-        if last.len() == SWINGS && last.iter().all(|b| b.last.turned > 0.0) {
-            let (from, middle, tall, step) = (left + 2.1, foot, 0.4, 0.2);
-            title(shapes, from, middle - 0.36, "at rest, magnified", INK);
-            let swings = last.iter().flat_map(|b| [(b.arrived, PULL), (b.speed, BLOCKED)]).enumerate();
-            let mut before = None;
-            for (n, (speed, color)) in swings {
-                let to = a.px(Pos::new(from + step * n as f32, middle + speed * tall));
-                if let Some(before) = before {
-                    overlay::line(shapes, before, to, k * 0.03, rgba(color, 1.0));
-                }
-                before = Some(to);
-            }
-        }
         for (from, to) in [(0.0, floor), (top, foot)] {
             line(shapes, Pos::new(x(self.notch), from), Pos::new(x(self.notch), to), INK);
         }
@@ -666,9 +651,7 @@ impl Zoo {
             let o = p.outcome;
             so_far.held = p.held() * one;
             so_far.moved += o.moving * one;
-            // What gravity gives to turn it where it stands is spent on that at once, and no part of its
-            // height.
-            so_far.turning += (o.turning + o.dropped - o.turned) * one;
+            so_far.turning += (o.turning + o.dropped) * one;
             so_far.height = u.physics.space.extent().1.y - p.position.y;
             so_far.down += o.covered.y.max(0.0);
             so_far.up += (-o.covered.y).max(0.0);
@@ -1131,9 +1114,6 @@ impl Zoo {
                     y => format!("{}, so gravity {} as much", way(y), if y > 0.0 { "gives" } else { "takes back" }),
                 };
                 row("this phase it traveled", traveled);
-                if b.last.turned > 0.0 {
-                    row("", format!("gravity still turns it, and gives {} for that", small(b.last.turned * b.one)));
-                }
                 row("", format!("travel costs {}", small(b.last.moving * b.one)));
                 row("", format!("changing velocity costs {}", small(b.last.turning * b.one)));
                 row("so far", format!("{:.2} down - {:.2} up = {:.2} lower", b.down, b.up, b.down - b.up));
@@ -1216,7 +1196,7 @@ impl Zoo {
             }
             Dense => {
                 each(&mut row, &|s, q| {
-                    let (here, limit) = (s.u.local_density(q.position), s.u.physics.constants.dense);
+                    let (here, limit) = (s.u.density_met(q, q.position), s.u.physics.constants.dense);
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
@@ -1414,9 +1394,9 @@ fn label(shapes: &mut Shapes, left: Vec2, size: f32, text: &str, ink: u32) {
     shapes.text(left + Vec2::new(w * 0.5, 0.0), size, text, rgba(ink, 1.0));
 }
 
-/// The size, up to `size`, at which `text` fits in `width`.
+/// The size, up to `size`, at which `text` fits in `width`. No text has no width to go by.
 fn fit(shapes: &Shapes, text: &str, size: f32, width: f32) -> f32 {
-    size * (width / shapes.text_width(size, text)).min(1.0)
+    size * (width / shapes.text_width(size, text).max(1e-3)).min(1.0)
 }
 
 fn wrap(shapes: &Shapes, text: &str, size: f32, width: f32) -> Vec<String> {
@@ -1495,9 +1475,11 @@ mod tests {
     #[test]
     fn it_stops_where_packets_overlap() {
         let mut zoo = Zoo::default();
-        let stop = view(Item::Pool).dials.iter().position(|d| d.name == "when packets overlap").unwrap();
+        let dial = |name: &str| view(Item::Pool).dials.iter().position(|d| d.name == name).unwrap();
+        let (stop, dense) = (dial("when packets overlap"), dial("too dense above"));
         let mut picks = opening(Item::Pool);
-        picks[stop] = 1;
+        // Dense enough to pass for some to overlap.
+        (picks[stop], picks[dense]) = (1, view(Item::Pool).dials[dense].options.len() - 1);
         zoo.picks.insert(Item::Pool, picks);
         zoo.select(Item::Pool);
         for _ in 0..200 {
