@@ -21,7 +21,7 @@ pub enum Mode {
 pub enum Kind {
     /// How much mass is in the cell's region, and where it's centered.
     Density,
-    /// Rises upward; packets are pulled down its slope.
+    /// Rises upward, the same everywhere; lower is better, in proportion to a packet's mass.
     Gravity,
     /// Grown where a neighbour is missing: rises to 1 at the play field's edge.
     Boundary,

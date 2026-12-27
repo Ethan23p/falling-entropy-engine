@@ -1,132 +1,78 @@
 //! Packets, the physics bodies: matter with a position of its own, moving between fields.
 
-use crate::cell::{Constraint, Feedback, Ledger, Obstruction, Press};
-use crate::{Physics, Pos, TRAVEL};
+use crate::cell::Feedback;
+use crate::{Field, Kind, Physics, Pos};
+
+/// How far from itself a packet weighs up places to be, in cell separations: its locale's cells
+/// answer for that much.
+const SIGHT: f32 = 1.0;
+/// The places it weighs up: this many ways, at each of these shares of `SIGHT`.
+const WAYS: usize = 24;
+const NEAR: [f32; 12] = [0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Packet {
     /// Matter is mass alone.
     pub mass: f32,
     pub position: Pos,
-    /// A vector, like a joystick: magnitude and directionality.
+    /// The move it made in its last phase.
     pub velocity: Pos,
-    /// Where it means to be next phase.
+    /// Where it was heading when it made that move.
     pub intention: Pos,
-    /// Free-flowing, like heat: what the packet has burned.
-    pub energy: f32,
     pub phase: u32,
     /// For telling packets apart, nothing else.
     pub colour: u32,
 }
 
-/// Everything a packet worked out from its feedback, in the order it worked it out.
-#[derive(Clone, Debug)]
-pub struct Resolved {
-    /// The hard constraints that stopped it: every one that holds at the first point along its
-    /// trajectory where any does.
-    pub constraints: Vec<Constraint>,
-    /// Its impulses, added up.
-    pub impulse: Pos,
-    /// Its velocity off the constraint, before the impulses.
-    pub deflected: Pos,
-    /// Did it come to rest in its dead zone?
-    pub content: bool,
-    pub packet: Packet,
-    /// What it pressed into the density fields that stopped it.
-    pub presses: Vec<Press>,
-    pub ledger: Ledger,
+impl Packet {
+    /// A packet at rest.
+    pub fn new(mass: f32, position: Pos, colour: u32) -> Packet {
+        Packet { mass, position, velocity: Pos::default(), intention: position, phase: 0, colour }
+    }
+
+    /// The loss of being at `p`, by what its cells tell it: the local density there, plus its own
+    /// mass times how high that is. Every cell signals the same gravity, so it counts once.
+    pub fn loss(&self, p: Pos, feedback: &[&Feedback]) -> f32 {
+        let (density, height) = self.loss_parts(p, feedback);
+        density + height
+    }
+
+    /// The two parts of the loss at `p`: density's and gravity's.
+    pub fn loss_parts(&self, p: Pos, feedback: &[&Feedback]) -> (f32, f32) {
+        let of = |kind| fields(feedback).filter(move |f: &&Field| f.kind == kind);
+        let density = of(Kind::Density).map(|f| f.at(p).max(0.0)).sum::<f32>() / 3.0;
+        let height = of(Kind::Gravity).next().map_or(0.0, |f| f.slope * (p - self.position).dot(f.rises));
+        (density, self.mass * height)
+    }
+
+    /// The packet's part of its cell's update: of the places around it, it heads for the one with
+    /// the least loss, a stride at a time. Where it is already the best place, it stays.
+    pub fn resolve(&self, feedback: &[&Feedback], physics: &Physics) -> Packet {
+        let mut best = (self.loss(self.position, feedback) - 1e-5, self.position);
+        for near in NEAR {
+            for k in 0..WAYS {
+                let (y, x) = (k as f32 / WAYS as f32 * std::f32::consts::TAU).sin_cos();
+                let place = inside(self.position + Pos::new(x, y) * (near * SIGHT), feedback);
+                let loss = self.loss(place, feedback);
+                if loss < best.0 {
+                    best = (loss, place);
+                }
+            }
+        }
+        let intention = best.1;
+        let velocity = (intention - self.position).at_most(physics.stride);
+        Packet { position: self.position + velocity, velocity, intention, phase: self.phase + 1, ..*self }
+    }
 }
 
-impl Packet {
-    /// A packet at `position`, meaning to move by all its velocity.
-    pub fn new(mass: f32, position: Pos, velocity: Pos, colour: u32) -> Packet {
-        let intention = position + velocity.at_most(TRAVEL);
-        Packet { mass, position, velocity, intention, energy: 0.0, phase: 0, colour }
+fn fields<'a>(feedback: &'a [&Feedback]) -> impl Iterator<Item = &'a Field> {
+    feedback.iter().flat_map(|f| &f.fields)
+}
+
+/// `p`, held to where every boundary field reads 1 at most: the hard constraint.
+fn inside(mut p: Pos, feedback: &[&Feedback]) -> Pos {
+    for f in fields(feedback).filter(|f| f.kind == Kind::Boundary) {
+        p -= f.rises * ((f.at(p) - 1.0).max(0.0) / f.slope);
     }
-
-    pub fn momentum(&self) -> Pos {
-        self.velocity * self.mass
-    }
-
-    /// Its intended trajectory.
-    pub fn trajectory(&self) -> Pos {
-        self.intention - self.position
-    }
-
-    /// The packet's part of its cell's update. It moves along its intention as far as its hard
-    /// constraints allow, deflects off the one that stopped it, takes up its impulses, and settles
-    /// on its next intention. Every move was checked by the cells before it is made: an impulse
-    /// changes the next intention, never the move being made.
-    pub fn resolve(&self, feedback: &[&Feedback], physics: &Physics) -> Resolved {
-        let mut ledger = Ledger::default();
-
-        // Set hard constraints: every cell's counts the same, and the packet goes no farther than
-        // the first point where one holds. Several can hold there, as in a corner; one that several
-        // cells report is still one.
-        let all = || feedback.iter().flat_map(|f| &f.constraints);
-        let first = all().map(|c| c.along).fold(f32::INFINITY, f32::min);
-        let mut constraints: Vec<Constraint> = Vec::new();
-        for c in all().filter(|c| c.along <= first + 1e-4) {
-            let same = |o: &Constraint| o.obstruction == c.obstruction && o.toward.dot(c.toward) > 0.99;
-            if !constraints.iter().any(same) {
-                constraints.push(*c);
-            }
-        }
-
-        // Aggregate impulses: each is whole, from one cell's own field, so they add up.
-        let mut impulse = Pos::default();
-        for i in feedback.iter().flat_map(|f| &f.impulses) {
-            impulse += i.momentum;
-            if i.source == crate::Source::Gravity {
-                ledger.granted += i.momentum;
-            }
-        }
-
-        // Compute the new state: move, and burn for the distance.
-        let mut packet = *self;
-        packet.position = constraints.first().map_or(self.intention, |c| c.point);
-        let speed = self.velocity.length();
-        if speed > 0.0 {
-            let travelled = packet.position.distance(self.position) / speed;
-            let burned = self.velocity * (physics.drag_share() * travelled.min(1.0));
-            packet.velocity -= burned;
-            packet.burn(burned, &mut ledger);
-        }
-
-        // Deflect off each thing that stopped it: an exchange between the packet and the mass the obstruction
-        // stands for, split by mass, coming apart slower than they came together by friction.
-        let mut presses = Vec::new();
-        for c in &constraints {
-            let closing = (packet.velocity - c.velocity).dot(c.toward).max(0.0);
-            let theirs = if c.mass.is_finite() { c.mass / (c.mass + self.mass) } else { 1.0 };
-            let keep = physics.keep(self.mass);
-            let given = closing * theirs * (1.0 + keep);
-            packet.velocity -= c.toward * given;
-            packet.energy += self.mass * closing * theirs * (1.0 - keep);
-            let momentum = c.toward * (self.mass * given);
-            match c.obstruction {
-                Obstruction::Boundary => ledger.absorbed += momentum,
-                Obstruction::Density(cell) => presses.push(Press { cell, momentum }),
-            }
-        }
-        let deflected = packet.velocity;
-        packet.velocity += impulse * (1.0 / self.mass);
-
-        // Contentment: inside the dead zone, the magnitude reverts to zero.
-        let content = packet.velocity.length() < physics.content_under(self.mass);
-        if content {
-            packet.burn(packet.velocity, &mut ledger);
-            packet.velocity = Pos::default();
-        }
-
-        packet.intention = packet.position + packet.velocity.at_most(TRAVEL);
-        packet.phase += 1;
-        Resolved { constraints, impulse, deflected, content, packet, presses, ledger }
-    }
-
-    /// Books `velocity`, already taken off the packet, as burned into its energy.
-    fn burn(&mut self, velocity: Pos, ledger: &mut Ledger) {
-        ledger.burned += velocity * self.mass;
-        self.energy += velocity.length() * self.mass;
-    }
+    p
 }
