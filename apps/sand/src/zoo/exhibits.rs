@@ -1,6 +1,6 @@
 //! What the zoo holds: every concept on the v4 board, in its order, and the small universe each one
 //! is shown in. The universes are `v4`'s own, run by its own update; an exhibit only chooses where
-//! packets start, and sometimes a faster pace, so that three phases are enough to see it.
+//! packets start, and which constants are turned on.
 
 use v4::{Lattice, Packet, Physics, Pos, STEPS, Space, Universe};
 
@@ -23,15 +23,26 @@ const MARK: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
+    Regions,
+    Value,
+    Origin,
+    Local,
+    Pull,
+    Intend,
+    Walls,
+    Dense,
+    ByMass,
+    Drag,
+    Friction,
+    Contentment,
+    Pit,
     One,
     ManyColors,
     TwoColors,
     Hypothetical,
-    Loss,
     Physics_,
     Lattice_,
     Shape,
-    Gravity,
     Vacuum,
     Cell,
     CellPosition,
@@ -41,21 +52,12 @@ pub enum Item {
     CellFeedback,
     CheckPhases,
     Update,
-    Field,
     Modes,
-    BoundaryField,
     PositionField,
-    GravityField,
-    DensityField,
-    LocalDensity,
-    Feedback,
     Packet_,
     PacketPosition,
     PacketPhase,
-    Velocity,
-    Intention,
     Colour,
-    Mass,
 }
 
 pub struct Entry {
@@ -72,34 +74,106 @@ const fn e(item: Item, depth: u8, name: &'static str, note: &'static str) -> Ent
 
 pub const MENU: &[Entry] = &[
     e(
-        One,
+        Regions,
         0,
+        "Cells and their regions",
+        "Each hexagon is a cell's region. A cell holds the packets inside it, and lights up while it does. When a packet crosses a border, the next cell takes it up.",
+    ),
+    e(
+        Value,
+        0,
+        "Density: the value",
+        "Each cell adds up the mass of the packets in its region. That sum is its density field's value, the number at the top of the cell.",
+    ),
+    e(
+        Origin,
+        0,
+        "Density: the origin",
+        "The field is centered on the packets' center of mass (the cross), so it follows them around inside the region. It is strongest there and fades to 0 one cell separation away.",
+    ),
+    e(
+        Local,
+        0,
+        "Local density",
+        "At any point, take the fields of the three nearest cells and average them. The lines show what each cell says at the outlined packet.",
+    ),
+    e(
+        Pull,
+        0,
+        "Gravity",
+        "One value and one direction, the same in every cell (the small arrows). A packet hears it from three cells and counts it once. Every mass falls the same.",
+    ),
+    e(
+        Intend,
+        0,
+        "Intention",
+        "A packet means to go where its velocity takes it: what it had, plus what its cells just gave it. The ring is where it means to be, drawn ten times as far so it shows.",
+    ),
+    e(
+        Walls,
+        0,
+        "Hard constraint: the boundary",
+        "A cell finds what is in the packet's way and answers with the point where it starts to constrain (the red line) and which way is in. The packet stops there and deflects.",
+    ),
+    e(
+        Dense,
+        0,
+        "Hard constraint: density",
+        "Packets never touch each other. Yellow meets the density field that the pink packets make. Where it gets too dense for yellow (hatched), yellow is truncated there and deflects toward less dense space.",
+    ),
+    e(
+        ByMass,
+        0,
+        "Too dense depends on mass",
+        "The heavier a packet, the denser the space it can move into. On top, yellow (mass 1) deflects off cyan. Below, violet (mass 5) goes straight through the same cyan.",
+    ),
+    e(
+        Drag,
+        0,
+        "Drag",
+        "The efficiency of movement. Moving burns a little velocity: the lower packet has drag, the upper one doesn't. Stronger here than in the full scenes.",
+    ),
+    e(
+        Friction,
+        0,
+        "Friction",
+        "The efficiency of transfer. Deflecting burns some of the velocity: the lower packet has friction, the upper one doesn't.",
+    ),
+    e(
+        Contentment,
+        0,
+        "Contentment",
+        "A dead zone around standing still. Drag slows both packets, and once one is slow enough, its velocity reverts to zero. The heavier the packet, the wider its dead zone.",
+    ),
+    e(
+        Pit,
+        0,
+        "All together",
+        "Every principle above at once, and nothing else: 25 packets of five masses, let go over a field of cells. Its numbers are my placeholders, listed under Physics. Ideal: like a ball pit which is restless and self-organizes, until every ball is settled.",
+    ),
+    e(
+        One,
+        1,
         "One packet",
-        "Ideal: it falls straight down, faster and faster, with nothing to slow it. It lands, bounces lower each time, and comes to rest on the floor. Then it stays, perfectly still.",
+        "Everything, for one packet in a column. Ideal: it falls, bounces lower each time, and comes to rest on the floor.",
     ),
     e(
         ManyColors,
-        0,
+        1,
         "A column of five colors",
-        "Ideal: they fall together, and sort themselves out as they land. Heavier ones slip down past lighter ones, so it ends with violet (mass 5) lowest and yellow (mass 1) highest. Each finds its own space, and all come to rest.",
+        "Everything, for five masses in a column. Ideal: each finds its place by its mass and has space of its own, and all come to rest.",
     ),
     e(
         TwoColors,
-        0,
+        1,
         "A column of two colors",
-        "Ideal: pink (mass 4) and cyan (mass 2) start out alternating. By the end the pink are together below and the cyan together above, evenly spaced within each group, and all come to rest.",
+        "Everything, for alternating pink (mass 4) and cyan (mass 2). Ideal: pink gathers below and cyan above, spaced out within each group, and all come to rest.",
     ),
     e(
         Hypothetical,
-        0,
-        "Three cells, four packets",
-        "Ideal: whichever starts lowest, pink (mass 4) ends in the bottom cell, both cyan (mass 2) in the middle, and yellow (mass 1) on top. On the right pink first rests on the cyan pair, then slips through.",
-    ),
-    e(
-        Loss,
         1,
-        "What moves them",
-        "One rule. A packet is drawn to the place within one cell separation that has the least loss: the local density there, plus its own mass times the height. The more the loss falls on the way, the harder it is drawn, and it keeps the velocity that gives it. The shade is that loss for the outlined packet, brightest where it is least. Rings are where each is drawn.",
+        "Three cells, four packets",
+        "The hypothetical from your notes. Ideal: pink ends in the bottom cell, both cyan in the middle and yellow on top, whichever starts lowest.",
     ),
     e(
         Physics_,
@@ -114,12 +188,6 @@ pub const MENU: &[Entry] = &[
         "How cells are arranged. Aligned rows make squares; offset rows make hexagons, where all six neighbours are equally far and three cells meet at every corner. The universe runs on the offset lattice.",
     ),
     e(Shape, 1, "Shape", "The play field: the rectangle packets stay inside."),
-    e(
-        Gravity,
-        1,
-        "Gravity",
-        "One uniform pull, the same everywhere: a linear field with a single value and a direction. Every cell signals it, and a packet counts it once. With nothing else around, every mass falls the same.",
-    ),
     e(
         Vacuum,
         0,
@@ -150,7 +218,7 @@ pub const MENU: &[Entry] = &[
         CellFeedback,
         1,
         "Published feedback",
-        "What the cell tells each packet around it, including those a neighbour caches: its fields, as they are for that packet. Packets have no identity: an entry is matched by the state it answers.",
+        "What the cell tells each packet around it, including those a neighbour caches: what is in its way, and what pulls on it. Packets have no identity: an entry is matched by the state it answers.",
     ),
     e(
         CheckPhases,
@@ -165,76 +233,45 @@ pub const MENU: &[Entry] = &[
         "One update, a step per notch. Update the packets in the region; cache those that ended here; publish new feedback; update the fields. Each step reads only what neighbours have published.",
     ),
     e(
-        Field,
-        0,
-        "Field",
-        "The terrain. A gradient: a value at an origin, and how steeply it changes from there. It has no reach of its own. Packets can't perceive the universe; fields can, and cells tell packets what their fields say. A cell can have any number of them.",
-    ),
-    e(
         Modes,
         1,
         "Modes",
         "How a field reads at a point. Uniform: the same everywhere. Radial: falls with distance, through 0 and on below. Linear: rises one way. 2d: two values at once. The dots are readings; none of them ends at the edge of the picture.",
     ),
-    e(
-        BoundaryField,
-        1,
-        "Boundary",
-        "Linear. It grows where a neighbour is missing and rises to 1 at the play field's edge. That is a hard constraint: a packet only considers places inside it.",
-    ),
     e(PositionField, 1, "Position", "2d. Two values say exactly where a point is, relative to the cell."),
-    e(
-        GravityField,
-        1,
-        "Gravity",
-        "Linear, rising upward, the same on every cell. A packet counts it once, however many cells signal it.",
-    ),
-    e(
-        DensityField,
-        1,
-        "Density",
-        "Radial. Its value is the sum of the masses in the region; its origin is their center of mass (the cross), which stays within the region. From there it is a plain gradient: the tags read it at growing distances, through 0 and on below.",
-    ),
-    e(
-        LocalDensity,
-        0,
-        "Local density",
-        "At any point, the density fields of the three cells nearest it, averaged. The ring is the point being read; each line is what one cell's field says there. Where a field has fallen below 0 it counts as 0.",
-    ),
-    e(
-        Feedback,
-        0,
-        "Feedback",
-        "A packet navigates the universe but can't perceive it. The cells around it tell it everything it needs, by their fields. The ring is where that sends it.",
-    ),
     e(Packet_, 0, "Packet", "The physics bodies. Loose packages of state that move between fields."),
     e(PacketPosition, 1, "Position", "Anywhere, not just on a cell. Its locale is the three cells around it."),
     e(PacketPhase, 1, "Phase", "A packet is updated by the cell caching it, so its phase follows that cell's."),
-    e(
-        Velocity,
-        1,
-        "Velocity",
-        "A vector: magnitude and directionality. It carries over from phase to phase, and whatever draws the packet adds to it. Drawn twice as long.",
-    ),
-    e(
-        Intention,
-        1,
-        "Intention",
-        "Where the packet is drawn: the place with the least loss, as its cells last told it.",
-    ),
     e(
         Colour,
         1,
         "Color",
         "Simple, for telling packets apart. In this zoo yellow has mass 1, cyan 2, green 3, pink 4 and violet 5. No rule reads the color.",
     ),
-    e(
-        Mass,
-        1,
-        "Matter: mass",
-        "Matter is nothing but mass. A packet's mass is what it adds to its cell's density field, and how much being lower counts for it.",
-    ),
 ];
+
+/// Where an experiment comes from in Ethan's own words.
+pub fn source(item: Item) -> Option<&'static str> {
+    let text = match item {
+        Regions => "board, a cell's live state: cached packets",
+        Value => "board, local density: sum of each packets' mass",
+        Origin => "board, local density: find center of mass (origin)",
+        Local => "your note on density, Dec 22",
+        Pull => "your message here, Dec 26",
+        Intend => "Logseq, How does packet movement work?",
+        Walls => "board, How do hard constraints work?",
+        Dense => "Logseq, How does density stand in for collisions?",
+        ByMass => "board, local density: its physical limit",
+        Drag => "board, constants: burn, drag",
+        Friction => "board, constants: burn, friction",
+        Contentment => "board, velocity: contentment",
+        Pit => "board: like a ball pit which is restless and self-organizes",
+        Hypothetical => "Logseq, What happens when two packets hit each other?",
+        One | ManyColors | TwoColors => "your message here, Dec 27",
+        _ => return None,
+    };
+    Some(text)
+}
 
 pub fn entry(item: Item) -> &'static Entry {
     MENU.iter().find(|e| e.item == item).expect("every item is on the menu")
@@ -262,16 +299,23 @@ pub struct Stage {
     pub cell: usize,
 }
 
+/// The slider of an exhibit that holds still.
 const PHASES: [&str; 3] = ["phase - 1", "phase", "phase + 1"];
 /// How fast a play field runs, in phases per second, and how long until it starts over.
 pub const RATE: f32 = 60.0;
 pub const SECONDS: f32 = 8.0;
+const PLAYED: usize = (RATE * SECONDS) as usize;
 
 pub fn is_subject(p: &Packet) -> bool {
     p.colour & MARK != 0
 }
 
 fn packet(mass: f32, x: f32, y: f32) -> Packet {
+    thrown(mass, x, y, 0.0, 0.0)
+}
+
+/// A packet on the move, by cells per phase.
+fn thrown(mass: f32, x: f32, y: f32, vx: f32, vy: f32) -> Packet {
     let colour = match mass {
         PINK => PINK_INK,
         CYAN => CYAN_INK,
@@ -279,11 +323,11 @@ fn packet(mass: f32, x: f32, y: f32) -> Packet {
         VIOLET => VIOLET_INK,
         _ => YELLOW_INK,
     };
-    Packet::new(mass, Pos::new(x, y), colour)
+    Packet::new(mass, Pos::new(x, y), Pos::new(vx, vy), colour)
 }
 
-fn subject(mass: f32, x: f32, y: f32) -> Packet {
-    let p = packet(mass, x, y);
+/// This packet as the exhibit's subject.
+fn mark(p: Packet) -> Packet {
     Packet { colour: p.colour | MARK, ..p }
 }
 
@@ -298,20 +342,41 @@ fn run(physics: Physics, packets: &[Packet], n: usize) -> Vec<Universe> {
     frames
 }
 
-/// Play fields side by side, each a column of `rows` cells: set starts that run for a while.
-fn play(rows: usize, starts: &[(&'static str, Vec<Packet>)]) -> Stage {
+/// Columns of `rows` cells side by side, with set starts, running everything.
+fn columns(rows: usize, starts: &[(&'static str, Vec<Packet>)]) -> Stage {
     let physics = Physics::of(Space::column(rows));
-    let n = (RATE * SECONDS) as usize;
     let apart = 1.9;
     let pane = |(k, (caption, packets)): (usize, &(&'static str, Vec<Packet>))| Pane {
-        frames: run(physics, packets, n),
+        frames: run(physics, packets, PLAYED),
         offset: Pos::new(k as f32 * apart, 0.0),
         caption,
     };
     let panes: Vec<Pane> = starts.iter().enumerate().map(pane).collect();
     let most = Pos::new((starts.len() - 1) as f32 * apart + 0.7, rows as f32 - 0.4);
     let least = Pos::new(-0.7, if starts[0].0.is_empty() { -0.6 } else { -0.75 });
-    Stage { panes, notches: vec![""; n], live: true, opens: 0, least, most, cell: 1 }
+    Stage { panes, notches: vec![""; PLAYED], live: true, opens: 0, least, most, cell: 0 }
+}
+
+/// A play field.
+fn play(physics: Physics, packets: &[Packet]) -> Stage {
+    let mut s = stage(physics, &[], 0);
+    s.panes[0].frames = run(physics, packets, PLAYED);
+    Stage { notches: vec![""; PLAYED], live: true, opens: 0, ..s }
+}
+
+/// Two play fields, one above the other.
+fn both(a: (&'static str, Physics, &[Packet]), b: (&'static str, Physics, &[Packet])) -> Stage {
+    let mut s = play(a.1, a.2);
+    let down = Pos::new(0.0, s.most.y - s.least.y + 0.9);
+    s.panes[0].caption = a.0;
+    s.panes.push(Pane { frames: run(b.1, b.2, PLAYED), offset: down, caption: b.0 });
+    Stage { least: s.least - Pos::new(0.0, 0.3), most: s.most + down, ..s }
+}
+
+/// Four packets of `mass` at rest around a cell's center.
+fn cluster(physics: &Physics, cell: usize, mass: f32) -> Vec<Packet> {
+    let c = physics.space.spot(cell);
+    [(0.2, 0.0), (-0.2, 0.0), (0.0, 0.2), (0.0, -0.2)].iter().map(|o| packet(mass, c.x + o.0, c.y + o.1)).collect()
 }
 
 /// Packets of these masses one above the other, spaced apart, from the top of a column.
@@ -321,11 +386,21 @@ fn stacked(masses: &[f32]) -> Vec<Packet> {
 
 /// The hypothetical: three cells, one above the other, with one yellow, two cyan and one pink, from
 /// two starts side by side.
-fn hypothetical(marked: bool) -> Stage {
-    let pink = if marked { subject } else { packet };
-    let low = [packet(YELLOW, -0.1, 0.2), packet(CYAN, -0.2, 0.9), packet(CYAN, 0.2, 1.0), pink(PINK, 0.05, 2.1)];
-    let high = [packet(YELLOW, -0.1, 0.2), packet(CYAN, -0.2, 2.1), packet(CYAN, 0.2, 2.2), pink(PINK, 0.05, 1.0)];
-    play(3, &[("pink starts lowest", low.to_vec()), ("cyan starts lowest", high.to_vec())])
+fn hypothetical() -> Stage {
+    let low = [packet(YELLOW, -0.1, 0.2), packet(CYAN, -0.2, 0.9), packet(CYAN, 0.2, 1.0), packet(PINK, 0.05, 2.1)];
+    let high = [packet(YELLOW, -0.1, 0.2), packet(CYAN, -0.2, 2.1), packet(CYAN, 0.2, 2.2), packet(PINK, 0.05, 1.0)];
+    columns(3, &[("pink starts lowest", low.to_vec()), ("cyan starts lowest", high.to_vec())])
+}
+
+/// Packets of five masses over a field of cells, in rows, for the whole model to deal with.
+fn pit() -> Stage {
+    let masses = [PINK, YELLOW, VIOLET, CYAN, GREEN];
+    let place = |k: usize| {
+        let (row, column) = (k / 5, k % 5);
+        let lean = 0.13 * (row % 2) as f32;
+        packet(masses[(k * 3) % 5], 0.55 + column as f32 + lean, -0.2 + 0.5 * row as f32)
+    };
+    play(Physics::new(6, 6), &(0..25).map(place).collect::<Vec<_>>())
 }
 
 fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
@@ -334,35 +409,105 @@ fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
     Stage { panes: vec![pane], notches: PHASES.to_vec(), live: false, opens: 1, least, most, cell }
 }
 
-/// A few packets, the subject among them, at a faster pace than ships so that a phase shows.
-fn everyday() -> (Physics, Vec<Packet>) {
-    let packets = vec![
-        subject(PINK, 1.75, 1.45),
-        packet(CYAN, 2.3, 2.0),
-        packet(YELLOW, 1.65, 2.05),
-        packet(PINK, 0.6, 0.5),
-        packet(CYAN, 3.2, 0.7),
-        packet(YELLOW, 0.7, 2.5),
-        packet(CYAN, 3.4, 2.5),
-    ];
-    (brisk(5, 4), packets)
+/// Nothing pulls, burns or settles: only what an exhibit is about is turned on.
+fn still(columns: usize, rows: usize) -> Physics {
+    Physics { gravity: 0.0, drag: 0.0, friction: 0.0, contentment: 0.0, ..Physics::new(columns, rows) }
 }
 
-fn brisk(columns: usize, rows: usize) -> Physics {
-    Physics { pace: 0.9, ..Physics::new(columns, rows) }
+/// A few packets drifting through each other: nothing is too dense for them.
+fn drifting() -> (Physics, Vec<Packet>) {
+    let packets = vec![
+        mark(thrown(PINK, 0.4, 0.5, 0.0055, 0.0045)),
+        thrown(CYAN, 2.6, 2.3, -0.0035, -0.0025),
+        thrown(YELLOW, 0.5, 2.5, 0.006, -0.004),
+        thrown(CYAN, 2.9, 1.0, -0.0045, 0.003),
+    ];
+    (Physics { dense: f32::INFINITY, ..still(4, 4) }, packets)
+}
+
+/// The same, fast enough that three phases show it.
+fn everyday() -> (Physics, Vec<Packet>) {
+    let packets = vec![
+        mark(thrown(PINK, 1.75, 1.45, 0.32, 0.12)),
+        thrown(CYAN, 2.3, 2.0, -0.1, -0.05),
+        thrown(YELLOW, 1.65, 2.05, 0.05, 0.12),
+        thrown(PINK, 0.6, 0.5, 0.1, 0.2),
+        thrown(CYAN, 3.2, 0.7, -0.2, 0.1),
+        thrown(YELLOW, 0.7, 2.5, 0.15, -0.1),
+        thrown(CYAN, 3.4, 2.5, -0.12, 0.05),
+    ];
+    (still(5, 4), packets)
 }
 
 pub fn build(item: Item) -> Stage {
     let middle = |p: &Physics, r, c| p.space.at(r, c).expect("on the field");
     match item {
-        Hypothetical => hypothetical(false),
-        Loss => hypothetical(true),
-        One => play(7, &[("", stacked(&[CYAN]))]),
-        ManyColors => play(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))]),
-        TwoColors => play(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))]),
+        Local => {
+            // Past three others at rest, so that all three cells have something to say.
+            let p = Physics { dense: f32::INFINITY, ..still(4, 4) };
+            let packets = [
+                mark(thrown(YELLOW, 0.3, 1.25, 0.0062, 0.0)),
+                packet(CYAN, 1.1, 1.75),
+                packet(GREEN, 1.75, 0.8),
+                packet(PINK, 2.5, 1.7),
+            ];
+            play(p, &packets)
+        }
+        Regions | Value | Origin => {
+            let (p, packets) = drifting();
+            play(p, &packets)
+        }
+        Pull => {
+            let p = Physics { gravity: Physics::new(2, 2).gravity * 0.1, ..still(4, 4) };
+            play(p, &[packet(YELLOW, 0.8, -0.3), packet(PINK, 1.75, -0.3), packet(VIOLET, 2.7, -0.3)])
+        }
+        Intend => {
+            let p = Physics { gravity: 0.0006, ..still(5, 4) };
+            play(p, &[mark(thrown(CYAN, 0.5, 2.8, 0.016, -0.055))])
+        }
+        Walls => play(still(4, 4), &[mark(thrown(CYAN, 1.0, 1.2, 0.045, 0.03))]),
+        Dense => {
+            let p = still(5, 4);
+            let mut packets = cluster(&p, middle(&p, 2, 2), PINK);
+            packets.push(mark(thrown(YELLOW, 0.5, 0.2, 0.026, 0.017)));
+            play(p, &packets)
+        }
+        ByMass => {
+            let p = still(6, 2);
+            let meeting = |mass| {
+                let c = p.space.spot(middle(&p, 0, 3));
+                vec![
+                    packet(CYAN, c.x - 0.15, c.y),
+                    packet(CYAN, c.x + 0.15, c.y),
+                    mark(thrown(mass, 0.5, c.y, 0.013, 0.0)),
+                ]
+            };
+            both(("yellow, mass 1", p, &meeting(YELLOW)), ("violet, mass 5", p, &meeting(VIOLET)))
+        }
+        Drag => {
+            let start = [mark(thrown(CYAN, 0.3, 0.4, 0.03, 0.0))];
+            both(("no drag", still(6, 2), &start), ("drag", Physics { drag: 0.012, ..still(6, 2) }, &start))
+        }
+        Friction => {
+            let start = [mark(thrown(CYAN, 0.3, 0.4, 0.06, 0.0))];
+            let rough = Physics { friction: Physics::new(2, 2).friction, ..still(4, 2) };
+            both(("no friction", still(4, 2), &start), ("friction", rough, &start))
+        }
+        Contentment => {
+            let p = Physics { drag: 0.012, contentment: 0.0016, ..still(6, 2) };
+            both(
+                ("yellow, mass 1", p, &[mark(thrown(YELLOW, 0.3, 0.4, 0.05, 0.0))]),
+                ("violet, mass 5", p, &[mark(thrown(VIOLET, 0.3, 0.4, 0.05, 0.0))]),
+            )
+        }
+        Pit => pit(),
+        One => columns(7, &[("", stacked(&[CYAN]))]),
+        ManyColors => columns(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))]),
+        TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))]),
+        Hypothetical => hypothetical(),
         Lattice_ => {
             // Drawn from `Lattice` alone: the universe behind it is empty.
-            let mut s = stage(brisk(3, 3), &[], 4);
+            let mut s = stage(still(3, 3), &[], 4);
             let gap = Lattice::Offset.spot(0, 4).x;
             (s.least, s.most) = (Pos::new(-0.7, -0.9), Pos::new(gap + 3.2, 2.7));
             s.notches.truncate(1);
@@ -370,18 +515,13 @@ pub fn build(item: Item) -> Stage {
             s
         }
         Modes => {
-            let mut s = stage(brisk(3, 3), &[], 4);
+            let mut s = stage(still(3, 3), &[], 4);
             (s.least, s.most) = (Pos::new(-1.5, -1.9), Pos::new(4.3, 4.6));
             s.notches.truncate(1);
             s.opens = 0;
             s
         }
-        // Far enough apart that no packet is in another's density.
-        Gravity => {
-            let packets = [packet(YELLOW, 0.8, 0.2), subject(CYAN, 3.8, 0.2), packet(PINK, 6.8, 0.2)];
-            stage(brisk(8, 4), &packets, 0)
-        }
-        CellFields | BoundaryField => {
+        CellFields => {
             let (p, packets) = everyday();
             stage(p, &packets, middle(&p, 1, 0))
         }
@@ -422,32 +562,32 @@ pub fn build(item: Item) -> Stage {
             s.opens = 0;
             s
         }
-        DensityField | Field => {
-            let p = brisk(5, 4);
-            let i = middle(&p, 1, 2);
-            let c = p.space.spot(i);
-            let packets = [
-                subject(PINK, c.x - 0.3, c.y + 0.1),
-                packet(CYAN, c.x + 0.25, c.y - 0.2),
-                packet(YELLOW, c.x + 0.1, c.y + 0.3),
-                packet(YELLOW, c.x - 1.2, c.y + 0.2),
-            ];
-            stage(p, &packets, i)
-        }
-        LocalDensity => {
-            let p = brisk(5, 4);
-            let packets = [
-                subject(YELLOW, 1.95, 1.2),
-                packet(PINK, 1.4, 0.8),
-                packet(CYAN, 1.7, 1.0),
-                packet(YELLOW, 2.6, 0.95),
-                packet(CYAN, 2.1, 1.85),
-            ];
-            stage(p, &packets, middle(&p, 1, 1))
-        }
         _ => {
             let (p, packets) = everyday();
             stage(p, &packets, middle(&p, 2, 2))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The captions say so.
+    #[test]
+    fn exhibits_yellow_turns_back_and_violet_passes_through() {
+        let stage = build(Item::ByMass);
+        let end = |pane: &Pane, k: usize| *pane.frames[k].packets().find(|p| is_subject(p)).unwrap();
+        assert!((0..PLAYED).all(|k| end(&stage.panes[0], k).position.x < 3.0));
+        let passed = end(&stage.panes[1], 300);
+        assert!(passed.position.x > 4.0 && passed.velocity.x > 0.0 && passed.velocity.y == 0.0, "{passed:?}");
+    }
+
+    /// Most of the time some cell holds two, so that the sum and the center of mass show.
+    #[test]
+    fn exhibits_density_shows_cells_with_more_than_one_packet() {
+        let stage = build(Item::Value);
+        let shared = stage.panes[0].frames.iter().filter(|u| u.cells.iter().any(|c| c.cached.len() > 1)).count();
+        assert!(shared * 3 > PLAYED, "{shared} of {PLAYED}");
     }
 }

@@ -41,11 +41,39 @@ impl Cell {
     }
 }
 
-/// What a cell tells one packet: its fields, as they are for that packet. Its density field leaves
-/// the packet's own mass out. Packets have no identity: the entry carries the published state it
-/// answers, and the packet in that state takes it.
+/// What a cell tells one packet: every obstruction it finds on the packet's trajectory, and every
+/// impulse. Packets have no identity: the entry carries the published state it answers, and the
+/// packet in that state takes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Feedback {
     pub packet: Packet,
-    pub fields: Vec<Field>,
+    pub constraints: Vec<Constraint>,
+    pub impulses: Vec<Impulse>,
+}
+
+/// A hard constraint: the point where a field starts to constrain, and the direction from there
+/// toward the field's origin, which is the way in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Constraint {
+    pub obstruction: Obstruction,
+    pub point: Pos,
+    pub toward: Pos,
+    /// How far along the trajectory the point is, 0 to 1.
+    pub along: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Obstruction {
+    /// The play field's boundary.
+    Boundary,
+    /// The density field of this cell.
+    Density(usize),
+}
+
+/// A change of velocity a field asks for. Every cell signals the same gravity: the packet counts
+/// one kind of impulse once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Impulse {
+    pub kind: Kind,
+    pub velocity: Pos,
 }

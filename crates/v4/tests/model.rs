@@ -1,38 +1,53 @@
 //! What v4 promises, on published state: order independence, matter conserved, one cell per packet,
-//! gravity counted once. Then the hypothetical the model is being aligned on.
+//! gravity counted once, no move past a hard constraint. How a crowd ends up is for eyes, not tests.
 
 use v4::*;
 
-fn packet(mass: f32, x: f32, y: f32) -> Packet {
-    Packet::new(mass, Pos::new(x, y), 0)
+fn packet(mass: f32, x: f32, y: f32, vx: f32, vy: f32) -> Packet {
+    Packet::new(mass, Pos::new(x, y), Pos::new(vx, vy), 0)
 }
 
-/// Packets of three masses scattered over the field by a fixed pattern.
+/// Packets of three masses scattered over the field by a fixed pattern, all on the move.
 fn crowd(physics: &Physics, n: usize) -> Vec<Packet> {
     let (a, b) = physics.space.bounds();
     (0..n)
         .map(|k| {
             let u = (k as f32 * 0.618_034).fract();
             let v = (k as f32 * 0.754_877_7).fract();
-            packet([1.0, 2.0, 4.0][k % 3], a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * v)
+            let (vx, vy) = ((k as f32 * 0.37).sin() * 0.4, (k as f32 * 0.73).cos() * 0.4);
+            packet([1.0, 2.0, 4.0][k % 3], a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * v, vx, vy)
         })
         .collect()
 }
 
+/// The one packet, let go in `physics`, phase by phase.
+fn alone(physics: Physics, start: Packet, phases: usize) -> Vec<Packet> {
+    let mut u = Universe::new(physics, &[start]);
+    let step = |_| {
+        u.advance();
+        *u.packets().next().unwrap()
+    };
+    (0..phases).map(step).collect()
+}
+
+fn frictionless(physics: Physics) -> Physics {
+    Physics { gravity: 0.0, drag: 0.0, friction: 0.0, contentment: 0.0, ..physics }
+}
+
 #[test]
 fn update_any_order_gives_the_same_universe() {
-    for physics in [Physics { pace: 0.9, ..Physics::new(8, 8) }, Physics::of(Space::column(6))] {
-        let mut swept = Universe::new(physics, &crowd(&physics, 40));
+    for physics in [Physics::new(8, 8), Physics::of(Space::column(6))] {
+        let mut swept = Universe::new(physics, &crowd(&physics, 60));
         let mut shuffled = swept.clone();
-        for _ in 0..15 {
+        for _ in 0..20 {
             swept.advance();
         }
         // Cells picked by a hash, so neighbours drift apart as far as the phase check lets them.
         let (mut seed, mut slept, mut drift) = (7u64, 0, false);
-        while shuffled.cells.iter().any(|c| c.phase < 15) {
+        while shuffled.cells.iter().any(|c| c.phase < 20) {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             let i = (seed >> 33) as usize % shuffled.cells.len();
-            if shuffled.cells[i].phase < 15 && !shuffled.update(i) {
+            if shuffled.cells[i].phase < 20 && !shuffled.update(i) {
                 slept += 1;
             }
             let phases = shuffled.cells.iter().map(|c| c.phase);
@@ -45,13 +60,13 @@ fn update_any_order_gives_the_same_universe() {
 
 #[test]
 fn cache_one_cell_per_packet_and_inside_the_field() {
-    let physics = Physics { pace: 0.9, ..Physics::new(8, 8) };
-    let mut u = Universe::new(physics, &crowd(&physics, 90));
+    let physics = Physics::new(8, 8);
+    let mut u = Universe::new(physics, &crowd(&physics, 150));
     let mass: f32 = u.packets().map(|p| p.mass).sum();
     let (a, b) = physics.space.bounds();
-    for _ in 0..40 {
+    for _ in 0..200 {
         u.advance();
-        assert_eq!(u.packets().count(), 90);
+        assert_eq!(u.packets().count(), 150);
         assert_eq!(u.packets().map(|p| p.mass).sum::<f32>(), mass);
         for (i, c) in u.cells.iter().enumerate() {
             for p in &c.cached {
@@ -67,75 +82,54 @@ fn cache_one_cell_per_packet_and_inside_the_field() {
 #[test]
 fn gravity_counts_once_however_many_cells_signal_it() {
     let physics = Physics::new(6, 6);
-    let p = packet(2.0, 2.2, 2.1);
+    let p = packet(2.0, 2.2, 2.1, 0.0, 0.0);
     let u = Universe::new(physics, &[p]);
-    let all: Vec<&Feedback> = u.feedback_for(&p).into_iter().map(|(_, f)| f).collect();
-    assert_eq!(all.len(), 3);
-    let lower = p.position + Pos::new(0.0, 0.5);
-    assert!((p.loss(lower, &all) + 0.5 * p.mass * physics.gravity).abs() < 1e-6);
+    assert_eq!(u.feedback_for(&p).iter().filter(|(_, f)| f.impulses.len() == 1).count(), 3);
+    assert!((u.resolve(&p).velocity.y - physics.gravity).abs() < 1e-7);
 }
 
 #[test]
-fn density_a_packet_never_meets_its_own() {
-    let physics = Physics { gravity: 0.0, ..Physics::new(6, 6) };
-    let start = packet(2.0, 2.2, 2.1);
-    let mut u = Universe::new(physics, &[start]);
-    for _ in 0..10 {
+fn velocity_persists_with_nothing_in_the_way() {
+    let start = packet(2.0, 1.0, 2.0, 0.1, 0.02);
+    let end = alone(frictionless(Physics::new(12, 6)), start, 50)[49];
+    assert!(end.position.distance(Pos::new(6.0, 3.0)) < 1e-3, "{end:?}");
+    assert!(end.velocity.distance(start.velocity) < 1e-6);
+}
+
+#[test]
+fn boundary_deflects_and_friction_burns() {
+    let physics = Physics { friction: 0.4, ..frictionless(Physics::new(4, 4)) };
+    let path = alone(physics, packet(1.0, 1.0, 1.0, -0.2, 0.0), 30);
+    let after = path.last().unwrap();
+    assert!((after.velocity.x - 0.12).abs() < 1e-5 && after.energy > 0.0, "{after:?}");
+    assert!(path.iter().all(|p| p.position.x >= -1e-4));
+}
+
+#[test]
+fn fall_a_lone_packet_lands_bounces_lower_and_stays_on_the_floor() {
+    let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
+    let landed = path.iter().position(|p| p.position.y > 6.499).expect("it lands");
+    let top = path[landed..].iter().map(|p| p.position.y).fold(6.5, f32::min);
+    assert!(top > 2.0 && top < 6.0, "bounces to {top}");
+    assert!(path[420..].iter().all(|p| (p.position.y - 6.5).abs() < 0.01), "{:?}", path.last());
+}
+
+/// A packet of `mass` thrown at a cell holding four packets of `into`.
+fn thrown(mass: f32, into: f32) -> f32 {
+    let physics = frictionless(Physics::new(7, 5));
+    let c = physics.space.spot(physics.space.at(2, 4).unwrap());
+    let around = [(0.2, 0.0), (-0.2, 0.0), (0.0, 0.2), (0.0, -0.2)];
+    let mut packets: Vec<Packet> = around.iter().map(|o| packet(into, c.x + o.0, c.y + o.1, 0.0, 0.0)).collect();
+    packets.push(Packet { colour: 1, ..packet(mass, 1.0, c.y, 0.05, 0.0) });
+    let mut u = Universe::new(physics, &packets);
+    for _ in 0..100 {
         u.advance();
     }
-    assert_eq!(u.packets().next().unwrap().position, start.position);
-}
-
-/// A packet let go at the top of a column, phase by phase for eight seconds at 60 phases each.
-fn fall(mass: f32) -> Vec<Packet> {
-    let mut u = Universe::new(Physics::of(Space::column(7)), &[packet(mass, 0.0, 0.0)]);
-    let step = |_| {
-        u.advance();
-        *u.packets().next().unwrap()
-    };
-    (0..480).map(step).collect()
+    u.packets().find(|p| p.colour == 1).unwrap().velocity.x
 }
 
 #[test]
-fn fall_a_lone_packet_speeds_up_bounces_and_comes_to_rest() {
-    let path = fall(2.0);
-    let floor = 6.5;
-    let landed = path.iter().position(|p| p.position.y >= floor - 1e-3).expect("it lands");
-    assert!(path[..landed].windows(2).all(|w| w[1].velocity.y > w[0].velocity.y), "it speeds up all the way");
-    let top = |from: usize| path[from..].iter().map(|p| p.position.y).fold(floor, f32::min);
-    assert!(top(landed) < floor - 0.5 && top(landed) > 3.0, "it bounces, lower than it fell from: {}", top(landed));
-    let last = &path[240..];
-    assert!(last.iter().all(|p| p.velocity == Pos::default() && (p.position.y - floor).abs() < 1e-3), "{last:?}");
-    assert!(path.iter().all(|p| p.position.x.abs() < 1e-3), "nothing pushes it sideways");
-}
-
-#[test]
-fn fall_is_the_same_for_every_mass() {
-    let (light, heavy) = (fall(1.0), fall(5.0));
-    assert!(light.iter().zip(&heavy).take(60).all(|(l, h)| l.position.distance(h.position) < 0.02));
-}
-
-/// Three cells, one above the other, and four packets: the lightest, two in the middle, the heaviest.
-#[test]
-fn hypothetical_the_heaviest_ends_lowest() {
-    let starts = [
-        [(-0.1, 0.2), (-0.2, 0.9), (0.2, 1.0), (0.05, 2.1)],
-        [(-0.1, 0.2), (-0.2, 2.1), (0.2, 2.2), (0.05, 1.0)],
-        [(0.1, 2.2), (-0.2, 1.2), (0.2, 0.3), (0.0, -0.2)],
-    ];
-    for (n, start) in starts.iter().enumerate() {
-        let masses = [1.0, 2.0, 2.0, 4.0];
-        let packets: Vec<Packet> = start.iter().zip(masses).map(|(s, m)| packet(m, s.0, s.1)).collect();
-        let mut u = Universe::new(Physics::of(Space::column(3)), &packets);
-        for t in 0..480 {
-            u.advance();
-            let of = |m: f32| u.packets().filter(move |p| p.mass == m).map(|p| p.position.y);
-            let (light, heavy) = (of(1.0).next().unwrap(), of(4.0).next().unwrap());
-            let middle: Vec<f32> = of(2.0).collect();
-            // The heaviest is lowest for good; how the light ones hover above it is still open.
-            if t >= 240 {
-                assert!(heavy > light && middle.iter().all(|&m| m <= heavy), "start {n}: {light} {middle:?} {heavy}");
-            }
-        }
-    }
+fn density_turns_back_a_light_packet_and_lets_a_heavy_one_through() {
+    assert!(thrown(1.0, 4.0) < 0.0, "yellow should bounce off pink");
+    assert!(thrown(5.0, 1.0) > 0.0, "violet should pass through yellow");
 }

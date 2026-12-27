@@ -11,11 +11,11 @@ use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Screen, Shapes, rgba};
-use v4::{Feedback, Field, Kind, Lattice, Mode, Packet, Physics, Pos, STEPS, Universe};
+use v4::{Constraint, Feedback, Field, Kind, Lattice, Mode, Obstruction, Packet, Physics, Pos, STEPS, Universe};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
-use exhibits::{Item, MENU, RATE, SECONDS, Stage, build, entry, is_subject};
+use exhibits::{Item, MENU, RATE, SECONDS, Stage, build, entry, is_subject, source};
 
 const DENSITY: u32 = 0x4fbf7a;
 const CELL: u32 = 0xf0a848;
@@ -30,33 +30,26 @@ const LONGER: f32 = 2.0;
 /// What an exhibit draws of its universe, besides its own overlay.
 #[derive(Clone, Copy, PartialEq)]
 struct Layers {
-    /// Every cell's local density, as a wash.
-    density: bool,
+    /// Every cell's density field, and gravity where there is any.
+    fields: bool,
+    /// The cells holding packets, lit.
+    held: bool,
     velocity: bool,
-    /// Every packet's intention.
-    intention: bool,
     /// The exhibit's cell, lit.
     cell: bool,
     badges: bool,
 }
 
-const PLAIN: Layers = Layers { density: false, velocity: false, intention: false, cell: false, badges: false };
+const PLAIN: Layers = Layers { fields: false, held: false, velocity: false, cell: false, badges: false };
 
 fn layers(item: Item) -> Layers {
     use Item::*;
     match item {
-        One | ManyColors | TwoColors | Hypothetical => Layers { density: true, ..PLAIN },
-        Loss => Layers { intention: true, ..PLAIN },
-        Gravity | Velocity => Layers { velocity: true, ..PLAIN },
         CellCached => Layers { cell: true, velocity: true, ..PLAIN },
-        Cell | CellPosition | CellFields | BoundaryField | PositionField | GravityField => {
-            Layers { cell: true, ..PLAIN }
-        }
+        Cell | CellPosition | CellFields | PositionField | CellFeedback => Layers { cell: true, ..PLAIN },
         CellPhase | CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
-        CellFeedback | Field | DensityField => Layers { cell: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
-        LocalDensity => Layers { density: true, ..PLAIN },
-        Feedback | Intention => Layers { density: true, intention: true, ..PLAIN },
+        _ if source(item).is_some() => Layers { held: true, fields: !matches!(item, Regions), ..PLAIN },
         _ => PLAIN,
     }
 }
@@ -123,7 +116,7 @@ struct Shown<'a> {
 
 impl Default for Zoo {
     fn default() -> Self {
-        let selected = Item::One;
+        let selected = Item::Regions;
         let stage = build(selected);
         Zoo {
             selected,
@@ -317,14 +310,21 @@ impl Zoo {
         field
             .outline(k * if lit { 0.05 } else { 0.02 }, rgba(if lit { overlay::pulse(self.time) } else { MUTED }, 0.9));
 
-        if l.density {
-            self.draw_density(shapes, a, w);
-        }
         for (i, c) in u.cells.iter().enumerate() {
             let subject = l.cell && i == self.stage.cell;
             if subject {
                 cell_fill(shapes, u, at(c.position), k * 0.98, overlay::mix(SURFACE, CELL, 0.22));
             }
+        }
+        if l.held {
+            for c in u.cells.iter().filter(|c| !c.cached.is_empty()) {
+                cell_fill(shapes, u, at(c.position), k * 0.98, overlay::mix(SURFACE, CELL, 0.13));
+            }
+        }
+        // The play field's edge, over the cells it cuts through.
+        let edge = [least, Pos::new(most.x, least.y), most, Pos::new(least.x, most.y)];
+        for n in 0..4 {
+            overlay::line(shapes, at(edge[n]), at(edge[(n + 1) % 4]), k * 0.02, rgba(MUTED, 0.9));
         }
         for c in &u.cells {
             cell_outline(shapes, u, at(c.position), k, k * 0.012, rgba(MUTED, 0.35));
@@ -332,6 +332,16 @@ impl Zoo {
         }
         if l.cell {
             hex_outline(shapes, at(u.cells[self.stage.cell].position), k, k * 0.035, rgba(CELL, 1.0));
+        }
+        if l.fields {
+            for c in &u.cells {
+                self.draw_fall(shapes, a, w, c.density());
+                if u.physics.gravity > 0.0 {
+                    let foot = at(c.position) + Vec2::new(k * 0.38, 0.0);
+                    let reach = Vec2::new(0.0, k * 0.08);
+                    overlay::arrow(shapes, foot - reach, foot + reach, k * 0.015, rgba(PULL, 0.7));
+                }
+            }
         }
         if self.stage.live {
             // Where they just were, fading out.
@@ -346,13 +356,6 @@ impl Zoo {
         // The subject on top.
         for p in u.packets().filter(|p| !is_subject(p)).chain(&w.subject) {
             self.draw_packet(shapes, a, w.offset, p, 1.0);
-        }
-        if l.intention {
-            for p in u.packets() {
-                let to = at(u.resolve(p).intention);
-                dashed(shapes, at(p.position), to, k * 0.015, rgba(p.colour, 0.9));
-                ring(shapes, to, k * WIDE * 0.5, rgba(p.colour, 0.9), k * 0.015);
-            }
         }
         if l.velocity {
             for p in u.packets().filter(|p| p.velocity.length() > 1e-4) {
@@ -384,36 +387,46 @@ impl Zoo {
         disc.outline(k * if subject { 0.035 } else { 0.015 }, rgba(if subject { INK } else { BACKDROP }, alpha));
     }
 
-    /// The local density as a wash of dots.
-    fn draw_density(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
-        self.draw_wash(shapes, a, w, DENSITY, |p| w.u.local_density(p) / exhibits::PINK * 0.6);
-    }
-
-    /// Shades the play field by `strength`, 0 to 1.
-    fn draw_wash(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, color: u32, strength: impl Fn(Pos) -> f32) {
+    /// Hatches where it is too dense for `p`: past there it can't climb.
+    fn draw_too_dense(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, p: &Packet) {
         let (least, most) = w.u.physics.space.bounds();
-        let (nx, ny) = (((most.x - least.x) / 0.1).round().max(1.0), ((most.y - least.y) / 0.1).round().max(1.0));
-        let step = Pos::new((most.x - least.x) / nx, (most.y - least.y) / ny);
-        for iy in 0..ny as i32 {
-            for ix in 0..nx as i32 {
-                let p = least + Pos::new((ix as f32 + 0.5) * step.x, (iy as f32 + 0.5) * step.y);
-                let alpha = strength(p).clamp(0.0, 1.0) * 0.75;
-                if alpha > 0.01 {
-                    shapes.rect(a.px(p + w.offset), Vec2::new(step.x, step.y) * a.scale, rgba(color, alpha));
+        let limit = w.u.physics.limit(p.mass);
+        let step = 0.12;
+        let count = |d: f32| (d / step) as i32;
+        for iy in 0..count(most.y - least.y) {
+            for ix in 0..count(most.x - least.x) {
+                let q = least + Pos::new(ix as f32 + 0.5, iy as f32 + 0.5) * step;
+                if w.u.local_density(q) > limit {
+                    let size = Vec2::new(a.scale * step * 0.8, a.scale * 0.015);
+                    shapes.rect(a.px(q + w.offset), size, rgba(BLOCKED, 0.8)).rotate(-0.8);
                 }
             }
         }
     }
 
-    /// The loss the packet's cells tell it of, over the places it weighs up: brightest at the least.
-    fn draw_loss(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, p: &Packet) {
-        let feedback: Vec<&Feedback> = w.u.feedback_for(p).into_iter().map(|(_, f)| f).collect();
-        let least = p.loss(w.u.resolve(p).intention, &feedback);
-        self.draw_wash(shapes, a, w, PULL, |q| {
-            if q.distance(p.position) > 1.0 { 0.0 } else { 1.0 - (p.loss(q, &feedback) - least) / 1.2 }
-        });
-        for q in w.u.packets().filter(|q| !is_subject(q)).chain([p]) {
-            self.draw_packet(shapes, a, w.offset, q, 1.0);
+    /// Where the packet was last stopped, for a while after, fading out.
+    fn draw_stopped(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        const LASTS: usize = 24;
+        let Some(pane) = self.stage.panes.iter().find(|p| p.offset == w.offset) else { return };
+        for back in 0..LASTS.min(self.notch + 1) {
+            let then = &pane.frames[self.notch - back];
+            let stopped: Vec<Constraint> =
+                then.packets().filter(|p| is_subject(p)).flat_map(|p| then.stopped_by(p)).collect();
+            if !stopped.is_empty() {
+                self.draw_constraints(shapes, a, w, &stopped, 1.0 - back as f32 / LASTS as f32);
+                return;
+            }
+        }
+    }
+
+    /// Each constraint's surface, and the direction in from there.
+    fn draw_constraints(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, all: &[Constraint], alpha: f32) {
+        let k = a.scale;
+        let at = |q: Pos| a.px(q + w.offset);
+        for c in all {
+            let along = Pos::new(-c.toward.y, c.toward.x) * 0.35;
+            overlay::line(shapes, at(c.point - along), at(c.point + along), k * 0.045, rgba(BLOCKED, alpha));
+            overlay::arrow(shapes, at(c.point), at(c.point + c.toward * 0.35), k * 0.03, rgba(BLOCKED, alpha));
         }
     }
 
@@ -428,18 +441,70 @@ impl Zoo {
         let here = cell.position;
         let lit = overlay::pulse(self.time);
         match self.selected {
-            One | ManyColors | TwoColors | Hypothetical | Mass => {
+            Value | Origin => {
                 for p in u.packets() {
-                    // Packets on one spot hide each other, so the label counts them all.
-                    let here = u.packets().filter(|q| q.position.distance(p.position) < 0.02);
-                    let text = here.map(|q| num(q.mass)).collect::<Vec<_>>().join("+");
-                    let size = fit(shapes, &text, k * 0.16, k * WIDE * 0.85);
-                    shapes.text(at(p.position), size, &text, rgba(BACKDROP, 1.0));
+                    self.draw_mass(shapes, a, w, p);
+                }
+                for c in u.cells.iter().filter(|c| !c.cached.is_empty()) {
+                    let f = c.density();
+                    if self.selected == Value {
+                        let sum = c.cached.iter().map(|p| num(p.mass)).collect::<Vec<_>>().join(" + ");
+                        let text = if c.cached.len() > 1 { format!("{sum} = {}", num(f.value)) } else { sum };
+                        tag(shapes, at(c.position) - Vec2::new(0.0, k * 0.36), &text, k * 0.15, DENSITY);
+                    } else {
+                        for p in &c.cached {
+                            overlay::line(shapes, at(p.position), at(f.origin), k * 0.02, rgba(INK, 0.7));
+                        }
+                        cross(shapes, at(f.origin), k * 0.09, k * 0.03, rgba(INK, 1.0));
+                    }
                 }
             }
-            Loss => {
+            Local => {
                 if let Some(p) = &w.subject {
-                    self.draw_loss(shapes, a, w, p);
+                    for c in u.physics.space.locale(p.position) {
+                        let f = u.cells[c].density();
+                        overlay::line(shapes, at(f.origin), at(p.position), k * 0.025, rgba(DENSITY, 1.0));
+                        cross(shapes, at(f.origin), k * 0.06, k * 0.02, rgba(INK, 1.0));
+                    }
+                    for c in u.physics.space.locale(p.position) {
+                        let f = u.cells[c].density();
+                        // Named at the cell, so the three never sit on one another.
+                        let text = num1(f.at(p.position).max(0.0));
+                        tag(shapes, at(u.cells[c].position) - Vec2::new(0.0, k * 0.3), &text, k * 0.17, DENSITY);
+                    }
+                    ring(shapes, at(p.position), k * 0.24, rgba(lit, 1.0), k * 0.03);
+                }
+            }
+            Intend => {
+                if let Some(p) = &w.subject {
+                    let to = at(p.position + (p.intention - p.position) * 10.0);
+                    dashed(shapes, at(p.position), to, k * 0.025, rgba(VELOCITY, 0.9));
+                    ring(shapes, to, k * WIDE * 0.5, rgba(VELOCITY, 0.9), k * 0.02);
+                }
+            }
+            Walls => self.draw_stopped(shapes, a, w),
+            Dense | ByMass => {
+                if let Some(p) = &w.subject {
+                    self.draw_too_dense(shapes, a, w, p);
+                    for q in u.packets() {
+                        self.draw_packet(shapes, a, w.offset, q, 1.0);
+                    }
+                    self.draw_stopped(shapes, a, w);
+                }
+                for p in u.packets() {
+                    self.draw_mass(shapes, a, w, p);
+                }
+            }
+            Contentment => {
+                if let Some(p) = &w.subject
+                    && p.velocity == Pos::default()
+                {
+                    tag(shapes, at(p.position) + Vec2::new(0.0, k * 0.35), "at rest", k * 0.17, DENSITY);
+                }
+            }
+            Pull | Pit | One | ManyColors | TwoColors | Hypothetical => {
+                for p in u.packets() {
+                    self.draw_mass(shapes, a, w, p);
                 }
             }
             Vacuum => {
@@ -513,30 +578,6 @@ impl Zoo {
                 }
                 _ => {}
             },
-            Field | DensityField => {
-                let f = cell.density();
-                self.draw_fall(shapes, a, w, f);
-                for p in &cell.cached {
-                    overlay::line(shapes, at(p.position), at(f.origin), k * 0.02, rgba(INK, 0.7));
-                    if self.selected == DensityField {
-                        tag(shapes, at(p.position), &num(p.mass), k * 0.16, INK);
-                    }
-                }
-                cross(shapes, at(f.origin), k * 0.1, k * 0.035, rgba(INK, 1.0));
-                // Read off the field, straight away from its origin.
-                for n in 0..4 {
-                    let p = f.origin + Pos::new(0.5 * n as f32, 0.0);
-                    tag(shapes, at(p) - Vec2::new(0.0, k * 0.42), &num(f.at(p)), k * 0.16, DENSITY);
-                }
-            }
-            BoundaryField | GravityField => {
-                let (kind, color) =
-                    if self.selected == BoundaryField { (Kind::Boundary, BLOCKED) } else { (Kind::Gravity, PULL) };
-                let cells = if kind == Kind::Gravity { 0..u.cells.len() } else { i..i + 1 };
-                for f in cells.flat_map(|i| &u.cells[i].fields).filter(|f| f.kind == kind) {
-                    self.draw_linear(shapes, a, w, f, color);
-                }
-            }
             PositionField => {
                 if let (Some(f), Some(p)) = (cell.fields.iter().find(|f| f.kind == Kind::Position), &w.subject) {
                     self.draw_square(shapes, at(f.origin), k, CELL);
@@ -544,29 +585,6 @@ impl Zoo {
                     dashed(shapes, at(f.origin), at(f.origin + Pos::new(v.x, 0.0)), k * 0.03, rgba(lit, 1.0));
                     dashed(shapes, at(f.origin + Pos::new(v.x, 0.0)), at(p.position), k * 0.03, rgba(lit, 1.0));
                     tag(shapes, at(p.position) + Vec2::new(0.0, k * 0.38), &pair(v), k * 0.17, CELL);
-                }
-            }
-            LocalDensity => {
-                if let Some(p) = &w.subject {
-                    for c in u.physics.space.locale(p.position) {
-                        let f = u.cells[c].density();
-                        if f.value > 0.0 {
-                            cross(shapes, at(f.origin), k * 0.07, k * 0.025, rgba(INK, 1.0));
-                        }
-                        let mid = (at(f.origin) + at(p.position)) * 0.5;
-                        overlay::line(shapes, at(f.origin), at(p.position), k * 0.025, rgba(DENSITY, 1.0));
-                        tag(shapes, mid, &num(f.at(p.position)), k * 0.15, DENSITY);
-                    }
-                    ring(shapes, at(p.position), k * 0.3, rgba(lit, 1.0), k * 0.03);
-                }
-            }
-            Feedback => {
-                if let Some(p) = &w.subject {
-                    for (c, _) in u.feedback_for(p) {
-                        let from = u.cells[c].position;
-                        hex_outline(shapes, at(from), k * 0.96, k * 0.025, rgba(CELL, 0.9));
-                        dashed(shapes, at(from), at(p.position), k * 0.02, rgba(CELL, 0.8));
-                    }
                 }
             }
             Packet_ => {
@@ -604,6 +622,15 @@ impl Zoo {
         }
     }
 
+    /// A packet's mass on it. Packets on one spot hide each other, so the label counts them all.
+    fn draw_mass(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, p: &Packet) {
+        let k = a.scale;
+        let here = w.u.packets().filter(|q| q.position.distance(p.position) < 0.02);
+        let text = here.map(|q| num(q.mass)).collect::<Vec<_>>().join("+");
+        let size = fit(shapes, &text, k * 0.16, k * WIDE * 0.85);
+        shapes.text(a.px(p.position + w.offset), size, &text, rgba(BACKDROP, 1.0));
+    }
+
     /// A radial field: strongest at its origin and falling away from it. It has no edge; the shade
     /// only shows where its value is above 0.
     fn draw_fall(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, f: &Field) {
@@ -612,14 +639,17 @@ impl Zoo {
         }
         let at = a.px(f.origin + w.offset);
         let zero = a.scale * f.value / f.slope;
-        // Rings read off the field itself, so the shade is its value.
-        for n in (1..=16).rev() {
-            let r = n as f32 / 16.0;
-            shapes.circle(at, zero * r, rgba(DENSITY, 0.055));
+        // Rings read off the field itself: the denser, the stronger.
+        let strength = 0.03 + 0.012 * f.value.min(8.0);
+        for n in (1..=8).rev() {
+            shapes.circle(at, zero * n as f32 / 8.0, rgba(DENSITY, strength * 0.5));
         }
-        // Packets over the shade, so it doesn't change their colours.
-        for p in w.u.packets().filter(|p| !is_subject(p)).chain(&w.subject) {
-            self.draw_packet(shapes, a, w.offset, p, 1.0);
+        ring(shapes, at, zero, rgba(DENSITY, 0.25), a.scale * 0.01);
+        if !self.stage.live {
+            // Packets over the shade, so it doesn't change their colours.
+            for p in w.u.packets().filter(|p| !is_subject(p)).chain(&w.subject) {
+                self.draw_packet(shapes, a, w.offset, p, 1.0);
+            }
         }
     }
 
@@ -879,58 +909,88 @@ impl Zoo {
             One => {
                 for q in u.packets() {
                     let floor = p.space.bounds().1.y;
-                    row("height above the floor", format!("{:.2} cells", floor - q.position.y));
-                    row("speed", format!("{:.1} cells per second", q.velocity.length() * RATE));
-                    row(
-                        "not decided yet",
-                        "whether a packet feels the density it makes itself; here it doesn't".into(),
-                    );
+                    row("height above the floor", format!("{:.2} cells", (floor - q.position.y).max(0.0)));
                 }
             }
             ManyColors | TwoColors | Hypothetical => {
                 for (s, pane) in shown.iter().zip(&self.stage.panes) {
                     let mut all: Vec<&Packet> = s.u.packets().collect();
                     all.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
-                    let order = all.iter().map(|p| color(p)).collect::<Vec<_>>().join(", ");
+                    // Packets at one height share a place.
+                    let mut order = String::new();
+                    for (n, p) in all.iter().enumerate() {
+                        let level = n > 0 && p.position.y - all[n - 1].position.y < 0.05;
+                        order += if n == 0 {
+                            ""
+                        } else if level {
+                            " + "
+                        } else {
+                            ", "
+                        };
+                        order += color(p);
+                    }
                     let title = if pane.caption.is_empty() { "now" } else { pane.caption };
                     row(&format!("{title}: top to bottom"), order);
                 }
             }
-            Loss => {
-                row("loss", "local density + mass x gravity x height".into());
-                each(&mut row, &|s, q| {
-                    let feedback: Vec<&v4::Feedback> = s.u.feedback_for(q).into_iter().map(|(_, f)| f).collect();
-                    let to = s.u.resolve(q).intention;
-                    if to == q.position {
-                        return "already at the least loss, so it stays".into();
-                    }
-                    let (here, there) = (q.loss_parts(q.position, &feedback), q.loss_parts(to, &feedback));
-                    format!(
-                        "density {} here, {} there; the drop gains {}",
-                        num(here.0),
-                        num(there.0),
-                        num(here.1 - there.1)
-                    )
-                });
+            Pit => {
+                // Within a hundredth of a cell of where it was a quarter of a second ago.
+                let before = &self.stage.panes[0].frames[self.notch.saturating_sub(15)];
+                let near = |q: &&Packet| {
+                    before.packets().any(|b| b.colour == q.colour && b.position.distance(q.position) < 0.01)
+                };
+                let still = if self.notch < 15 { 0 } else { u.packets().filter(near).count() };
+                row("holding still", format!("{still} of {}", u.packets().count()));
             }
+            Local => {
+                if let Some(q) = &w.subject {
+                    let locale = p.space.locale(q.position);
+                    let parts: Vec<String> =
+                        locale.iter().map(|&c| num1(u.cells[c].density().at(q.position).max(0.0))).collect();
+                    let average = num1(u.local_density(q.position));
+                    row("at the outlined packet", format!("({}) / 3 = {average}", parts.join(" + ")));
+                }
+            }
+            Dense | ByMass => {
+                each(&mut row, &|s, q| {
+                    let (here, limit) = (s.u.local_density(q.position), s.u.physics.limit(q.mass));
+                    format!("local density {}, too dense above {}", num1(here), num1(limit))
+                });
+                row("my placeholder", format!("too dense = {} x mass", num(p.dense)));
+            }
+            Walls => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity * RATE))),
+            Pull => {
+                row(
+                    "my placeholder",
+                    format!("every second, {} cells per second faster", num1(p.gravity * RATE * RATE)),
+                );
+            }
+            Intend => each(&mut row, &|_, q| format!("moving {} cells per second", pair(q.velocity * RATE))),
+            Drag | Friction | Contentment => {
+                each(&mut row, &|_, q| format!("{:.1} cells per second", q.velocity.length() * RATE));
+                let now = shown.last().map_or(p, |s| &s.u.physics);
+                let text = match self.selected {
+                    Drag => format!("{} of its velocity a phase", now.drag),
+                    Friction => format!("{} of its velocity into the wall", num(now.friction)),
+                    _ => format!("{} cells per second x mass", num(now.contentment * RATE)),
+                };
+                row("my placeholder", text);
+            }
+            Regions | Value | Origin => {}
             Physics_ => {
-                row("gravity", num(p.gravity));
-                row("pace", num(Physics::of(p.space).pace));
-                row("drag, at a density of 1", num(p.drag));
-                row("friction, deflecting off something", num(p.friction));
-                row("contentment, the dead zone", num(p.contentment));
+                let shipped = Physics::new(p.space.columns, p.space.rows);
+                row("gravity", format!("{} cells per phase, each phase", shipped.gravity));
+                row("too dense", format!("{} x mass", num(shipped.dense)));
+                row("drag", format!("{} of its velocity a phase", num(shipped.drag)));
+                row("friction", format!("{} of its velocity into something", num(shipped.friction)));
+                row("contentment", format!("{} x mass", shipped.contentment));
+                row("these numbers", "are my placeholders".into());
             }
             Lattice_ => {
                 row("aligned", "4 cells one separation away, 4 more on the corners".into());
                 row("offset", "6 cells, all one separation away".into());
             }
             Shape => row("this one", format!("{} columns by {} rows", p.space.columns, p.space.rows)),
-            Gravity => {
-                row("the one value", num(p.gravity));
-                for q in u.packets() {
-                    row(name(q), format!("moved {} down", num(q.velocity.y)));
-                }
-            }
             Vacuum => row(
                 "cells of vacuum",
                 format!("{} of {}", u.cells.iter().filter(|c| c.cached.is_empty()).count(), u.cells.len()),
@@ -976,38 +1036,11 @@ impl Zoo {
                 row("feedback entries", cell.feedback.len().to_string());
                 row("density", field_text(cell.density()));
             }
-            Field | DensityField => {
-                let f = cell.density();
-                row("value", num(f.value));
-                row("slope", format!("{} less per cell separation", num(f.slope)));
-                row("origin", point(f.origin));
-                row("mode", "radial".into());
-                row("type", "density".into());
-            }
-            BoundaryField | GravityField | PositionField => {
-                let want = match self.selected {
-                    BoundaryField => Kind::Boundary,
-                    GravityField => Kind::Gravity,
-                    _ => Kind::Position,
-                };
-                for f in cell.fields.iter().filter(|f| f.kind == want) {
+            PositionField => {
+                for f in cell.fields.iter().filter(|f| f.kind == Kind::Position) {
                     row(kind(f.kind), field_text(f));
-                    if let (Kind::Position, Some(q)) = (want, &w.subject) {
+                    if let Some(q) = &w.subject {
                         row("at the outlined packet", pair(f.pair(q.position)));
-                    }
-                }
-            }
-            LocalDensity => {
-                if let Some(q) = &w.subject {
-                    let parts: Vec<String> =
-                        p.space.locale(q.position).iter().map(|&c| num(u.cells[c].density().at(q.position))).collect();
-                    row("at the ring", format!("({}) / 3 = {}", parts.join(" + "), num(u.local_density(q.position))));
-                }
-            }
-            Feedback => {
-                if let Some(q) = &w.subject {
-                    for (n, (_, f)) in u.feedback_for(q).into_iter().enumerate() {
-                        row(["nearest cell", "second", "third"][n], feedback_text(f));
                     }
                 }
             }
@@ -1022,19 +1055,11 @@ impl Zoo {
             }
             PacketPosition => each(&mut row, &|_, q| point(q.position)),
             PacketPhase => each(&mut row, &|_, q| q.phase.to_string()),
-            Velocity => each(&mut row, &|_, q| {
-                let angle = (-q.velocity.y).atan2(q.velocity.x).to_degrees();
-                format!("magnitude {}, directionality {angle:.0} degrees", num(q.velocity.length()))
-            }),
-            Mass => {
-                for q in [exhibits::YELLOW, exhibits::CYAN, exhibits::PINK] {
-                    let of = u.packets().filter(|p| p.mass == q).collect::<Vec<_>>();
-                    row(of.first().map_or("", |p| name(p)), format!("{} of them", of.len()));
-                }
-            }
-            Intention => each(&mut row, &|_, q| format!("from {} to {}", point(q.position), point(q.intention))),
             Colour => row("packets", format!("{}", u.packets().count())),
             Modes => {}
+        }
+        if let Some(from) = source(self.selected) {
+            row("from", from.into());
         }
         out
     }
@@ -1100,10 +1125,16 @@ fn field_text(f: &Field) -> String {
 }
 
 fn feedback_text(f: &Feedback) -> String {
-    let density = f.fields.iter().find(|f| f.kind == Kind::Density).map_or(0.0, |d| d.at(f.packet.position).max(0.0));
-    let walls = f.fields.iter().filter(|f| f.kind == Kind::Boundary).count();
-    let walls = if walls > 0 { ", and a boundary" } else { "" };
-    format!("density {} where it is, the one gravity{walls}", num(density))
+    let what = |c: &Constraint| match c.obstruction {
+        Obstruction::Boundary => "the boundary in the way",
+        Obstruction::Density(_) => "too dense ahead",
+    };
+    f.constraints.first().map_or("nothing in the way", what).into()
+}
+
+/// A number to one place.
+fn num1(v: f32) -> String {
+    format!("{v:.1}")
 }
 
 // Drawing.
