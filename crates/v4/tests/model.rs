@@ -313,6 +313,25 @@ fn momentum_rest_without_friction_gains_nothing() {
     assert!(path.iter().all(|p| p.velocity().length() <= 0.0033 && p.position.y > 2.49), "{:?}", path.last());
 }
 
+#[test]
+fn boundary_a_slant_turns_a_fall_into_movement_along_it() {
+    let physics = Physics::new(9, 7).with(|c| c.contentment = 0.0);
+    let mut u = Universe::new(physics, &[packet(2.0, 1.0, 0.0, 0.0, 0.0)]);
+    let (point, out) = (Pos::new(0.0, 0.7), Pos::new(-0.5, 0.75f32.sqrt()));
+    u.lay(point, out);
+    let weight = 2.0 * physics.constants.gravity;
+    let mut spent = 0.0;
+    for _ in 0..480 {
+        u.advance();
+        let p = u.packets().next().unwrap();
+        let o = p.outcome;
+        spent += o.moving + o.turning + o.dropped - o.turned;
+        assert!((p.position - point).dot(out) < 1e-3, "never through it: {p:?}");
+        assert!(((p.held() + spent) / weight - p.position.y).abs() < 2e-3, "energy and height agree: {p:?}");
+    }
+    assert!(u.packets().next().unwrap().position.x > 6.0, "it went downhill");
+}
+
 /// A packet of `mass` thrown at a cell holding four packets of `into`.
 fn thrown(mass: f32, into: f32) -> f32 {
     let physics = frictionless(Physics::new(7, 5));
