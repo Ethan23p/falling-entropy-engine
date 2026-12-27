@@ -95,7 +95,7 @@ fn boundary_nothing_leaves_the_hexagons_however_fast() {
         let start = packet(1.0, c.x + 0.3 * turn.sin(), c.y + 0.3 * turn.cos(), speed * turn.cos(), speed * turn.sin());
         for p in alone(physics, start, 60) {
             assert!(physics.space.holds(physics.space.region(p.position), p.position), "{start:?} got to {p:?}");
-            assert!((p.velocity.length() - speed).abs() < 1e-3, "{start:?} changed speed: {p:?}");
+            assert!((p.velocity().length() - speed).abs() < 1e-3, "{start:?} changed speed: {p:?}");
         }
     }
 }
@@ -105,7 +105,7 @@ fn boundary_two_sides_met_squarely_send_a_packet_straight_back() {
     let physics = frictionless(Physics::new(4, 4));
     let tip = physics.space.spot(physics.space.at(3, 1).unwrap());
     let end = alone(physics, packet(1.0, tip.x, tip.y, 0.0, 0.05), 30)[29];
-    assert!((end.position.x - tip.x).abs() < 1e-3 && end.velocity.y < -0.049, "{end:?}");
+    assert!((end.position.x - tip.x).abs() < 1e-3 && end.velocity().y < -0.049, "{end:?}");
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn gravity_counts_once_however_many_cells_signal_it() {
     let i = physics.space.region(p.position);
     assert_eq!(u.feedback_for(i, 0).iter().filter(|f| f.impulses.len() == 1).count(), 3);
     u.advance();
-    assert!((u.packets().next().unwrap().velocity.y - physics.constants.gravity).abs() < 1e-7);
+    assert!((u.packets().next().unwrap().velocity().y - physics.constants.gravity).abs() < 1e-7);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn velocity_persists_with_nothing_in_the_way() {
     let start = packet(2.0, 1.0, 2.0, 0.1, 0.02);
     let end = alone(frictionless(Physics::new(12, 6)), start, 50)[49];
     assert!(end.position.distance(Pos::new(6.0, 3.0)) < 1e-3, "{end:?}");
-    assert!(end.velocity.distance(start.velocity) < 1e-6);
+    assert!(end.velocity().distance(start.velocity()) < 1e-6);
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn boundary_deflects_and_friction_burns() {
     let physics = frictionless(Physics::new(4, 4)).with(|c| c.friction = 0.4);
     let path = alone(physics, packet(1.0, 1.0, 1.0, -0.2, 0.0), 30);
     let after = path.last().unwrap();
-    assert!((after.velocity.x - 0.12).abs() < 1e-5 && after.energy > 0.0, "{after:?}");
+    assert!((after.velocity().x - 0.12).abs() < 1e-5 && after.energy > 0.0, "{after:?}");
     assert!(path.iter().all(|p| p.position.x >= -1e-4));
 }
 
@@ -194,6 +194,57 @@ fn fall_a_lone_packet_lands_bounces_lower_and_stays_on_the_floor() {
     let top = path[landed..].iter().map(|p| p.position.y).fold(6.5, f32::min);
     assert!(top > 2.0 && top < 6.0, "bounces to {top}");
     assert!(path[420..].iter().all(|p| (p.position.y - 6.5).abs() < 0.01), "{:?}", path.last());
+}
+
+#[test]
+fn momentum_has_an_origin_and_a_destination() {
+    // On a small field, crowded enough to meet every kind of obstruction.
+    let physics = Physics::new(4, 4);
+    let mut u = Universe::new(
+        physics,
+        &crowd(&physics, 40).iter().enumerate().map(|(k, p)| Packet { colour: k as u32, ..*p }).collect::<Vec<_>>(),
+    );
+    let held = |u: &Universe| {
+        let mut all: Vec<Packet> = u.packets().collect();
+        all.sort_by_key(|p| p.colour);
+        all
+    };
+    let (mut before, mut pushes) = (held(&u), 0);
+    for _ in 0..200 {
+        u.advance();
+        let after = held(&u);
+        for (b, a) in before.iter().zip(&after) {
+            let o = a.outcome;
+            // Unless contentment let go of it, what it holds is what it held, and what came and went.
+            let sum = b.momentum - o.moving + o.pushed + o.granted;
+            assert!(a.momentum == Pos::default() || a.momentum.distance(sum) < 1e-5, "{b:?} to {a:?}");
+            let amount = b.momentum.length() - o.moving.length() - o.burned + o.entered;
+            assert!((a.momentum.length() - amount).abs() < 1e-5, "{b:?} to {a:?}");
+            assert!((a.energy - b.energy - o.burned).abs() < 1e-5);
+            pushes += (o.pushed != Pos::default()) as usize;
+        }
+        before = after;
+    }
+    assert!(pushes > 100, "{pushes}");
+}
+
+#[test]
+fn momentum_falling_gains_more_than_moving_costs() {
+    let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
+    let falling = path.iter().take_while(|p| p.outcome.pushed == Pos::default());
+    assert!(falling.skip(1).all(|p| 0.0 < p.outcome.moving.y && p.outcome.moving.y < p.outcome.granted.y));
+}
+
+#[test]
+fn momentum_at_rest_the_boundary_pushes_back_what_gravity_grants() {
+    // By itself, without contentment's dead zone.
+    let physics = Physics::of(Space::column(7)).with(|c| c.contentment = 0.0);
+    let path = alone(physics, packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
+    for p in &path[440..] {
+        let o = p.outcome;
+        assert!((o.pushed + o.granted).length() < 1e-3 * o.granted.length(), "{p:?}");
+        assert!(p.momentum.y > 0.0 && p.momentum.y < o.granted.y && o.moving.length() < 1e-6, "{p:?}");
+    }
 }
 
 /// A packet of `mass` thrown at a cell holding four packets of `into`.
@@ -207,7 +258,7 @@ fn thrown(mass: f32, into: f32) -> f32 {
     for _ in 0..100 {
         u.advance();
     }
-    u.packets().find(|p| p.colour == 1).unwrap().velocity.x
+    u.packets().find(|p| p.colour == 1).unwrap().velocity().x
 }
 
 #[test]

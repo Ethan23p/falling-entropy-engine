@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 
 use engine::glam::Vec2;
 use engine::{Input, Screen, Shapes, rgba};
-use v4::{Constraint, Feedback, Field, Kind, Lattice, Map, Mode, Obstruction, Packet, Physics, Pos, STEPS};
+use v4::{Constraint, Feedback, Field, Kind, Lattice, Map, Mode, Obstruction, Outcome, Packet, Physics, Pos, STEPS};
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
@@ -49,7 +49,7 @@ fn layers(item: Item) -> Layers {
         Cell | CellPosition | CellFields | PositionField | CellFeedback => Layers { cell: true, ..PLAIN },
         CellPhase | CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
-        _ if source(item).is_some() => Layers { held: true, fields: !matches!(item, Regions), ..PLAIN },
+        _ if source(item).is_some() => Layers { held: true, fields: !matches!(item, Regions | Momentum), ..PLAIN },
         _ => PLAIN,
     }
 }
@@ -107,6 +107,19 @@ impl Areas {
     }
 }
 
+/// Where a packet's momentum came from and went, up to a phase.
+#[derive(Clone, Copy, Default)]
+struct Book {
+    held: Pos,
+    entered: f32,
+    moved: f32,
+    burned: f32,
+    /// The phase's own.
+    last: Outcome,
+    /// Turns momentum into gravity's grants.
+    one: f32,
+}
+
 /// The universe on show, where it is drawn, and its subject.
 struct Shown {
     u: Map,
@@ -116,7 +129,7 @@ struct Shown {
 
 impl Default for Zoo {
     fn default() -> Self {
-        let selected = Item::Regions;
+        let selected = Item::Momentum;
         let stage = build(selected);
         Zoo {
             selected,
@@ -361,11 +374,11 @@ impl Zoo {
             self.draw_packet(shapes, a, w.offset, p, 1.0);
         }
         if l.velocity {
-            for p in u.packets().filter(|p| p.velocity.length() > 1e-4) {
+            for p in u.packets().filter(|p| p.velocity().length() > 1e-4) {
                 overlay::arrow(
                     shapes,
                     at(p.position),
-                    at(p.position + p.velocity * LONGER),
+                    at(p.position + p.velocity() * LONGER),
                     k * 0.03,
                     rgba(VELOCITY, 1.0),
                 );
@@ -425,6 +438,100 @@ impl Zoo {
                 return;
             }
         }
+    }
+
+    /// What gravity grants the packet, and what the boundary pushes back with, at one scale.
+    fn draw_exchange(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        const LASTS: usize = 18;
+        let Some(p) = &w.subject else { return };
+        let k = a.scale;
+        let at = |q: Pos| a.px(q + w.offset);
+        let grant = p.mass * w.u.physics.constants.gravity;
+        // A hard landing is far off the scale: it is drawn as long as there is room for.
+        let long = |v: Pos| (v * (0.3 / grant)).at_most(1.4);
+        let down = p.position + Pos::new(0.3, 0.0);
+        overlay::arrow(shapes, at(down), at(down + Pos::new(0.0, 0.3)), k * 0.035, rgba(PULL, 1.0));
+        let frames = &self.stage.panes[0].frames;
+        for back in 0..LASTS.min(self.notch + 1) {
+            let Some(then) = frames[self.notch - back].packets().next() else { return };
+            if then.outcome.pushed != Pos::default() {
+                let from = then.position - Pos::new(0.3, 0.0);
+                let ink = rgba(BLOCKED, 1.0 - back as f32 / LASTS as f32);
+                overlay::arrow(shapes, at(from), at(from + long(then.outcome.pushed)), k * 0.035, ink);
+                return;
+            }
+        }
+    }
+
+    /// The packet's momentum over the whole run, and where all of it came from and went.
+    fn draw_books(&self, shapes: &mut Shapes, a: &Areas) {
+        const EVERY: usize = 3;
+        let k = a.scale;
+        let books = self.books();
+        let (left, right) = (1.0, 4.6);
+        let x = |n: usize| left + (right - left) * n as f32 / books.len() as f32;
+        let wide = k * (right - left) * EVERY as f32 / books.len() as f32;
+        let ink = |n: usize| if n <= self.notch { 1.0 } else { 0.25 };
+        let bar = |shapes: &mut Shapes, n: usize, from: f32, to: f32, color: u32| {
+            let (p, q) = (a.px(Pos::new(x(n), from)), a.px(Pos::new(x(n), to)));
+            let size = Vec2::new(wide * 1.08, (q.y - p.y).abs());
+            shapes.rect((p + q) * 0.5 + Vec2::new(wide * 0.5, 0.0), size, rgba(color, ink(n)));
+        };
+        let most = |f: &dyn Fn(&Book) -> f32| books.iter().map(f).fold(1e-6, f32::max);
+        let title = |shapes: &mut Shapes, x: f32, y: f32, text: &str, color: u32| {
+            label(shapes, a.px(Pos::new(x, y)), k * 0.16, text, color);
+        };
+
+        // What it holds: heading down below the line, heading up above it.
+        let (down, up) = (most(&|b| b.held.y), most(&|b| -b.held.y));
+        let (top, foot) = (0.0, 2.0);
+        let tall = (foot - top) / (down + up);
+        let zero = top + up * tall;
+        title(shapes, left, top - 0.3, "momentum it holds", INK);
+        for n in (0..books.len()).step_by(EVERY) {
+            bar(shapes, n, zero, zero + books[n].held.y * tall, VELOCITY);
+        }
+        overlay::line(shapes, a.px(Pos::new(left, zero)), a.px(Pos::new(right, zero)), k * 0.012, rgba(MUTED, 1.0));
+        title(shapes, right - 0.75, zero - 0.13, "heading up", MUTED);
+        title(shapes, right - 0.95, zero + 0.13, "heading down", MUTED);
+
+        // Everything gravity put in: spent, burned, or still held.
+        let (top, foot) = (2.75, 4.35);
+        let tall = (foot - top) / most(&|b| b.moved + b.burned + b.held.length());
+        title(shapes, left, top - 0.3, "all that gravity put in", PULL);
+        for n in (0..books.len()).step_by(EVERY) {
+            let b = &books[n];
+            let mut y = foot;
+            for (amount, color) in [(b.moved, CELL), (b.burned, BLOCKED), (b.held.length(), VELOCITY)] {
+                bar(shapes, n, y, y - amount * tall, color);
+                y -= amount * tall;
+            }
+        }
+        for (n, (text, color)) in [("moved", CELL), ("burned", BLOCKED), ("held", VELOCITY)].into_iter().enumerate() {
+            title(shapes, left + 0.85 * n as f32, foot + 0.17, text, color);
+        }
+        for (from, to) in [(0.0, 2.0), (2.75, 4.35)] {
+            let now = |y: f32| a.px(Pos::new(x(self.notch), y));
+            overlay::line(shapes, now(from), now(to), k * 0.015, rgba(INK, 0.9));
+        }
+    }
+
+    /// The packet's books so far, phase by phase, counted in what gravity grants it in one phase.
+    fn books(&self) -> Vec<Book> {
+        let mut so_far = Book::default();
+        let frames = &self.stage.panes[0].frames;
+        let enter = |u: &v4::Universe| {
+            let p = u.packets().next()?;
+            let one = 1.0 / (p.mass * u.physics.constants.gravity);
+            so_far.held = p.momentum * one;
+            so_far.entered += p.outcome.entered * one;
+            so_far.moved += p.outcome.moving.length() * one;
+            so_far.burned += p.outcome.burned * one;
+            so_far.last = p.outcome;
+            so_far.one = one;
+            Some(so_far)
+        };
+        frames.iter().filter_map(enter).collect()
     }
 
     /// Each constraint's surface, and the direction in from there.
@@ -490,6 +597,10 @@ impl Zoo {
                     ring(shapes, to, k * WIDE * 0.5, rgba(VELOCITY, 0.9), k * 0.02);
                 }
             }
+            Momentum => {
+                self.draw_exchange(shapes, a, w);
+                self.draw_books(shapes, a);
+            }
             Walls => self.draw_stopped(shapes, a, w),
             Dense | ByMass => {
                 if let Some(p) = &w.subject {
@@ -505,7 +616,7 @@ impl Zoo {
             }
             Contentment => {
                 if let Some(p) = &w.subject
-                    && p.velocity == Pos::default()
+                    && p.velocity() == Pos::default()
                 {
                     tag(shapes, at(p.position) + Vec2::new(0.0, k * 0.35), "at rest", k * 0.17, DENSITY);
                 }
@@ -916,6 +1027,40 @@ impl Zoo {
             }
         };
         match self.selected {
+            Momentum => {
+                let b = self.books()[self.notch];
+                let way = |y: f32| {
+                    if y > 0.005 {
+                        " down"
+                    } else if y < -0.005 {
+                        " up"
+                    } else {
+                        ""
+                    }
+                };
+                let text = |v: f32| format!("{:.2}{}", v.abs(), way(v));
+                row("it holds", text(b.held.y));
+                row("this phase: gravity grants", text(b.last.granted.y * b.one));
+                row("moving costs", format!("{:.2}", b.last.moving.length() * b.one));
+                row("the boundary pushes back", text(b.last.pushed.y * b.one));
+                row(
+                    "so far: put in by gravity",
+                    format!(
+                        "{:.1} = moved {:.1} + burned {:.1} + held {:.1}",
+                        b.entered,
+                        b.moved,
+                        b.burned,
+                        b.held.length()
+                    ),
+                );
+                row("counted in", "what gravity grants it in one phase".into());
+                let c = p.constants;
+                let back = 1.0 - c.friction;
+                row(
+                    "my placeholders",
+                    format!("moving costs {} of what it holds, the boundary reflects {}", c.drag, num(back)),
+                );
+            }
             One => {
                 for q in u.packets() {
                     let floor = p.space.extent().1.y;
@@ -968,20 +1113,20 @@ impl Zoo {
                 });
                 row("my placeholder", format!("too dense = {} x mass", num(p.constants.dense)));
             }
-            Walls => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity * RATE))),
+            Walls => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
             Pull => {
                 row(
                     "my placeholder",
                     format!("every second, {} cells per second faster", num1(p.constants.gravity * RATE * RATE)),
                 );
             }
-            Intend => each(&mut row, &|_, q| format!("moving {} cells per second", pair(q.velocity * RATE))),
+            Intend => each(&mut row, &|_, q| format!("moving {} cells per second", pair(q.velocity() * RATE))),
             Drag | Friction | Contentment => {
-                each(&mut row, &|_, q| format!("{:.1} cells per second", q.velocity.length() * RATE));
+                each(&mut row, &|_, q| format!("{:.1} cells per second", q.velocity().length() * RATE));
                 let now = shown.last().map_or(p, |s| &s.u.physics);
                 let text = match self.selected {
-                    Drag => format!("{} of its velocity a phase", now.constants.drag),
-                    Friction => format!("{} of its velocity into the wall", num(now.constants.friction)),
+                    Drag => format!("{} of its momentum a phase", now.constants.drag),
+                    Friction => format!("{} of its momentum into the wall", num(now.constants.friction)),
                     _ => format!("{} cells per second x mass", num(now.constants.contentment * RATE)),
                 };
                 row("my placeholder", text);
@@ -989,10 +1134,10 @@ impl Zoo {
             Regions | Value | Origin => {}
             Physics_ => {
                 let shipped = Physics::new(p.space.columns, p.space.rows);
-                row("gravity", format!("{} cells per phase, each phase", shipped.constants.gravity));
+                row("gravity", format!("{} x mass of momentum, each phase", shipped.constants.gravity));
                 row("too dense", format!("{} x mass", num(shipped.constants.dense)));
-                row("drag", format!("{} of its velocity a phase", num(shipped.constants.drag)));
-                row("friction", format!("{} of its velocity into something", num(shipped.constants.friction)));
+                row("drag", format!("{} of its momentum a phase", num(shipped.constants.drag)));
+                row("friction", format!("{} of its momentum into something", num(shipped.constants.friction)));
                 row("contentment", format!("{} x mass", shipped.constants.contentment));
                 row("these numbers", "are my placeholders".into());
             }
@@ -1059,7 +1204,8 @@ impl Zoo {
                     row("mass", num(q.mass));
                     row("position", reading(u, q, q.position));
                     row("phase", q.phase.to_string());
-                    row("velocity", pair(q.velocity));
+                    row("momentum", pair(q.momentum));
+                    row("velocity", pair(q.velocity()));
                     row("intention", reading(u, q, q.intention));
                 }
             }

@@ -189,14 +189,15 @@ pub struct Physics {
 /// What every cell knows alike.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Constants {
-    /// The gravity field's one value: the velocity it gives a packet each phase, downward.
+    /// The gravity field's one value: the momentum it grants a packet each phase, downward,
+    /// per unit of its mass.
     pub gravity: f32,
     /// How dense is too dense: the local density a packet can't climb past, per unit of its mass.
     pub dense: f32,
-    /// The efficiency of movement: the share of its velocity a packet burns by moving, each phase.
+    /// The efficiency of movement: the share of its momentum a packet spends on a phase's move.
     pub drag: f32,
-    /// The efficiency of transfer between entities: the share of its velocity into something that
-    /// a packet burns by deflecting off it.
+    /// The efficiency of transfer between entities: the share of its momentum into something that
+    /// is burned there; the rest is reflected back at it.
     pub friction: f32,
     /// The dead zone, per unit of mass: a packet slower than this comes to rest.
     pub contentment: f32,

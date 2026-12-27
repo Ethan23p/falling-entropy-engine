@@ -172,7 +172,8 @@ impl Cell {
             self.fields.iter().filter_map(|f| boundary(f, packet)).filter(mine).collect();
         constraints.extend(self.too_dense(neighbours, packet, constants));
         let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
-        let impulses = gravity.map(|f| Impulse { kind: f.kind, velocity: f.rises * -f.slope }).collect();
+        let impulses =
+            gravity.map(|f| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) }).collect();
         Feedback { from: Pos::default(), packet: *packet, constraints, impulses }
     }
 
@@ -315,10 +316,10 @@ pub enum Obstruction {
     Density(Pos),
 }
 
-/// A change of velocity a field asks for. Every cell signals the same gravity: the packet counts
+/// Momentum a field grants, and which way. Every cell signals the same gravity: the packet counts
 /// one kind of impulse once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Impulse {
     pub kind: Kind,
-    pub velocity: Pos,
+    pub momentum: Pos,
 }
