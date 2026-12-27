@@ -15,7 +15,7 @@ use v4::{Feedback, Field, Kind, Lattice, Mode, Packet, Physics, Pos, STEPS, Univ
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
-use exhibits::{Item, MENU, Stage, build, entry, is_subject};
+use exhibits::{Item, MENU, RATE, SECONDS, Stage, build, entry, is_subject};
 
 const DENSITY: u32 = 0x4fbf7a;
 const CELL: u32 = 0xf0a848;
@@ -25,7 +25,7 @@ const BLOCKED: u32 = 0xff5a4f;
 /// How wide a packet is drawn, in cell separations. No rule reads it.
 const WIDE: f32 = 0.3;
 /// How much longer than a phase's move a velocity is drawn.
-const LONGER: f32 = 4.0;
+const LONGER: f32 = 2.0;
 
 /// What an exhibit draws of its universe, besides its own overlay.
 #[derive(Clone, Copy, PartialEq)]
@@ -45,7 +45,7 @@ const PLAIN: Layers = Layers { density: false, velocity: false, intention: false
 fn layers(item: Item) -> Layers {
     use Item::*;
     match item {
-        Hypothetical => Layers { density: true, intention: true, ..PLAIN },
+        One | ManyColors | TwoColors | Hypothetical => Layers { density: true, ..PLAIN },
         Loss => Layers { intention: true, ..PLAIN },
         Gravity | Velocity => Layers { velocity: true, ..PLAIN },
         CellCached => Layers { cell: true, velocity: true, ..PLAIN },
@@ -66,6 +66,8 @@ pub struct Zoo {
     stage: Stage,
     notch: usize,
     time: f32,
+    /// The part of a phase a play field has run past its frame.
+    played: f32,
     menu_hits: RefCell<Vec<(Rect, Item)>>,
     menu: Scroll,
     details: Scroll,
@@ -121,13 +123,14 @@ struct Shown<'a> {
 
 impl Default for Zoo {
     fn default() -> Self {
-        let selected = Item::Hypothetical;
+        let selected = Item::One;
         let stage = build(selected);
         Zoo {
             selected,
             notch: stage.opens,
             stage,
             time: 0.0,
+            played: 0.0,
             menu_hits: RefCell::default(),
             menu: Scroll::default(),
             details: Scroll::default(),
@@ -160,6 +163,14 @@ impl Zoo {
 
     pub fn advance(&mut self, dt: f32) {
         self.time += dt;
+        // A play field runs by itself, except while its slider is held.
+        if self.stage.live && !matches!(self.drag, Some(Drag::Slider)) {
+            self.played += dt * RATE;
+            let n = self.stage.notches.len();
+            let phases = self.played as usize;
+            self.played -= phases as f32;
+            self.notch = (self.notch + phases) % n;
+        }
     }
 
     pub fn areas(&self, s: Screen) -> Areas {
@@ -322,6 +333,16 @@ impl Zoo {
         if l.cell {
             hex_outline(shapes, at(u.cells[self.stage.cell].position), k, k * 0.035, rgba(CELL, 1.0));
         }
+        if self.stage.live {
+            // Where they just were, fading out.
+            let pane = self.stage.panes.iter().find(|p| p.offset == w.offset);
+            for back in 1..=5 {
+                let then = self.notch.checked_sub(back * 3);
+                for p in pane.zip(then).iter().flat_map(|(pane, then)| pane.frames[*then].packets()) {
+                    self.draw_packet(shapes, a, w.offset, p, 0.2 - back as f32 * 0.03);
+                }
+            }
+        }
         // The subject on top.
         for p in u.packets().filter(|p| !is_subject(p)).chain(&w.subject) {
             self.draw_packet(shapes, a, w.offset, p, 1.0);
@@ -407,7 +428,7 @@ impl Zoo {
         let here = cell.position;
         let lit = overlay::pulse(self.time);
         match self.selected {
-            Hypothetical | Mass => {
+            One | ManyColors | TwoColors | Hypothetical | Mass => {
                 for p in u.packets() {
                     // Packets on one spot hide each other, so the label counts them all.
                     let here = u.packets().filter(|q| q.position.distance(p.position) < 0.02);
@@ -807,6 +828,16 @@ impl Zoo {
             return;
         }
         let y = a.slider.min.y + a.size * 1.15;
+        if self.stage.live {
+            let (from, to) = (Vec2::new(self.notch_x(0, a) + a.size, y), Vec2::new(self.notch_x(n - 1, a), y));
+            let at = from.lerp(to, self.notch as f32 / (n - 1) as f32);
+            overlay::line(shapes, from, to, a.size * 0.12, rgba(MUTED, 0.7));
+            overlay::line(shapes, from, at, a.size * 0.2, rgba(CELL, 1.0));
+            shapes.circle(at, a.size * 0.5, rgba(CELL, 1.0));
+            let text = format!("{:.1} s, restarts at {SECONDS} s", self.notch as f32 / RATE);
+            shapes.text(Vec2::new((from.x + to.x) * 0.5, y + a.size * 1.35), a.size * 0.85, &text, rgba(INK, 1.0));
+            return;
+        }
         overlay::line(
             shapes,
             Vec2::new(self.notch_x(0, a), y),
@@ -845,18 +876,24 @@ impl Zoo {
             }
         };
         match self.selected {
-            Hypothetical => {
-                row("phase", (cell.phase).to_string());
+            One => {
+                for q in u.packets() {
+                    let floor = p.space.bounds().1.y;
+                    row("height above the floor", format!("{:.2} cells", floor - q.position.y));
+                    row("speed", format!("{:.1} cells per second", q.velocity.length() * RATE));
+                    row(
+                        "not decided yet",
+                        "whether a packet feels the density it makes itself; here it doesn't".into(),
+                    );
+                }
+            }
+            ManyColors | TwoColors | Hypothetical => {
                 for (s, pane) in shown.iter().zip(&self.stage.panes) {
                     let mut all: Vec<&Packet> = s.u.packets().collect();
                     all.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
-                    let text = |p: &&Packet| {
-                        format!("{} {}", color(p), ["top", "middle", "bottom"][s.u.physics.space.region(p.position)])
-                    };
-                    row(
-                        &format!("{}: cells, from the top", pane.caption),
-                        all.iter().map(text).collect::<Vec<_>>().join("; "),
-                    );
+                    let order = all.iter().map(|p| color(p)).collect::<Vec<_>>().join(", ");
+                    let title = if pane.caption.is_empty() { "now" } else { pane.caption };
+                    row(&format!("{title}: top to bottom"), order);
                 }
             }
             Loss => {
@@ -878,7 +915,10 @@ impl Zoo {
             }
             Physics_ => {
                 row("gravity", num(p.gravity));
-                row("stride, the most a packet moves in a phase", num(Physics::of(p.space).stride));
+                row("pace", num(Physics::of(p.space).pace));
+                row("drag, at a density of 1", num(p.drag));
+                row("friction, deflecting off something", num(p.friction));
+                row("contentment, the dead zone", num(p.contentment));
             }
             Lattice_ => {
                 row("aligned", "4 cells one separation away, 4 more on the corners".into());
@@ -1004,6 +1044,8 @@ fn name(p: &Packet) -> &'static str {
     match p.mass {
         exhibits::PINK => "pink (mass 4)",
         exhibits::CYAN => "cyan (mass 2)",
+        exhibits::GREEN => "green (mass 3)",
+        exhibits::VIOLET => "violet (mass 5)",
         _ => "yellow (mass 1)",
     }
 }
@@ -1174,7 +1216,7 @@ mod tests {
         for e in MENU {
             let mut zoo = Zoo::default();
             zoo.select(e.item);
-            for k in 0..zoo.stage.notches.len() {
+            for k in (0..zoo.stage.notches.len()).step_by(if zoo.stage.live { 60 } else { 1 }) {
                 zoo.notch = k;
                 assert!(zoo.shown().count() > 0);
                 zoo.rows();

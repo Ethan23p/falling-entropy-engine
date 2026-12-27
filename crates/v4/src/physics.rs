@@ -144,8 +144,14 @@ pub struct Physics {
     /// The slope of the gravity field, one value for the whole universe. It is what a unit of mass
     /// gains by being one cell separation lower, on the scale density is measured on.
     pub gravity: f32,
-    /// How far a packet moves in a phase, at most, in cell separations.
-    pub stride: f32,
+    /// How much of a unit of time a phase is.
+    pub pace: f32,
+    /// The share of its velocity a packet burns by moving for a phase through a local density of 1.
+    pub drag: f32,
+    /// The share of its velocity into something that a packet burns by deflecting off it.
+    pub friction: f32,
+    /// The dead zone: a packet slower than this comes to rest.
+    pub contentment: f32,
 }
 
 impl Physics {
@@ -154,6 +160,6 @@ impl Physics {
     }
 
     pub fn of(space: Space) -> Physics {
-        Physics { space, gravity: 0.2, stride: 0.04 }
+        Physics { space, gravity: 0.2, pace: 0.13, drag: 0.7, friction: 0.5, contentment: 0.0015 }
     }
 }
