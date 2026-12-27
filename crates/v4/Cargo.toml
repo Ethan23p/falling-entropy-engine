@@ -1,0 +1,8 @@
+[package]
+name = "v4"
+description = "Falling Entropy Engine v4: cells are fields, packets move between them, and density stands in for collisions. The CPU reference; no dependencies."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]

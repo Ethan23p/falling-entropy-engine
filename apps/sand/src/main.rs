@@ -1,11 +1,11 @@
 //! Falling Entropy Engine: the play field (`v3grid`: the grid and sub-cell model, an empty sandbox
 //! or a scene), with the player menu (`menu`: brush, scenes, pause, play and speed, saving and
-//! sharing scenes); and the zoo of the grid model's entities (`v3zoo`).
+//! sharing scenes); and the implementation zoo of the v4 model (`zoo`).
 //!
 //! The player menu is player-facing; the config panel is the dev side: the view, every physics
 //! value, how the play field runs, and Debug's readout.
 //!
-//! Native: `cargo run -p sand [-- --demo]`; the harness: `cargo run -p sand -- strip ...`. Web:
+//! Native: `cargo run -p sand [-- --demo [concept] [notch]]`; the harness: `cargo run -p sand -- strip ...`. Web:
 //! `trunk serve` from this folder, with `?demo` to start in the zoo.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -14,8 +14,8 @@ mod menu;
 mod overlay;
 mod snapshot;
 mod v3grid;
-mod v3zoo;
 mod view;
+mod zoo;
 
 use engine::{App, Frame, Input, Schema, Screen, Shapes, Tunable, Tuner};
 use v3::grid::{AIR, CAPACITY, Physics, SAND, SLATE, WATER};
@@ -107,7 +107,7 @@ const SANDBOX_COLUMNS: u32 = v3grid::SANDBOX.0;
 const SANDBOX_ROWS: u32 = v3grid::SANDBOX.1;
 
 impl Config {
-    /// Whether the view shows the zoo: the conceptual model's entities, from `v3`'s own data.
+    /// Whether the view shows the zoo: every concept of the v4 model, from `v4`'s own data.
     pub fn zoo(&self) -> bool {
         self.view == 1
     }
@@ -218,8 +218,8 @@ impl Tunable for Config {
 struct Game {
     tuner: Tuner<Config>,
     /// The zoo and where it sits.
-    zoo: v3zoo::Zoo3,
-    zoo_areas: Option<v3zoo::Areas>,
+    zoo: zoo::Zoo,
+    zoo_areas: Option<zoo::Areas>,
     /// The play field, and the player menu beside it.
     grid: GridGame,
     menu: Menu,
@@ -233,7 +233,7 @@ impl Game {
     fn new(tuner: Tuner<Config>) -> Self {
         Self {
             tuner,
-            zoo: v3zoo::Zoo3::default(),
+            zoo: zoo::Zoo::default(),
             zoo_areas: None,
             grid: GridGame::default(),
             menu: Menu::default(),
@@ -246,7 +246,9 @@ impl Game {
     fn arrange(&mut self, frame: &Frame) {
         self.screen = frame.screen();
         if self.tuner.current.zoo() {
-            self.zoo_areas = Some(self.zoo.areas(self.screen));
+            let a = self.zoo.areas(self.screen);
+            self.zoo.arrange(&a);
+            self.zoo_areas = Some(a);
         }
     }
 
@@ -316,11 +318,7 @@ impl App for Game {
     fn input(&mut self, input: Input, _frame: &Frame) {
         if self.tuner.current.zoo() {
             let a = self.zoo_areas.unwrap_or_else(|| self.zoo.areas(self.screen));
-            match input {
-                Input::Tap(p) => self.zoo.tap(p, &a),
-                Input::Pointer(p) => self.zoo.pointer(p, &a),
-                drag => self.zoo.drag(drag, &a),
-            }
+            self.zoo.input(input, &a);
             return;
         }
         match input {
@@ -415,5 +413,15 @@ fn main() {
     if demo {
         tuner.current.view = 1;
     }
-    engine::run(Game::new(tuner));
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut game = Game::new(tuner);
+    // `--demo <concept> [notch]` opens the zoo there, for a look at one exhibit.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut args = std::env::args().skip_while(|a| a != "--demo").skip(1);
+        if let Some(name) = args.next() {
+            game.zoo.open(&name, args.next().and_then(|n| n.parse().ok()));
+        }
+    }
+    engine::run(game);
 }
