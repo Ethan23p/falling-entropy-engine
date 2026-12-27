@@ -290,6 +290,22 @@ fn momentum_rest_is_turning_without_traveling() {
 }
 
 #[test]
+fn momentum_rest_still_means_to_go_down_and_falls_without_the_boundary() {
+    // With contentment's dead zone and without it.
+    for contentment in [0.0, Physics::new(2, 2).constants.contentment] {
+        let column = |rows| Physics::of(Space::column(rows)).with(|c| c.contentment = contentment);
+        let rested = alone(column(3), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
+        assert!(rested[400..].iter().all(|p| p.intention.y > p.position.y), "it means to go down");
+        // The same packet, just as it rests, where the column goes on below it.
+        let resting = *rested.last().unwrap();
+        let fall = alone(column(7), Packet { phase: 0, ..resting }, 30);
+        assert!(fall[0].position.y > resting.position.y, "at once: {:?}", fall[0]);
+        assert!(fall.windows(2).all(|w| w[1].position.y > w[0].position.y), "and all the way");
+        assert!(fall[29].position.y - resting.position.y > 1.0, "{:?}", fall[29]);
+    }
+}
+
+#[test]
 fn momentum_rest_without_friction_gains_nothing() {
     let physics = frictionless(Physics::of(Space::column(3))).with(|c| c.gravity = 0.0033);
     let path = alone(physics, packet(2.0, 0.0, 2.5, 0.0, 0.001), 400);
