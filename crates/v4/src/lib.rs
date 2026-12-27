@@ -30,7 +30,7 @@ mod universe;
 pub use cell::{Body, Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Slide, Step};
 pub use field::{Field, Kind, Mode};
 pub use map::{Map, Placed};
-pub use packet::{Bounce, Locale, Outcome, Packet};
+pub use packet::{Bounce, Impact, Locale, Outcome, Packet};
 pub use physics::{Constants, Lattice, Physics, ROW, Space};
 pub use pos::Pos;
 pub use universe::Universe;

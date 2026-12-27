@@ -385,26 +385,51 @@ fn transfer_what_a_packet_leaves_with_a_field_reaches_its_packets_a_phase_later(
 }
 
 #[test]
-fn conservation_a_crowd_passing_motion_around_keeps_all_of_it() {
-    // Away from the edge for as long as this runs, so nothing but fields is met.
-    let physics = passing(frictionless(Physics::new(24, 24)));
-    let hub = physics.space.spot(physics.space.at(12, 12).unwrap());
-    let place = |k: usize| {
-        let (angle, far) = (k as f32 * 2.4, 1.6 * (k as f32 * 0.754_877_7).fract());
-        let (vx, vy) = ((k as f32 * 0.37).sin() * 0.05, (k as f32 * 0.73).cos() * 0.05);
-        packet([1.0, 2.0, 4.0][k % 3], hub.x + far * angle.cos(), hub.y + far * angle.sin(), vx, vy)
-    };
-    let mut u = Universe::new(physics, &(0..30).map(place).collect::<Vec<_>>());
-    // What a cell has passed on and its packet has yet to take up is still on its way.
-    let owed = |u: &Universe| u.cells.iter().flat_map(|c| &c.feedback).map(|f| f.passed).collect::<Vec<_>>();
-    let total = |u: &Universe| u.packets().map(|p| p.momentum).chain(owed(u)).fold(Pos::default(), |a, p| a + p);
-    let (start, mut passed) = (total(&u), 0);
-    for _ in 0..60 {
-        u.advance();
-        assert!(total(&u).distance(start) < 1e-4, "{:?} from {start:?}", total(&u));
-        passed += owed(&u).iter().filter(|p| **p != Pos::default()).count();
+fn conservation_a_crowd_passing_energy_around_keeps_all_of_it() {
+    // Long and crowded: many packets bounce off one field in the same phase, all the time.
+    for friction in [0.0, 0.16] {
+        let physics = passing(frictionless(Physics::new(6, 6))).with(|c| c.friction = friction);
+        let mut u = Universe::new(physics, &crowd(&physics, 40));
+        // What a cell has passed on and its packet has yet to take up is still on its way.
+        let owed = |u: &Universe| u.cells.iter().flat_map(|c| &c.feedback).map(|f| f.passed.energy).sum::<f32>();
+        let total = |u: &Universe| u.packets().map(|p| p.held() + p.energy).sum::<f32>() + owed(u);
+        let (start, mut passed) = (total(&u), 0.0);
+        for _ in 0..1500 {
+            u.advance();
+            passed += owed(&u);
+            assert!((total(&u) / start - 1.0).abs() < 2e-3, "{} from {start}", total(&u));
+        }
+        assert!(passed > start * 0.2, "{passed} of {start}");
     }
-    assert!(passed > 100, "{passed}");
+}
+
+/// How fast each of `n` packets goes after bouncing off one resting packet, from either side in the same
+/// phase, and the energy left with it.
+fn together(n: usize) -> (Vec<f32>, f32) {
+    let physics = passing(frictionless(Physics::new(9, 5)));
+    let c = physics.space.spot(physics.space.at(2, 4).unwrap());
+    let mut packets = vec![packet(4.0, c.x, c.y, 0.0, 0.0)];
+    let from = |side: f32| Packet { colour: 1, ..packet(1.0, c.x - 2.0 * side, c.y, 0.05 * side, 0.0) };
+    packets.extend([1.0, -1.0][..n].iter().map(|side| from(*side)));
+    let mut u = Universe::new(physics, &packets);
+    for _ in 0..200 {
+        u.advance();
+        let owed: f32 = u.cells.iter().flat_map(|c| &c.feedback).map(|f| f.passed.energy).sum();
+        if owed > 0.0 {
+            let speeds = u.packets().filter(|p| p.colour == 1).map(|p| p.velocity().length()).collect();
+            return (speeds, owed);
+        }
+    }
+    panic!("nothing bounced");
+}
+
+#[test]
+fn transfer_a_bounce_is_the_same_however_many_there_are() {
+    let (one, alone) = together(1);
+    let (two, both) = together(2);
+    assert_eq!(two.len(), 2);
+    assert!(two.iter().all(|v| (v - one[0]).abs() < 1e-3), "{one:?} {two:?}");
+    assert!((both / alone - 2.0).abs() < 0.05, "{alone} {both}");
 }
 
 /// A packet of `mass` thrown at a cell holding four packets of `into`.

@@ -482,8 +482,8 @@ impl Zoo {
             let then = &pane.frames[self.notch - back];
             // As published: a cell that caches a packet has no more use for its bounces.
             for p in then.map().cells.iter().flat_map(|c| &c.moved) {
-                for b in p.bounces.iter().filter(|b| b.left != Pos::default()) {
-                    let to = a.px(p.position + long(b.left) + w.offset);
+                for b in p.bounces.iter().filter(|b| b.left.energy > 0.0) {
+                    let to = a.px(p.position + long(b.left.push) + w.offset);
                     overlay::arrow(shapes, a.px(p.position + w.offset), to, k * 0.035, rgba(BLOCKED, fade));
                 }
             }
@@ -1203,15 +1203,16 @@ impl Zoo {
                 for (s, pane) in shown.iter().zip(&self.stage.panes) {
                     // What a cell passes on is on its way until the packet takes it up.
                     let now = &pane.frames[self.notch];
-                    let owed = now.cells.iter().flat_map(|c| &c.feedback).map(|f| f.passed.x);
-                    let across = now.packets().map(|q| q.momentum.x).chain(owed).sum::<f32>() * RATE;
+                    let owed = now.cells.iter().flat_map(|c| &c.feedback).map(|f| f.passed.energy);
+                    let energy = now.packets().map(|q| q.held()).chain(owed).sum::<f32>() * RATE * RATE;
                     let mut all: Vec<Packet> = s.u.packets().copied().collect();
                     all.sort_by_key(|q| !is_subject(q));
                     let each = all.iter().map(|q| format!("{:.2}", q.velocity().x * RATE)).collect::<Vec<_>>();
                     let title = if pane.caption.is_empty() { "now" } else { pane.caption };
                     row(title, format!("moving {} cells per second to the right", each.join(", ")));
-                    row("", format!("mass x velocity, all together: {:.2}", across));
+                    row("", format!("energy, all together: {energy:.2}"));
                 }
+                row("energy", "what a packet leaves is what the field takes in, however many bounce".into());
                 row("red", "what a packet left with the field it bounced off".into());
                 row("green", "what a cell passed on to a packet of its field".into());
             }

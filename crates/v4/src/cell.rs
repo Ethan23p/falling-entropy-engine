@@ -1,7 +1,7 @@
 //! Cells, the environment: what one holds and publishes, and its update.
 
 use crate::packet::Locale;
-use crate::{Constants, Field, Kind, Packet, Pos};
+use crate::{Constants, Field, Impact, Kind, Packet, Pos};
 use std::cmp::Ordering;
 
 /// The steps of a cell's update, in order. Each publishes its own part of the cell, so a cell reads
@@ -140,25 +140,19 @@ impl Cell {
     /// what they bounced off; where that was this cell's field, what they left there goes to the
     /// packets that made it, by mass, so that they move as the one body the field stands for. A packet
     /// that bounced off a field it was part of bounced off the others in it.
-    ///
-    /// Two fields can meet with packets of both bouncing at once. That is one exchange, published from
-    /// both sides, so it counts once: the greater of the two, less what the packet already did itself.
-    fn pass_on(&self, neighbours: &[Neighbour]) -> Vec<Pos> {
-        let mut passed = vec![Pos::default(); self.moved.len()];
+    fn pass_on(&self, neighbours: &[Neighbour]) -> Vec<Impact> {
+        let mut passed = vec![Impact::default(); self.moved.len()];
+        let all: f32 = self.moved.iter().map(|p| p.mass).sum();
         for n in self.and(neighbours) {
-            let own = n.way == Pos::default();
             for (k, p) in n.cell.moved.iter().enumerate() {
-                for (q, mine) in self.moved.iter().enumerate().filter(|(q, _)| !(own && *q == k)) {
-                    let came = p.left_with(n.way * -1.0, self, own, mine);
-                    let went = mine.left_with(n.way, n.cell, own, p);
-                    let once = if came.dot(went) >= 0.0 {
-                        came - went
-                    } else if came.length() >= went.length() {
-                        came
-                    } else {
-                        went * -1.0
-                    };
-                    passed[q] += once + went;
+                let left = p.left_with(n.way * -1.0);
+                if left.energy == 0.0 {
+                    continue;
+                }
+                let itself = |q: usize| n.way == Pos::default() && q == k;
+                let others = if n.way == Pos::default() { all - p.mass } else { all };
+                for (q, mine) in self.moved.iter().enumerate().filter(|(q, _)| !itself(*q)) {
+                    passed[q] = passed[q] + left * (mine.mass / others);
                 }
             }
         }
@@ -198,22 +192,20 @@ impl Cell {
     pub fn publish_feedback(&self, neighbours: &[Neighbour], constants: &Constants) -> Cell {
         let passed = if constants.transfer { self.pass_on(neighbours) } else { Vec::new() };
         let owed = |n: &Neighbour, p: &Packet| {
-            let some = passed.iter().any(|by| *by != Pos::default());
-            some.then(|| self.published(n.way, p)).flatten().map_or(Pos::default(), |k| passed[k])
+            let some = passed.iter().any(|by| *by != Impact::default());
+            some.then(|| self.published(n.way, p)).flatten().map_or(Impact::default(), |k| passed[k])
         };
-        // Its field's packets as one, moving as they will with what this cell passes on to them.
-        let here = Neighbour { way: Pos::default(), cell: self };
-        let all = self.cached.iter().fold(Body::default(), |all, p| all.with(p, owed(&here, p), 1.0));
+        let all = self.cached.iter().fold(Body::default(), |all, p| all.with(p, 1.0));
         let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().map(move |p| (n, p)));
         let answer = |(n, p): (Neighbour, &Packet)| {
             let (passed, own) = (owed(&n, p), n.way == Pos::default());
             if !p.locale.cells().any(|way| way == n.way * -1.0) {
                 let left = || Feedback { from: n.way, packet: *p, passed, ..Feedback::default() };
-                return (passed != Pos::default()).then(left);
+                return (passed != Impact::default()).then(left);
             }
             let slide = if own { self.slide(neighbours, p, constants) } else { None };
             // A packet meets the others in its cell's field, not itself.
-            let body = constants.transfer.then(|| if own { all.with(p, passed, -1.0) } else { all });
+            let body = constants.transfer.then(|| if own { all.with(p, -1.0) } else { all });
             let rest = self.feedback(neighbours, &self.sees(&n, p), constants);
             Some(Feedback { from: n.way, packet: *p, slide, body, passed, ..rest })
         };
@@ -374,11 +366,11 @@ pub struct Feedback {
     /// From the cell caching it: how it goes on along what stops it.
     pub slide: Option<Slide>,
     pub impulses: Vec<Impulse>,
-    /// What this cell's density field stands for: the packets making it. None if it stands as firm as
-    /// a boundary.
+    /// What this cell's density field stands for, to this packet. None if it stands as firm as a
+    /// boundary.
     pub body: Option<Body>,
-    /// Momentum left with this cell's field by what bounced off it, for this packet's part in it.
-    pub passed: Pos,
+    /// What was left with this cell's field by whatever bounced off it, for this packet's part in it.
+    pub passed: Impact,
 }
 
 impl Feedback {
@@ -419,7 +411,7 @@ pub struct Constraint {
     pub along: f32,
 }
 
-/// The packets making a cell's density field, taken as one.
+/// What a density field stands for: the packets making it, taken as one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Body {
     pub mass: f32,
@@ -428,11 +420,10 @@ pub struct Body {
 }
 
 impl Body {
-    /// With this packet in it, or without it, and with what is being passed on to it.
-    fn with(self, packet: &Packet, passed: Pos, sign: f32) -> Body {
-        let mass = self.mass + packet.mass * sign;
-        let momentum = self.momentum + (packet.momentum + passed) * sign;
-        if mass > 1e-3 { Body { mass, momentum } } else { Body::default() }
+    /// With this packet in it, or without it.
+    fn with(self, p: &Packet, sign: f32) -> Body {
+        let mass = self.mass + p.mass * sign;
+        if mass > 1e-3 { Body { mass, momentum: self.momentum + p.momentum * sign } } else { Body::default() }
     }
 }
 
