@@ -23,11 +23,14 @@ mod zoo;
 
 use engine::{App, Frame, Input, Schema, Screen, Shapes, Tunable, Tuner};
 
-use crate::field::{Brush, Field, SPEEDS, Settings, Source};
+use crate::field::{Brush, Field, SPEEDS, SQUARES, Settings, Source};
 use crate::menu::{Action, Menu};
 use crate::scene::Start;
 
 const SPEED_NAMES: [&str; 5] = ["0.25x", "0.5x", "1x", "2x", "4x"];
+
+/// The sizes of square, as in [`SQUARES`]: how wide one is.
+const SQUARE_NAMES: [&str; 5] = ["1/3 cell", "1/2 cell", "1 cell", "2 cells", "3 cells"];
 
 /// What the player can paint with: each mass, walls, and the eraser.
 fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
@@ -164,6 +167,9 @@ impl Game {
             Action::Colours => g.motion = false,
             Action::Motion => g.motion = true,
             Action::Flow => g.flow = !g.flow,
+            Action::Shape(shape) => g.shape = shape,
+            Action::Squares => g.squares = (g.squares + 1) % SQUARES.len(),
+            Action::Offset => g.offset = !g.offset,
             Action::Speed => g.speed = (g.speed + 1) % SPEEDS.len(),
             Action::Restart => g.restart(),
             Action::Loop => g.looping = !g.looping,
@@ -262,6 +268,9 @@ impl App for Game {
             brush: self.brush,
             motion: self.field.motion,
             flow: self.field.flow,
+            shape: self.field.shape,
+            squares: SQUARE_NAMES[self.field.squares.min(SQUARE_NAMES.len() - 1)],
+            offset: self.field.offset,
             scene: &scene,
             scenes: &names,
             current,
@@ -323,6 +332,17 @@ fn main() {
         && let Some(s) = scene::ALL.iter().find(|s| s.name.eq_ignore_ascii_case(&name))
     {
         game.field.load(Source::Scene(s));
+    }
+    // `--draw triangles` and `--draw squares1` say what packets are drawn as; the digit is the squares' size.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(how) = std::env::args().skip_while(|a| a != "--draw").nth(1) {
+        let size = how.strip_prefix("squares").and_then(|n| n.parse().ok());
+        game.field.squares = size.unwrap_or(game.field.squares);
+        game.field.shape = match how.as_str() {
+            "triangles" => field::Shape::Triangles,
+            how if how.starts_with("squares") => field::Shape::Squares,
+            _ => field::Shape::Balls,
+        };
     }
     engine::run(game);
 }

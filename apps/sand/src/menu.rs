@@ -6,6 +6,7 @@
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
 
+use crate::field::Shape;
 use crate::view::Rect;
 
 const PANEL: u32 = 0x161922;
@@ -37,6 +38,10 @@ pub enum Action {
     Motion,
     /// Draw the momentum that cells pass on.
     Flow,
+    /// What packets are drawn as, how large the squares are, and whether their rows are offset.
+    Shape(Shape),
+    Squares,
+    Offset,
 }
 
 /// What the menu shows: the game's state, as the menu needs it.
@@ -49,6 +54,9 @@ pub struct State<'a> {
     pub brush: usize,
     pub motion: bool,
     pub flow: bool,
+    pub shape: Shape,
+    pub squares: &'a str,
+    pub offset: bool,
     /// The scene running, and every scene the player can load (the sandbox, the scenes,
     /// the saved ones), with which of them is running.
     pub scene: &'a str,
@@ -194,6 +202,15 @@ impl Menu {
             ],
             &[],
         );
+        section(&mut labels, &mut y, "Draw as");
+        let shape = |name: &str, shape| (name.into(), state.shape == shape, Action::Shape(shape));
+        let mut drawn =
+            vec![shape("Balls", Shape::Balls), shape("Triangles", Shape::Triangles), shape("Squares", Shape::Squares)];
+        if state.shape == Shape::Squares {
+            drawn.push((state.squares.into(), false, Action::Squares));
+            drawn.push(("Offset".into(), state.offset, Action::Offset));
+        }
+        row(&mut chips, &mut y, drawn, &[]);
         section(&mut labels, &mut y, "Brush");
         row(
             &mut chips,

@@ -89,3 +89,16 @@ pub fn hex_outline(shapes: &mut Shapes, c: Vec2, scale: f32, width: f32, color: 
         line(shapes, hex_corner(c, scale, k), hex_corner(c, scale, k + 1), width, color);
     }
 }
+
+/// One of the six triangles a hexagon is made of: from its center to its side `k`, counting from the right.
+/// It is built of bars along that side, each reaching from it to where the triangle is that wide.
+pub fn sixth_fill(shapes: &mut Shapes, c: Vec2, scale: f32, k: usize, color: u32) {
+    let angle = k as f32 * std::f32::consts::FRAC_PI_3;
+    let (out, high) = (Vec2::from_angle(angle), scale * 0.5);
+    let bars = high.ceil().clamp(4.0, 14.0);
+    for n in 0..bars as usize {
+        let near = high * (n as f32 + 0.5) / bars;
+        let size = Vec2::new(high - near, near * 2.0 / 3f32.sqrt() + 0.7);
+        shapes.rect(c + out * (near + high) * 0.5, size, rgba(color, 1.0)).rotate(angle);
+    }
+}
