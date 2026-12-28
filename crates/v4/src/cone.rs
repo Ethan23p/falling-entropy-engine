@@ -1,13 +1,13 @@
-//! Cones and masks. A packet has a cone of places it could get to in a phase, spread by what turning
-//! costs. The cells of its locale each give it a mask: what they cut out of that. It resolves by chance
-//! within what is left.
+//! Masks, fields and probabilistic pathfinding. A packet has a cone of potentialities, worked out from its
+//! own state: where it could get to in a phase, and how likely it is to go there. The cells of its
+//! locale each give it a mask: hard constraints cut parts of the cone out, and fields laid over the rest
+//! change the odds. The packet has the final say: it picks by chance.
 
 use crate::cell::{Constraint, Obstruction, boundary, first_too_dense, inside};
 use crate::{Constants, Feedback, Field, Packet, Pos};
 
-/// How many times a packet draws a way to go, each time from twice as wide a part of its cone: ahead
-/// is cheapest, so it looks there first, and farther to the sides only as its hand is forced.
-const DRAWS: u32 = 8;
+/// How many places in its cone a packet draws before it takes all of it to be cut out.
+const DRAWS: u32 = 16;
 
 /// What a cell tells one packet about where it can go: all of it the cell's own.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,25 +42,32 @@ impl Mask {
     }
 }
 
-/// Whether nothing is in the way of `leg`: what is, the hard constraints say, and they cut it out.
-fn open(leg: &Packet, masks: &[&Mask], constants: &Constants) -> bool {
+/// How opaque the masks are where `leg` leads, 0 to 1. Hard constraints cut it out, at 0. Over what is left
+/// lies the density field: the way to somewhere denser is as much less likely as it is denser there.
+fn opacity(leg: &Packet, masks: &[&Mask], constants: &Constants) -> f32 {
     let fields: Vec<(Pos, Field)> = masks.iter().map(|m| (m.by, m.density)).collect();
     let others = || masks.iter().flat_map(|m| m.others.iter().map(|(is, will)| (m.by, *is, *will)));
-    !masks.iter().any(|m| m.ends(leg))
-        && too_near(others(), leg, constants.room).is_empty()
-        && first_too_dense(&fields, leg, constants.dense).is_empty()
+    let cut = masks.iter().any(|m| m.ends(leg))
+        || !too_near(others(), leg, constants.room).is_empty()
+        || !first_too_dense(&fields, leg, constants.dense).is_empty();
+    if cut {
+        return 0.0;
+    }
+    let room = |p: Pos| constants.dense + fields.iter().map(|(_, f)| f.at(p).max(0.0)).sum::<f32>() / 3.0;
+    let (here, there) = (room(leg.position), room(leg.intention));
+    if there > here { here / there } else { 1.0 }
 }
 
-/// Where `leg` would come too near where one of `others` is, or where it means to be; each comes with
-/// the way to the cell whose it is. The way out is always open: a packet that is already that near one
-/// is only refused the way nearer, and may go where that one means to.
+/// Where `leg` would come too near one of `others`: where that one is, where it means to be, or halfway,
+/// since something may stop it on the way. Each comes with the way to the cell whose it is. The way out is
+/// always open: a packet that is already that near one is only refused the way nearer.
 pub(crate) fn too_near(others: impl Iterator<Item = (Pos, Pos, Pos)>, leg: &Packet, room: f32) -> Vec<Constraint> {
     let path = leg.intention - leg.position;
     let far = path.dot(path);
     if room <= 0.0 || far <= 0.0 {
         return Vec::new();
     }
-    let meets = |cell: Pos, spot: Pos| {
+    let meets = |cell: Pos, spot: Pos, room: f32| {
         // Where the path comes within `room` of the spot, if it is on the way there.
         let to = spot - leg.position;
         let (ahead, over) = (to.dot(path), to.dot(to) - room * room);
@@ -74,10 +81,11 @@ pub(crate) fn too_near(others: impl Iterator<Item = (Pos, Pos, Pos)>, leg: &Pack
         (along < 1.0).then_some(Constraint { obstruction: Obstruction::Density(cell), point, toward, along })
     };
     let each = |(cell, is, will): (Pos, Pos, Pos)| {
-        let left = (leg.position.distance(is) >= room && will != is).then(|| meets(cell, will)).flatten();
-        [meets(cell, is), left].into_iter().flatten().collect::<Vec<_>>()
+        // Going along with one that is already near is fine, closing in on it isn't.
+        let apart = room.min(leg.position.distance(is) - 1e-4).max(0.0);
+        [meets(cell, is, room), meets(cell, (is + will) * 0.5, apart), meets(cell, will, apart)]
     };
-    others.flat_map(each).collect()
+    others.flat_map(each).flatten().collect()
 }
 
 fn masks(feedback: &[Feedback]) -> Vec<&Mask> {
@@ -85,39 +93,67 @@ fn masks(feedback: &[Feedback]) -> Vec<&Mask> {
 }
 
 impl Packet {
-    /// How far to each side its cone reaches, in radians: where turning would cost all of the share of
-    /// its momentum that it would spend on that. It is as long as the packet's movement, so a packet
-    /// with next to no momentum has next to no cone.
-    pub fn cone(&self, constants: &Constants) -> f32 {
-        let share = constants.cone / (4.0 * constants.friction).max(1e-9);
-        2.0 * share.sqrt().min(1.0).asin()
+    /// Its cone: everywhere it could get to in a phase by a change of velocity it can afford. That is all
+    /// within some distance (the second) of its naive heading (the first): at most `Constants::turn`, and at
+    /// most all it has. So the faster it is, the farther and narrower its cone; one that is slow could
+    /// go nearly any way, but hardly at all.
+    pub fn cone(&self, constants: &Constants) -> (Pos, f32) {
+        let heading = self.movement();
+        (self.position + heading, constants.turn.min(heading.length()))
     }
 
-    /// The packet having turned by `angle`, meaning to go that way, and what the turning cost.
-    pub fn turned(&self, angle: f32, constants: &Constants) -> (Packet, f32) {
-        let (sin, cos) = angle.sin_cos();
-        let m = self.momentum;
-        let mut next = *self;
-        let cost = next.turn(Pos::new(m.x * cos - m.y * sin, m.x * sin + m.y * cos) - m, 0.0, constants);
-        next.intention = next.position + next.movement();
-        (next, cost)
+    /// Its chance of going to `p`, before any cell has its say: 1 at its naive heading, falling with what
+    /// the change would cost to 0 where it couldn't afford to go.
+    pub fn chance_of(&self, p: Pos, constants: &Constants) -> f32 {
+        let (heading, reach) = self.cone(constants);
+        if reach <= 0.0 || !self.affords(p - self.position, constants) {
+            0.0
+        } else {
+            (1.0 - (p.distance(heading) / reach).powi(2)).max(0.0)
+        }
     }
 
-    /// The packet having turned by `angle`, and whether that way is open.
-    pub fn looks(&self, angle: f32, feedback: &[Feedback], constants: &Constants) -> (Packet, bool) {
-        let leg = self.turned(angle, constants).0;
-        (leg, open(&leg, &masks(feedback), constants))
+    /// Whether it has the momentum to move by `way`: moving costs, and so does going against its impulses.
+    fn affords(&self, way: Pos, constants: &Constants) -> bool {
+        self.held() + (self.impulse - way * (constants.drag * self.mass)).dot(way) >= 0.0
     }
 
-    /// Picks a way within what its cells leave of its cone, by chance, and what turning to it cost.
-    /// Nothing if all it drew were cut out.
+    /// What its cells leave of its chance of going to `p`: 0 where they cut it out, less where it gets denser.
+    pub fn leave_of(&self, p: Pos, feedback: &[Feedback], constants: &Constants) -> f32 {
+        opacity(&Packet { intention: p, ..*self }, &masks(feedback), constants)
+    }
+
+    /// Picks where to go by chance, out of its cone, as its cells leave it, and what turning there cost. An
+    /// unforced step is chance alone: its momentum goes on as it was. Where it draws a place that its
+    /// cells keep it from, its hand is forced, and it turns to the next it draws. Nothing if all it drew were
+    /// cut out.
     pub(crate) fn pick(&self, feedback: &[Feedback], constants: &Constants) -> Option<(Packet, f32)> {
         let masks = masks(feedback);
-        let draw = |n: u32| {
-            let widest = self.cone(constants) * 0.5f32.powi((DRAWS - 1 - n) as i32);
-            self.turned(widest * (2.0 * self.chance(n) - 1.0), constants)
-        };
-        (0..DRAWS).map(draw).find(|(leg, _)| open(leg, &masks, constants))
+        let (heading, reach) = self.cone(constants);
+        let mut forced = false;
+        for n in 0..DRAWS {
+            // Drawn as often as `chance_of` says.
+            let far = reach * (1.0 - (1.0 - self.chance(3 * n)).sqrt()).sqrt();
+            let (sin, cos) = (self.chance(3 * n + 1) * std::f32::consts::TAU).sin_cos();
+            let mut next = Packet { intention: heading + Pos::new(cos, sin) * far, ..*self };
+            if !self.affords(next.intention - next.position, constants) {
+                continue;
+            }
+            if opacity(&next, &masks, constants) > self.chance(3 * n + 2) {
+                let cost = if forced { next.turn_from(heading, constants) } else { 0.0 };
+                return Some((next, cost));
+            }
+            forced = true;
+        }
+        None
+    }
+
+    /// Turns by as much as its intention is turned from `heading`. Returns what that cost.
+    fn turn_from(&mut self, heading: Pos, constants: &Constants) -> f32 {
+        let (from, to) = ((heading - self.position).unit(), (self.intention - self.position).unit());
+        let (cos, sin) = (from.dot(to), from.x * to.y - from.y * to.x);
+        let m = self.momentum;
+        self.turn(Pos::new(m.x * cos - m.y * sin, m.x * sin + m.y * cos) - m, 0.0, constants)
     }
 
     /// A number from 0 to 1 that nothing else about the packet tells: a hash of its state and `salt`.

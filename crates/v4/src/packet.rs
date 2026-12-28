@@ -130,8 +130,8 @@ impl Packet {
     /// only through what `Outcome` lists.
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
-        let picked = if constants.cone > 0.0 { self.pick(feedback, constants) } else { None };
-        let closed = constants.cone > 0.0 && picked.is_none();
+        let picked = if constants.turn > 0.0 { self.pick(feedback, constants) } else { None };
+        let closed = constants.turn > 0.0 && picked.is_none();
         let (stopped, mut turning) = match picked {
             Some((leg, cost)) => {
                 next = leg;

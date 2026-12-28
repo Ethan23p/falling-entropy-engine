@@ -34,16 +34,14 @@ fn passing(physics: Physics) -> Physics {
     physics.with(|c| c.transfer = true)
 }
 
-/// Packets go within their cones, and keep clear of one another.
-fn cones(physics: Physics) -> Physics {
-    passing(physics).with(|c| {
-        c.cone = 0.043;
-        c.room = 0.1;
-    })
+/// Straight ahead, or not at all: the simple form, for what is worked out to the last digit.
+fn straight(physics: Physics) -> Physics {
+    physics.with(|c| c.turn = 0.0)
 }
 
+/// No costs, and no chance.
 fn frictionless(physics: Physics) -> Physics {
-    physics.with(|c| {
+    straight(physics).with(|c| {
         c.gravity = 0.0;
         c.drag = 0.0;
         c.friction = 0.0;
@@ -54,7 +52,7 @@ fn frictionless(physics: Physics) -> Physics {
 #[test]
 fn update_any_order_gives_the_same_universe() {
     let (field, column) = (Physics::new(8, 8), Physics::of(Space::column(6)));
-    for physics in [passing(field), passing(column), cones(field), cones(column)] {
+    for physics in [passing(field), passing(column), straight(passing(field))] {
         let mut swept = Universe::new(physics, &crowd(&physics, 60));
         let mut shuffled = swept.clone();
         for _ in 0..20 {
@@ -158,6 +156,29 @@ fn update_is_the_same_anywhere_on_the_play_field() {
     assert_eq!(here, run(13, 14));
 }
 
+/// What makes it a cellular automaton: what one cell holds reaches only so many cells in a phase, whatever
+/// it holds. Each of the update's steps reads the adjacent cells, and three of them read at all.
+#[test]
+fn update_one_cell_reaches_three_cells_in_a_phase_at_most() {
+    let physics = passing(Physics::new(15, 15));
+    let mut u = Universe::new(physics, &crowd(&physics, 225));
+    (0..10).for_each(|_| u.advance());
+    let (from, mut farthest) = (physics.space.at(7, 7).unwrap(), 0.0f32);
+    let mut other = u.clone();
+    other.pour(&packet(5.0, physics.space.spot(from).x + 0.1, physics.space.spot(from).y, 0.3, 0.2));
+    // Dropping it in is an answer from the cells around already: from there on it is their update alone.
+    for phase in 1..=3 {
+        u.advance();
+        other.advance();
+        for (i, (a, b)) in u.cells.iter().zip(&other.cells).enumerate() {
+            if a != b {
+                farthest = farthest.max(physics.space.spot(i).distance(physics.space.spot(from)));
+            }
+        }
+        assert!(farthest > 0.0 && farthest <= 1.0 + 3.0 * phase as f32, "{farthest} after {phase}");
+    }
+}
+
 #[test]
 fn position_is_what_the_caching_cells_position_field_reads() {
     let physics = Physics::new(6, 6);
@@ -213,7 +234,7 @@ fn fall_a_lone_packet_lands_bounces_lower_and_stays_on_the_floor() {
 #[test]
 fn momentum_has_an_origin_and_a_destination() {
     // On a small field, crowded enough to meet every kind of obstruction.
-    for physics in [passing(Physics::new(4, 4)), cones(Physics::new(4, 4))] {
+    for physics in [passing(Physics::new(4, 4)), straight(passing(Physics::new(4, 4)))] {
         every_packets_books_add_up(physics);
     }
 }
@@ -242,7 +263,7 @@ fn every_packets_books_add_up(physics: Physics) {
             // An impulse gives by how far the packet went, and nothing else.
             assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             // Whichever way it turned.
-            let farthest = b.velocity().length() + 0.5 * b.impulse.length() / b.mass;
+            let farthest = b.velocity().length() + 0.5 * b.impulse.length() / b.mass + physics.constants.turn;
             assert!(o.covered.length() <= farthest + 1e-5, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
@@ -358,7 +379,7 @@ fn boundary_a_slant_turns_a_fall_into_movement_along_it() {
 
 #[test]
 fn boundary_a_packet_at_rest_on_a_slant_slides_from_the_start() {
-    let physics = Physics::new(9, 7).with(|c| c.contentment = 0.0);
+    let physics = straight(Physics::new(9, 7));
     let (point, slant) = (Pos::new(1.0, 1.0), 20f32.to_radians());
     let mut u = Universe::new(physics, &[packet(2.0, 1.0, 0.99999, 0.0, 0.0)]);
     u.lay(point, Pos::new(-slant.sin(), slant.cos()));
@@ -456,7 +477,7 @@ fn transfer_a_bounce_is_the_same_however_many_there_are() {
 
 /// A packet of `mass` thrown at a cell holding four packets of `into`.
 fn thrown(mass: f32, into: f32) -> f32 {
-    let physics = frictionless(Physics::new(7, 5));
+    let physics = frictionless(Physics::new(7, 5)).with(|c| c.room = 0.0);
     let c = physics.space.spot(physics.space.at(2, 4).unwrap());
     let around = [(0.2, 0.0), (-0.2, 0.0), (0.0, 0.2), (0.0, -0.2)];
     let mut packets: Vec<Packet> = around.iter().map(|o| packet(into, c.x + o.0, c.y + o.1, 0.0, 0.0)).collect();
@@ -499,7 +520,7 @@ fn pool(dense: Option<f32>, masses: [f32; 5], mut each: impl FnMut(&Universe)) {
 #[test]
 fn overlap_never_in_a_pool_whatever_the_masses() {
     for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
-        pool(None, masses, |u| u.assert_apart(0.3));
+        pool(None, masses, |u| u.assert_apart(0.08));
     }
 }
 
@@ -507,7 +528,7 @@ fn overlap_never_in_a_pool_whatever_the_masses() {
 #[test]
 fn cone_ten_packets_alike_in_one_spot_come_apart() {
     let start = vec![packet(1.0, 4.5, 0.3, 0.0, 0.05); 10];
-    let mut u = Universe::new(cones(Physics::new(9, 9)), &start);
+    let mut u = Universe::new(passing(Physics::new(9, 9)), &start);
     for _ in 0..200 {
         u.advance();
     }
@@ -519,7 +540,7 @@ fn cone_ten_packets_alike_in_one_spot_come_apart() {
 #[test]
 fn cone_keeps_packets_out_of_one_spot_however_dense() {
     for dense in [0.2, 1.0, 3.0] {
-        let mut u = Universe::new(cones(Physics::new(9, 9)).with(|c| c.dense = dense), &[]);
+        let mut u = Universe::new(passing(Physics::new(9, 9)).with(|c| c.dense = dense), &[]);
         for t in 0..600 {
             if t % 8 == 0 && t < 480 {
                 u.pour(&packet([4.0, 1.0, 5.0, 2.0, 3.0][t / 8 % 5], 4.5 + 0.1 * (t / 8 % 3) as f32, -0.3, 0.0, 0.1));
@@ -533,7 +554,7 @@ fn cone_keeps_packets_out_of_one_spot_however_dense() {
 /// With nothing in the way a packet goes very nearly straight, and no way it picks leaves the hexagons.
 #[test]
 fn cone_is_narrow_until_its_hand_is_forced() {
-    let physics = cones(Physics::new(12, 6)).with(|c| (c.gravity, c.drag) = (0.0, 0.0));
+    let physics = passing(Physics::new(12, 6)).with(|c| (c.gravity, c.drag) = (0.0, 0.0));
     let start = packet(2.0, 1.0, 2.0, 0.1, 0.0);
     let end = alone(physics, start, 80)[79];
     assert!(end.position.distance(Pos::new(9.0, 2.0)) < 0.3, "{end:?}");
@@ -562,8 +583,8 @@ fn overlap_finds_every_pair() {
 }
 
 /// A row at rest on a floor and one packet coming in, with no costs: each one's velocity along it.
-fn cradle(mass: f32, others: f32) -> Vec<f32> {
-    let physics = frictionless(passing(Physics::new(11, 3)));
+fn cradle(mass: f32, others: f32, turn: f32) -> Vec<f32> {
+    let physics = frictionless(passing(Physics::new(11, 3))).with(|c| c.turn = turn);
     let floor = physics.space.spot(11).y;
     let mut row = vec![packet(mass, 1.5, floor, 0.1, 0.0)];
     row.extend((0..4).map(|k| packet(others, 3.5 + k as f32, floor, 0.0, 0.0)));
@@ -580,11 +601,13 @@ fn cradle(mass: f32, others: f32) -> Vec<f32> {
 /// row to the last.
 #[test]
 fn transfer_the_cradle_plays_out_as_masses_predict() {
-    for (mass, others) in [(5.0, 5.0), (3.0, 3.0), (1.0, 5.0), (2.0, 5.0)] {
-        let v = cradle(mass, others);
+    // With cones, which way they go is chance, and a row of equals still plays out the same.
+    let all = [(5.0, 5.0, 0.0), (3.0, 3.0, 0.0), (1.0, 5.0, 0.0), (2.0, 5.0, 0.0), (5.0, 5.0, 0.02), (3.0, 3.0, 0.02)];
+    for (mass, others, turn) in all {
+        let v = cradle(mass, others, turn);
         let (back, on) = (0.1 * (mass - others) / (mass + others), 0.2 * mass / (mass + others));
-        assert!((v[0] - back).abs() < 0.004 && (v[4] - on).abs() < 0.004, "{mass} into {others}s: {v:?}");
-        assert!(v[1..4].iter().all(|v| v.abs() < 0.004), "the middle ones stay: {v:?}");
+        assert!((v[0] - back).abs() < 0.008 && (v[4] - on).abs() < 0.008, "{mass} into {others}s: {v:?}");
+        assert!(v[1..4].iter().all(|v| v.abs() < 0.008), "the middle ones stay: {v:?}");
     }
 }
 

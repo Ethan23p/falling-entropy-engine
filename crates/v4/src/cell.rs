@@ -230,7 +230,7 @@ impl Cell {
             let body = constants.transfer.then(|| if own { all.with(p, -1.0) } else { all });
             let others = self.others(own.then_some(k));
             let rest = self.feedback(neighbours, &self.sees(&n, p), &others, constants);
-            let mask = (constants.cone > 0.0).then(|| self.mask(&self.sees(&n, p), others));
+            let mask = (constants.turn > 0.0).then(|| self.mask(&self.sees(&n, p), others));
             Some(Feedback { from: n.way, packet: *p, slide, body, passed, mask, ..rest })
         };
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
