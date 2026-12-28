@@ -1,14 +1,13 @@
 //! The harness, native only.
 //!
-//! `strip` runs the grid model's scenes (`v3::scene`) on the CPU reference, captures chosen phases,
-//! and stacks them into a vertical strip under a text header (what the scene is for, what good
-//! looks like, the run's physics and its checks): what to look at after a model change. Each frame
-//! has three panels side by side:
-//! 1. Cells: packets in their colours over the lattice; each boundary cell's hard surface, brighter
-//!    as the cell's surface takes momentum.
-//! 2. Motion: each packet black (at rest) through red and yellow to white (max speed), with its
-//!    velocity.
-//! 3. Exposure: every phase so far laid over each other: the packets' paths.
+//! `strip` runs scenes (`scene`) on v4's CPU reference, captures chosen phases, and stacks them into a
+//! vertical strip under a text header (what the scene is for, what good looks like, the run's
+//! constants and its checks): what to look at after a model change. Each frame has three panels side
+//! by side:
+//! 1. Cells: packets in their colours, and the walls.
+//! 2. Motion: each packet black (at rest) through red and yellow to white (fast), over green where
+//!    cells passed momentum on since the last frame.
+//! 3. Exposure: every phase since the last frame laid over each other: the packets' paths.
 //!
 //! Every run also refreshes `viewer.html` beside the strips: one page of every strip there, a frame
 //! at a time cropped out of its strip (`viewer`).
@@ -19,24 +18,22 @@ mod viewer;
 mod watch;
 
 use image::{Rgba, RgbaImage};
-use v3::Pos;
-use v3::grid::{Grid, Physics};
-use v3::scene::Scene;
+use v4::{Constants, Pos, Universe};
 
-use crate::overlay::{momentum_shade, most_momentum};
+use crate::scene::{self, Numbers, Scene};
 
 const USAGE: &str = "\
 usage:
   cargo run -p sand -- strip <scene|all>... [options]
-      scenes: falling, deflection (any part of a scene's name)
+      scenes: silo, basin (any part of a scene's name)
       --note WORDS      a few words on what this run is for, shown in the header
-      --at 0,4,8        capture at these phases (default: the scene's own)
+      --at 0,60,120     capture at these phases (default: the scene's own)
       --when TRIGGERS   also capture when each first holds, comma-separated metric tests
-                        like fastest<0.2, down>=288 (metrics: packets, destroyed, past, height,
-                        down, fastest, momentum, absorbed, drift, overlap, spacing)
-      --until PHASES    run at most this long (default: the last --at, or 400 with --when)
-      --set NAME=VALUE  physics for this run (repeatable): gravity, capacity
-      --cell PX         pixels per cell spacing (default 14)
+                        like fastest<0.01, out>=20 (metrics: those in the captions)
+      --until PHASES    run at most this long (default: the last --at, or 1000 with --when)
+      --set NAME=VALUE  constants for this run (repeatable): gravity, drag, friction, heavier, dense,
+                        turn, room, transfer
+      --cell PX         pixels per cell (default 20)
       --tag NAME        written as <scene>-<tag>.png, to keep runs side by side
       --out DIR         where strips go (default target/strips)
       --stall SECONDS   stop with an error if a scene makes no progress this long (default 30)
@@ -73,7 +70,7 @@ pub fn main(args: &[String]) -> i32 {
 // Arguments
 
 struct StripArgs {
-    scenes: Vec<Scene>,
+    scenes: Vec<&'static Scene>,
     note: String,
     at: Option<Vec<u32>>,
     when: Vec<Trigger>,
@@ -82,12 +79,11 @@ struct StripArgs {
     cell: f32,
     tag: Option<String>,
     out: PathBuf,
-    shade: bool,
 }
 
-fn slug(scene: Scene) -> String {
+fn slug(scene: &Scene) -> String {
     let words: Vec<String> = scene
-        .name()
+        .name
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -104,10 +100,9 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
         when: Vec::new(),
         until: None,
         set: Vec::new(),
-        cell: 14.0,
+        cell: 20.0,
         tag: None,
         out: PathBuf::from("target/strips"),
-        shade: false,
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -133,16 +128,14 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
             "--cell" => a.cell = value()?.parse().map_err(|_| "bad --cell")?,
             "--tag" => a.tag = Some(value()?),
             "--out" => a.out = PathBuf::from(value()?),
-            "--shade" => a.shade = true,
             "--stall" | "--limit" => _ = value()?,
-            "all" => a.scenes.extend(Scene::ALL),
+            "all" => a.scenes.extend(scene::ALL),
             name if !name.starts_with("--") => {
-                let known: Vec<String> = Scene::ALL.into_iter().map(slug).collect();
+                let known: Vec<String> = scene::ALL.iter().map(slug).collect();
                 let name = name.to_lowercase();
-                let found = Scene::ALL
-                    .into_iter()
-                    .find(|&s| slug(s) == name)
-                    .or_else(|| Scene::ALL.into_iter().find(|&s| slug(s).contains(&name)));
+                let named = |s: &&Scene| slug(s) == name;
+                let like = |s: &&Scene| slug(s).contains(&name);
+                let found = scene::ALL.iter().find(named).or_else(|| scene::ALL.iter().find(like));
                 a.scenes.push(found.ok_or(format!("no scene `{name}`; scenes: {}", known.join(", ")))?);
             }
             other => return Err(format!("unknown option `{other}`")),
@@ -154,30 +147,22 @@ fn parse_strip(args: &[String]) -> Result<StripArgs, String> {
     Ok(a)
 }
 
-fn physics(scene: Scene, set: &[(String, f32)]) -> Result<Physics, String> {
-    let mut p = scene.physics();
+/// Sets constants by name, as `--set` takes them.
+fn tune(c: &mut Constants, set: &[(String, f32)]) -> Result<(), String> {
     for (k, v) in set {
         match k.as_str() {
-            "gravity" => p.gravity = *v,
-            "capacity" => p.capacity = *v as usize,
-            "burn" => p.burn = *v,
-            "still" => p.still = *v,
-            "scatter" => p.scatter = *v,
-            "disperse" => p.disperse = *v,
-            "curl" => p.curl = v.to_radians(),
-            "sensitivity" => p.sensitivity = *v,
-            "scatter_at" => p.scatter_at = *v,
-            "still_most" => p.still_most = *v,
-            "rounds" => p.rounds = *v as usize,
-            "bets" => p.bets = *v as usize,
-            "surface_keep" => p.surface_keep = *v,
-            "equal_keep" => p.equal_keep = *v,
-            "unequal_keep" => p.unequal_keep = *v,
-            "redirect_surfaces" => p.redirect_surfaces = *v != 0.0,
-            other => return Err(format!("no physics value `{other}`")),
+            "gravity" => c.gravity = *v,
+            "drag" => c.drag = *v,
+            "friction" => c.friction = *v,
+            "heavier" => c.heavier = *v,
+            "dense" => c.dense = *v,
+            "turn" => c.turn = *v,
+            "room" => c.room = *v,
+            "transfer" => c.transfer = *v != 0.0,
+            other => return Err(format!("no constant `{other}`")),
         }
     }
-    Ok(p)
+    Ok(())
 }
 
 /// A metric test, as `--when` takes it: `fastest<0.2`.
@@ -203,7 +188,7 @@ impl Trigger {
         format!("{}{}{}", self.metric, self.op, self.value)
     }
 
-    fn holds(&self, m: &[(&str, f32)]) -> bool {
+    fn holds(&self, m: &[(String, f32)]) -> bool {
         let Some(&(_, x)) = m.iter().find(|(k, _)| *k == self.metric) else { return false };
         match self.op {
             "<=" => x <= self.value,
@@ -222,13 +207,13 @@ struct Capture {
     phase: u32,
     /// The trigger that caught it, if it wasn't a set phase.
     trigger: Option<String>,
-    metrics: Vec<(&'static str, f32)>,
+    metrics: Numbers,
     image: RgbaImage,
 }
 
-fn metrics_line(m: &[(&str, f32)]) -> String {
+fn metrics_line(m: &[(String, f32)]) -> String {
     m.iter()
-        .map(|(k, v)| if v.fract() == 0.0 { format!("{k} {v}") } else { format!("{k} {v:.2}") })
+        .map(|(k, v)| if v.fract() == 0.0 { format!("{k} {v}") } else { format!("{k} {v:.3}") })
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -241,23 +226,29 @@ fn strip(args: &[String]) -> Result<bool, String> {
     let mut table = Vec::new();
 
     for &scene in &a.scenes {
-        let physics = physics(scene, &a.set)?;
-        let mut g = scene.grid_in(physics);
-        let draw = Draw { shade: a.shade, ..Draw::of(&g, a.cell) };
-        let mut times = a.at.clone().unwrap_or_else(|| scene.times().to_vec());
+        let mut tuned = Ok(());
+        watch::beat(scene.name, 0);
+        let mut run = scene.run(|c| tuned = tune(c, &a.set));
+        tuned?;
+        let draw = Draw::of(&run.universe, a.cell);
+        let mut times = a.at.clone().unwrap_or_else(|| scene.times.to_vec());
         times.sort();
-        let default_end = if a.when.is_empty() { 0 } else { 400 };
+        let default_end = if a.when.is_empty() { 0 } else { 1000 };
         let until = a.until.unwrap_or(times.iter().copied().fold(default_end, u32::max));
         let mut fired: Vec<Option<u32>> = vec![None; a.when.len()];
-        let mut exposure = draw.lattice(&g);
+        let mut exposure = draw.lattice(&run.universe);
+        let mut passed = vec![0.0f32; run.universe.cells.len()];
         let mut captures = Vec::new();
         let mut phase = 0;
         loop {
-            watch::beat(scene.name(), phase);
-            for p in g.packets() {
-                draw.mark(&mut exposure, &g, p.position, p.colour);
+            watch::beat(scene.name, phase);
+            for p in run.universe.packets() {
+                draw.mark(&mut exposure, p.position, p.colour);
             }
-            let m = scene.measure(&g);
+            for (all, c) in passed.iter_mut().zip(&run.universe.cells) {
+                *all += c.cached.iter().map(|p| p.outcome.passed.length()).sum::<f32>();
+            }
+            let m = if times.contains(&phase) || !a.when.is_empty() { scene.measure(&run) } else { Vec::new() };
             let mut caught: Vec<Option<String>> = Vec::new();
             if times.contains(&phase) {
                 caught.push(None);
@@ -274,33 +265,29 @@ fn strip(args: &[String]) -> Result<bool, String> {
                 // A set phase and a trigger on the same phase share one frame.
                 let trigger = caught.into_iter().flatten().collect::<Vec<_>>().join(", ");
                 let trigger = (!trigger.is_empty()).then_some(trigger);
-                let image = draw.frame(&g, &exposure);
+                let image = draw.frame(&run.universe, &passed, &exposure);
+                exposure = draw.lattice(&run.universe);
+                passed.fill(0.0);
                 captures.push(Capture { phase, trigger, metrics: m, image });
             }
             let times_done = times.iter().all(|&p| p <= phase);
             if phase >= until || (times_done && fired.iter().all(Option::is_some)) {
                 break;
             }
-            scene.feed(&mut g, phase);
-            g.pass(0);
+            run.advance();
             phase += 1;
         }
 
-        let series: Vec<(u32, Vec<(&'static str, f32)>)> =
-            captures.iter().map(|c| (c.phase, c.metrics.clone())).collect();
-        let checks = scene.checks(&series);
-        let p = &g.physics;
+        let series: Vec<(u32, Numbers)> = captures.iter().map(|c| (c.phase, c.metrics.clone())).collect();
+        let checks = scene::checks(scene, &series);
+        let (space, c) = (run.universe.physics.space, run.universe.physics.constants);
         let mut header = vec![
-            (Style::Title, scene.intent().to_string()),
+            (Style::Title, scene.intent.to_string()),
             (Style::Note, a.note.clone()),
             (Style::Detail, {
                 let mut d = format!(
-                    "{}×{} cells · gravity {} · capacity {} · burn {}",
-                    p.columns,
-                    p.rows,
-                    p.gravity,
-                    p.capacity,
-                    v3::grid::BURN
+                    "{}×{} cells · gravity {} · drag {} · friction {} × mass^{} · too dense above {}",
+                    space.columns, space.rows, c.gravity, c.drag, c.friction, c.heavier, c.dense
                 );
                 if !a.set.is_empty() {
                     let set: Vec<String> = a.set.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -308,9 +295,9 @@ fn strip(args: &[String]) -> Result<bool, String> {
                 }
                 d
             }),
-            (Style::Detail, "panels: cells · motion (black at rest to white at max speed) · exposure".into()),
+            (Style::Detail, "panels: cells · motion (black at rest to white fast, green where momentum was passed on) · paths since the last frame".into()),
         ];
-        for e in scene.expect() {
+        for e in scene.expect {
             header.push((Style::Expect, format!("expect: {e}")));
         }
         for (t, at) in a.when.iter().zip(&fired) {
@@ -322,7 +309,7 @@ fn strip(args: &[String]) -> Result<bool, String> {
         }
         for (ok, text) in &checks {
             header.push((if *ok { Style::Pass } else { Style::Fail }, format!("{} {text}", pass(*ok))));
-            table.push((scene.name(), *ok, text.clone()));
+            table.push((scene.name, *ok, text.clone()));
         }
         header.retain(|(_, text)| !text.is_empty());
 
@@ -331,7 +318,7 @@ fn strip(args: &[String]) -> Result<bool, String> {
             None => slug(scene),
         };
         let png = a.out.join(format!("{name}.png"));
-        watch::beat(scene.name(), phase + 1);
+        watch::beat(scene.name, phase + 1);
         let (strip, rects) = compose(&font, &header, &captures);
         strip.save(&png).map_err(|e| e.to_string())?;
         let mut txt: String = header.iter().map(|(_, t)| format!("{t}\n")).collect();
@@ -363,71 +350,81 @@ fn pass(ok: bool) -> &'static str {
     if ok { "PASS" } else { "FAIL" }
 }
 
-// Drawing the grid
+// Drawing the universe
 
 const FIELD: [u8; 3] = [0x1e, 0x20, 0x28];
-const DOT: [u8; 3] = [0x46, 0x4a, 0x5a];
-const VELOCITY: [u8; 3] = [0x6e, 0xa0, 0xff];
+const DOT: [u8; 3] = [0x32, 0x36, 0x42];
+const WALL: [u8; 3] = [0x5b, 0x64, 0x72];
+const PASSED: [u8; 3] = [0x4f, 0xbf, 0x7a];
 const PANEL_GAP: u32 = 6;
+/// The speed drawn white, in cells per phase.
+const FAST: f32 = 0.25;
 
-/// Where the lattice lands in a panel, `cell` pixels per cell spacing.
+/// Where the play field lands in a panel, `cell` pixels to a cell.
 struct Draw {
     cell: f32,
-    lo: Pos,
+    least: Pos,
     w: u32,
     h: u32,
-    shade: bool,
 }
 
 impl Draw {
-    fn of(g: &Grid, cell: f32) -> Draw {
-        let (lo, hi) = g.physics.boundary;
-        let w = ((hi.x - lo.x) * cell).ceil() as u32 + 2;
-        let h = ((hi.y - lo.y) * cell).ceil() as u32 + 2;
-        Draw { cell, lo, w, h, shade: false }
+    fn of(u: &Universe, cell: f32) -> Draw {
+        let (least, most) = u.physics.space.extent();
+        let size = |v: f32| (v * cell).ceil() as u32 + 2;
+        Draw { cell, least, w: size(most.x - least.x), h: size(most.y - least.y) }
     }
 
     fn at(&self, p: Pos) -> (f32, f32) {
-        ((p.x - self.lo.x) * self.cell + 1.0, (p.y - self.lo.y) * self.cell + 1.0)
+        ((p.x - self.least.x) * self.cell + 1.0, (p.y - self.least.y) * self.cell + 1.0)
     }
 
-    /// The lattice: a faint dot per cell, and each boundary cell's hard surface, brighter as the
-    /// cell's surface takes momentum.
-    fn lattice(&self, g: &Grid) -> RgbaImage {
-        let mut im = RgbaImage::from_pixel(self.w, self.h, rgba(FIELD));
-        let most = g.cells.iter().map(|c| c.absorbed).fold(1e-6, f32::max);
-        for c in &g.cells {
-            disc(&mut im, self.at(c.position), 1.0, DOT, 1.0);
-            if let Some(s) = c.boundary {
-                let along = Pos::new(-s.normal.y, s.normal.x) * 0.5;
-                let lit = 0.35 + 0.65 * (c.absorbed / most);
-                let col = [(120.0 + 135.0 * lit) as u8, (120.0 + 80.0 * lit) as u8, (60.0 + 140.0 * (1.0 - lit)) as u8];
-                line(&mut im, self.at(s.point - along), self.at(s.point + along), col);
+    /// The hexagon of cell `i`, blended over what is there.
+    fn hexagon(&self, im: &mut RgbaImage, u: &Universe, i: usize, c: [u8; 3], a: f32) {
+        let space = u.physics.space;
+        let (x, y) = self.at(space.spot(i));
+        let r = self.cell * 0.6;
+        for py in (y - r) as i64..=(y + r) as i64 {
+            for px in (x - r) as i64..=(x + r) as i64 {
+                let from = Pos::new(px as f32 + 0.5 - x, py as f32 + 0.5 - y) * (1.0 / self.cell);
+                if space.holds(i, space.spot(i) + from) {
+                    blend(im, px, py, c, a);
+                }
+            }
+        }
+    }
+
+    /// The play field: a hexagon for each cell and for each wall.
+    fn lattice(&self, u: &Universe) -> RgbaImage {
+        let mut im = RgbaImage::from_pixel(self.w, self.h, rgba(BACK));
+        for i in 0..u.cells.len() {
+            self.hexagon(&mut im, u, i, if u.is_wall(i) { WALL } else { FIELD }, 1.0);
+            if !u.is_wall(i) {
+                disc(&mut im, self.at(u.physics.space.spot(i)), 0.6, DOT, 1.0);
             }
         }
         im
     }
 
     /// One phase's mark on the exposure.
-    fn mark(&self, im: &mut RgbaImage, _g: &Grid, p: Pos, colour: u32) {
-        disc(im, self.at(p), 0.14 * self.cell, rgb(colour), 0.6);
+    fn mark(&self, im: &mut RgbaImage, p: Pos, colour: u32) {
+        disc(im, self.at(p), 0.08 * self.cell, rgb(colour), 0.35);
     }
 
     /// The three panels side by side.
-    fn frame(&self, g: &Grid, exposure: &RgbaImage) -> RgbaImage {
-        let mut cells = self.lattice(g);
-        let mut motion = self.lattice(g);
-        let packets = g.packets();
-        let most = if self.shade { most_momentum(&packets) } else { 0.0 };
-        for p in &packets {
-            let a = self.at(p.position);
-            let colour = momentum_shade(p.colour, p.mass, p.velocity, most);
-            disc(&mut cells, a, 0.22 * self.cell, rgb(colour), 1.0);
-            line(&mut motion, a, self.at(p.position + p.velocity), VELOCITY);
-            disc(&mut motion, a, 0.2 * self.cell, heat(p.velocity.length()), 1.0);
+    fn frame(&self, u: &Universe, passed: &[f32], exposure: &RgbaImage) -> RgbaImage {
+        let mut cells = self.lattice(u);
+        let mut motion = cells.clone();
+        for (i, much) in passed.iter().enumerate().filter(|(_, much)| **much > 0.0) {
+            self.hexagon(&mut motion, u, i, PASSED, 0.6 * much / (much + 6.0));
+        }
+        for p in u.packets() {
+            let at = self.at(p.position);
+            disc(&mut cells, at, 0.2 * self.cell, rgb(p.colour), 1.0);
+            disc(&mut motion, at, 0.18 * self.cell, heat(p.velocity().length() / FAST), 1.0);
         }
         let mut out = RgbaImage::from_pixel(self.w * 3 + PANEL_GAP * 2, self.h, rgba(BACK));
-        for (k, panel) in [cells, motion, exposure.clone()].iter().enumerate() {
+        for (k, panel) in [&cells, &motion, exposure].into_iter().enumerate() {
             image::imageops::replace(&mut out, panel, (k as u32 * (self.w + PANEL_GAP)) as i64, 0);
         }
         out
@@ -464,14 +461,6 @@ fn disc(im: &mut RgbaImage, at: (f32, f32), r: f32, c: [u8; 3], a: f32) {
                 blend(im, x, y, c, a * cover);
             }
         }
-    }
-}
-
-fn line(im: &mut RgbaImage, a: (f32, f32), b: (f32, f32), c: [u8; 3]) {
-    let n = ((b.0 - a.0).abs().max((b.1 - a.1).abs()) * 2.0).ceil().max(1.0) as usize;
-    for k in 0..=n {
-        let t = k as f32 / n as f32;
-        disc(im, (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t), 0.6, c, 0.9);
     }
 }
 
@@ -569,8 +558,11 @@ fn compose(font: &Font, header: &[(Style, String)], captures: &[Capture]) -> (Rg
             x += font.draw(&mut img, x, base, 18.0, t, TRIGGER) + 12.0;
         }
         let metrics = metrics_line(&c.metrics);
-        let right = font.width(&metrics, 15.0);
-        font.draw(&mut img, (width as f32 - PAD as f32 - right).max(x), base, 15.0, &metrics, GRAY);
+        // Smaller where the strip is narrow; the `.txt` beside it has them all.
+        let left = width as f32 - PAD as f32 - x;
+        let px = (15.0 * left / font.width(&metrics, 15.0).max(1.0)).clamp(8.0, 15.0);
+        let right = font.width(&metrics, px);
+        font.draw(&mut img, (width as f32 - PAD as f32 - right).max(x), base, px, &metrics, GRAY);
         y += BAND_HEIGHT;
         let x = (width - c.image.width()) / 2;
         image::imageops::replace(&mut img, &c.image, x as i64, y as i64);

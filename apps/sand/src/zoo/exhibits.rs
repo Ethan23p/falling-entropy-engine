@@ -4,19 +4,10 @@
 
 use v4::{Packet, Physics, Pos, STEPS, Space, Universe};
 
+use crate::matter;
+pub use crate::matter::{CYAN, GREEN, PINK, VIOLET, YELLOW};
 use Item::*;
 
-/// Packets here come in five masses, told apart by colour. They stand for nothing else.
-pub const PINK: f32 = 4.0;
-pub const CYAN: f32 = 2.0;
-pub const YELLOW: f32 = 1.0;
-pub const GREEN: f32 = 3.0;
-pub const VIOLET: f32 = 5.0;
-const PINK_INK: u32 = 0xff7ac0;
-const GREEN_INK: u32 = 0x7ed956;
-const VIOLET_INK: u32 = 0x9a7cfe;
-const YELLOW_INK: u32 = 0xffd23e;
-const CYAN_INK: u32 = 0x3cc8e0;
 /// The subject's colour is its mass's with this bit set. Packets have no identity, so the zoo
 /// tells its subject apart the way anyone would: by colour.
 const MARK: u32 = 1;
@@ -698,14 +689,7 @@ fn packet(mass: f32, x: f32, y: f32) -> Packet {
 
 /// A packet on the move, by cells per phase.
 fn thrown(mass: f32, x: f32, y: f32, vx: f32, vy: f32) -> Packet {
-    let colour = match mass {
-        PINK => PINK_INK,
-        CYAN => CYAN_INK,
-        GREEN => GREEN_INK,
-        VIOLET => VIOLET_INK,
-        _ => YELLOW_INK,
-    };
-    Packet::new(mass, Pos::new(x, y), Pos::new(vx, vy), colour)
+    matter::packet(mass, Pos::new(x, y), Pos::new(vx, vy))
 }
 
 /// This packet as the exhibit's subject.

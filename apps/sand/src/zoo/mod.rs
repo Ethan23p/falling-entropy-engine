@@ -16,7 +16,7 @@ use v4::{
     Constraint, Feedback, Field, Kind, Lattice, Map, Mode, Obstruction, Outcome, Overlap, Packet, Pos, STEPS, overlaps,
 };
 
-use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
+use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE, hex_fill, hex_outline};
 use crate::view::Rect;
 use exhibits::{Exhibit, Item, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view, was_poured};
 
@@ -1506,20 +1506,6 @@ fn num1(v: f32) -> String {
 
 // Drawing.
 
-/// A hexagon's corner `k` around `c`; it is `scale` across its flat sides.
-fn hex_corner(c: Vec2, scale: f32, k: usize) -> Vec2 {
-    let angle = std::f32::consts::FRAC_PI_6 + k as f32 * std::f32::consts::FRAC_PI_3;
-    c + Vec2::from_angle(angle) * (scale / 3f32.sqrt())
-}
-
-/// A filled hexagon: three opaque bands across it.
-fn hex_fill(shapes: &mut Shapes, c: Vec2, scale: f32, color: u32) {
-    let band = Vec2::new(scale, scale / 3f32.sqrt());
-    for k in 0..3 {
-        shapes.rect(c, band, rgba(color, 1.0)).rotate(k as f32 * std::f32::consts::FRAC_PI_3);
-    }
-}
-
 fn cell_fill(shapes: &mut Shapes, u: &Map, c: Vec2, scale: f32, color: u32) {
     match u.physics.space.lattice {
         Lattice::Aligned => {
@@ -1536,12 +1522,6 @@ fn cell_outline(shapes: &mut Shapes, u: &Map, c: Vec2, scale: f32, width: f32, c
             shapes.rect(c, Vec2::splat(scale), [color[0], color[1], color[2], 0.0]).outline(width, color);
         }
         Lattice::Offset => hex_outline(shapes, c, scale, width, color),
-    }
-}
-
-fn hex_outline(shapes: &mut Shapes, c: Vec2, scale: f32, width: f32, color: [f32; 4]) {
-    for k in 0..6 {
-        overlay::line(shapes, hex_corner(c, scale, k), hex_corner(c, scale, k + 1), width, color);
     }
 }
 

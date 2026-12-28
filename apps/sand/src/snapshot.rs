@@ -1,181 +1,130 @@
-//! Scenes as text: a play field's lattice, physics and packets, written out so a scene can be saved
-//! on the device (beside the config's profiles, in the engine's storage), copied to the clipboard,
-//! and pasted or loaded back.
+//! Scenes as text: a play field's size, constants, walls and packets, written out so a scene can be saved
+//! on the device (beside the config's profiles, in the engine's storage), copied to the clipboard, and
+//! pasted or loaded back.
 //!
 //! ```text
-//! falling-entropy-engine scene
+//! falling-entropy-engine v4 scene
 //! name My pile
-//! physics columns=36 rows=22 gravity=0.12 burn=0.1 ...
-//! packet 2 10.5 3.25 0 0.12 e0a030
+//! physics columns=28 rows=24 gravity=0.0033 ...
+//! walls 12 13 14
+//! packet 2 10.5 3.25 0 0.12
 //! ```
 
 use engine::tune::storage;
-use v3::Pos;
-use v3::grid::{Grid, Packet, Physics};
+use v4::{Constants, Pos};
 
-const HEADER: &str = "falling-entropy-engine scene";
+use crate::matter;
+use crate::scene::{self, Start};
+
+const HEADER: &str = "falling-entropy-engine v4 scene";
 /// Where saved scenes live on the device.
-const KEY: &str = "sand-scenes";
+const KEY: &str = "sand-scenes-v4";
 /// What starts each saved scene in the store.
 const SPLIT: &str = "\n=== ";
 
-/// A play field's lattice, physics and packets, by name.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Snapshot {
-    pub name: String,
-    pub physics: Physics,
-    pub packets: Vec<Packet>,
+/// The constants a scene keeps, by name.
+fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 7] {
+    [
+        ("gravity", &mut c.gravity),
+        ("drag", &mut c.drag),
+        ("friction", &mut c.friction),
+        ("heavier", &mut c.heavier),
+        ("dense", &mut c.dense),
+        ("turn", &mut c.turn),
+        ("room", &mut c.room),
+    ]
 }
 
-impl Snapshot {
-    /// What's on the field now.
-    pub fn of(name: &str, g: &Grid) -> Snapshot {
-        Snapshot { name: name.to_string(), physics: g.physics, packets: g.packets() }
+pub fn to_text(start: &Start) -> String {
+    let (space, mut c) = (start.physics.space, start.physics.constants);
+    let mut out = format!("{HEADER}\nname {}\n", start.name.replace('\n', " "));
+    out += &format!("physics columns={} rows={} transfer={}", space.columns, space.rows, c.transfer as u8);
+    for (name, v) in constants(&mut c) {
+        out += &format!(" {name}={v}");
     }
-
-    /// The field at the snapshot: its packets cached at rest in time (phase 0), their momentum
-    /// booked as brought in.
-    pub fn grid(&self) -> Grid {
-        let mut g = Grid::new(self.physics);
-        let packets: Vec<Packet> = self
-            .packets
-            .iter()
-            .map(|p| Packet { energy: p.energy, ..Packet::new(p.mass, p.position, p.velocity, p.colour) })
-            .collect();
-        g.destroyed += g.cache(&packets).len();
-        g.book_start();
-        g.give_feedback();
-        g
+    out += "\nwalls";
+    for i in &start.walls {
+        out += &format!(" {i}");
     }
-
-    pub fn to_text(&self) -> String {
-        let p = &self.physics;
-        let mut out = format!(
-            "{HEADER}\nname {}\nphysics columns={} rows={} gravity={} burn={} still={} still_most={} scatter={} \
-             scatter_at={} disperse={} curl={} sensitivity={} rounds={} bets={} capacity={} \
-             surface_keep={} equal_keep={} unequal_keep={} \
-             redirect_surfaces={}\n",
-            self.name.replace('\n', " "),
-            p.columns,
-            p.rows,
-            p.gravity,
-            p.burn,
-            p.still,
-            p.still_most,
-            p.scatter,
-            p.scatter_at,
-            p.disperse,
-            p.curl,
-            p.sensitivity,
-            p.rounds,
-            p.bets,
-            p.capacity,
-            p.surface_keep,
-            p.equal_keep,
-            p.unequal_keep,
-            p.redirect_surfaces as u8
-        );
-        for q in &self.packets {
-            out += &format!(
-                "packet {} {} {} {} {} {:06x}\n",
-                q.mass, q.position.x, q.position.y, q.velocity.x, q.velocity.y, q.colour
-            );
-        }
-        out
+    out.push('\n');
+    for p in &start.packets {
+        let v = p.velocity();
+        out += &format!("packet {} {} {} {} {}\n", p.mass, p.position.x, p.position.y, v.x, v.y);
     }
+    out
+}
 
-    /// Reads a scene back; `None` if the text isn't one.
-    pub fn from_text(text: &str) -> Option<Snapshot> {
-        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-        if lines.next()? != HEADER {
-            return None;
-        }
-        let mut name = String::from("Pasted");
-        let mut physics: Option<Physics> = None;
-        let mut packets = Vec::new();
-        for line in lines {
-            let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
-            match word {
-                "name" => name = rest.to_string(),
-                "physics" => {
-                    let get = |key: &str| {
-                        rest.split_whitespace()
-                            .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('=')?.parse::<f32>().ok())
-                    };
-                    let (columns, rows) = (get("columns")? as u32, get("rows")? as u32);
-                    if !(2..=400).contains(&columns) || !(2..=400).contains(&rows) {
-                        return None;
-                    }
-                    let mut p = Physics::new(columns, rows);
-                    let set = |v: &mut f32, key: &str| {
-                        if let Some(x) = get(key) {
-                            *v = x;
-                        }
-                    };
-                    set(&mut p.gravity, "gravity");
-                    set(&mut p.burn, "burn");
-                    set(&mut p.still, "still");
-                    set(&mut p.still_most, "still_most");
-                    set(&mut p.scatter, "scatter");
-                    set(&mut p.scatter_at, "scatter_at");
-                    set(&mut p.disperse, "disperse");
-                    set(&mut p.curl, "curl");
-                    set(&mut p.sensitivity, "sensitivity");
-                    set(&mut p.surface_keep, "surface_keep");
-                    set(&mut p.equal_keep, "equal_keep");
-                    set(&mut p.unequal_keep, "unequal_keep");
-                    p.redirect_surfaces = get("redirect_surfaces").map_or(p.redirect_surfaces, |x| x != 0.0);
-                    p.rounds = get("rounds").map_or(p.rounds, |x| x as usize);
-                    p.bets = get("bets").map_or(p.bets, |x| x as usize);
-                    p.capacity = get("capacity").map_or(p.capacity, |x| x as usize);
-                    physics = Some(p);
+/// Reads a scene back; `None` if the text isn't one.
+pub fn from_text(text: &str) -> Option<Start> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    if lines.next()? != HEADER {
+        return None;
+    }
+    let mut name = String::from("Pasted");
+    let (mut physics, mut walls, mut packets) = (None, Vec::new(), Vec::new());
+    for line in lines {
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match word {
+            "name" => name = rest.to_string(),
+            "physics" => {
+                let get = |key: &str| {
+                    let value = |kv: &str| kv.strip_prefix(key)?.strip_prefix('=')?.parse::<f32>().ok();
+                    rest.split_whitespace().find_map(value).filter(|v| v.is_finite())
+                };
+                let (columns, rows) = (get("columns")? as usize, get("rows")? as usize);
+                if !(2..=200).contains(&columns) || !(2..=200).contains(&rows) {
+                    return None;
                 }
-                "packet" => {
-                    let v: Vec<&str> = rest.split_whitespace().collect();
-                    if v.len() < 6 {
-                        continue;
+                physics = Some(scene::physics(columns, rows).with(|c| {
+                    c.transfer = get("transfer").map_or(c.transfer, |v| v != 0.0);
+                    for (name, v) in constants(c) {
+                        *v = get(name).unwrap_or(*v);
                     }
-                    let f = |k: usize| v[k].parse::<f32>().ok();
-                    let (Some(mass), Some(x), Some(y), Some(vx), Some(vy)) = (f(0), f(1), f(2), f(3), f(4)) else {
-                        continue;
-                    };
-                    let colour = u32::from_str_radix(v[5], 16).unwrap_or(0xffffff);
-                    packets.push(Packet::new(mass, Pos::new(x, y), Pos::new(vx, vy), colour));
-                }
-                _ => {}
+                }));
             }
+            "walls" => walls = rest.split_whitespace().filter_map(|i| i.parse().ok()).collect(),
+            "packet" => {
+                let v: Vec<f32> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                if let [mass, x, y, vx, vy] = v[..]
+                    && mass > 0.0
+                    && v.iter().all(|v| v.is_finite())
+                {
+                    packets.push(matter::packet(mass, Pos::new(x, y), Pos::new(vx, vy)));
+                }
+            }
+            _ => {}
         }
-        Some(Snapshot { name, physics: physics?, packets })
     }
+    let physics = physics?;
+    walls.retain(|&i: &usize| i < physics.space.len());
+    Some(Start { name, physics, walls, packets, sources: Vec::new() })
 }
 
 /// The scenes saved on this device, oldest first.
-pub fn saved() -> Vec<Snapshot> {
+pub fn saved() -> Vec<Start> {
     let Some(text) = storage::load(KEY) else { return Vec::new() };
-    text.split(SPLIT)
-        .filter_map(|block| Snapshot::from_text(block.split_once('\n').map_or(block, |(_, b)| b)))
-        .collect()
+    text.split(SPLIT).filter_map(|block| from_text(block.split_once('\n').map_or(block, |(_, b)| b))).collect()
 }
 
-fn store(all: &[Snapshot]) {
-    let text: String = all.iter().map(|s| format!("{SPLIT}{}\n{}", s.name, s.to_text())).collect();
+fn store(all: &[Start]) {
+    let text: String = all.iter().map(|s| format!("{SPLIT}{}\n{}", s.name, to_text(s))).collect();
     storage::save(KEY, &text);
 }
 
-/// Saves `snapshot` on the device, under a fresh name ("Saved 1", "Saved 2", ...). Its name.
-pub fn save(mut snapshot: Snapshot) -> String {
+/// Saves `start` on the device, under a fresh name ("Saved 1", "Saved 2", ...). Its name.
+pub fn save(mut start: Start) -> String {
     let mut all = saved();
     let n = (1..).find(|n| !all.iter().any(|s| s.name == format!("Saved {n}"))).unwrap_or(1);
-    snapshot.name = format!("Saved {n}");
-    let name = snapshot.name.clone();
-    all.push(snapshot);
+    start.name = format!("Saved {n}");
+    let name = start.name.clone();
+    all.push(start);
     store(&all);
     name
 }
 
 /// Forgets the saved scene of that name.
 pub fn forget(name: &str) {
-    let all: Vec<Snapshot> = saved().into_iter().filter(|s| s.name != name).collect();
+    let all: Vec<Start> = saved().into_iter().filter(|s| s.name != name).collect();
     store(&all);
 }
 
@@ -213,15 +162,8 @@ mod tests {
 
     #[test]
     fn a_scene_reads_back_as_written() {
-        let g = v3::scene::Scene::Silo.grid();
-        let s = Snapshot::of("Silo", &g);
-        let back = Snapshot::from_text(&s.to_text()).expect("reads back");
-        assert_eq!(back.name, "Silo");
-        assert_eq!(back.physics, g.physics);
-        assert_eq!(back.packets.len(), s.packets.len());
-        for (a, b) in back.packets.iter().zip(&s.packets) {
-            assert_eq!((a.mass, a.position, a.velocity, a.colour), (b.mass, b.position, b.velocity, b.colour));
-        }
-        assert!(Snapshot::from_text("not a scene").is_none());
+        let silo = scene::ALL.iter().find(|s| s.name == "Silo").expect("a silo").start();
+        assert_eq!(from_text(&to_text(&silo)), Some(silo));
+        assert!(from_text("not a scene").is_none());
     }
 }

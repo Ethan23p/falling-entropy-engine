@@ -1,217 +1,113 @@
-//! Falling Entropy Engine: the play field (`v3grid`: the grid and sub-cell model, an empty sandbox
-//! or a scene), with the player menu (`menu`: brush, scenes, pause, play and speed, saving and
-//! sharing scenes); and the implementation zoo of the v4 model (`zoo`).
+//! Falling Entropy Engine: the play field (`field`: v4, an empty sandbox or a scene), with the player menu
+//! (`menu`: brush, scenes, pause, play and speed, saving and sharing scenes); and the implementation
+//! zoo of the same model (`zoo`).
 //!
-//! The player menu is player-facing; the config panel is the dev side: the view, every physics
-//! value, how the play field runs, and Debug's readout.
+//! The player menu is player-facing; the config panel is the dev side: the view, every constant, how the
+//! play field runs, and Debug's readout.
 //!
 //! Native: `cargo run -p sand [-- --demo [concept] [notch]]`; the harness: `cargo run -p sand -- strip ...`. Web:
 //! `trunk serve` from this folder, with `?demo` to start in the zoo.
 
+mod field;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness;
+mod matter;
 mod menu;
 mod overlay;
+// The harness, which is native only, uses more of it than the game does.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod scene;
 mod snapshot;
-mod v3grid;
 mod view;
 mod zoo;
 
 use engine::{App, Frame, Input, Schema, Screen, Shapes, Tunable, Tuner};
-use v3::grid::{AIR, CAPACITY, Physics, SAND, SLATE, WATER};
-use v3::scene::{AIR_COLOUR, SAND_COLOUR, SLATE_COLOUR, Scene, WATER_COLOUR};
 
+use crate::field::{Brush, Field, SPEEDS, Settings, Source};
 use crate::menu::{Action, Menu};
-use crate::snapshot::Snapshot;
-use crate::v3grid::{GridGame, Look, SPEEDS, Settings, Source};
+use crate::scene::Start;
 
-/// The brush's matters: name, mass and colour.
-const BRUSHES: [(&str, f32, u32); 4] = [
-    ("Sand", SAND, SAND_COLOUR),
-    ("Water", WATER, WATER_COLOUR),
-    ("Air", AIR, AIR_COLOUR),
-    ("Slate", SLATE, SLATE_COLOUR),
-];
-const BRUSH_NAMES: [&str; 4] = ["Sand", "Water", "Air", "Slate"];
 const SPEED_NAMES: [&str; 5] = ["0.25x", "0.5x", "1x", "2x", "4x"];
+
+/// What the player can paint with: each mass, walls, and the eraser.
+fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
+    let pours = matter::MATTER.iter().map(|&(mass, name, colour)| (name, Some(colour), Brush::Matter(mass)));
+    pours.chain([("Wall", None, Brush::Wall), ("Erase", None, Brush::Erase)]).collect()
+}
 
 #[derive(Clone)]
 pub struct Config {
     pub view: usize,
-    pub shade: bool,
+    pub constants: v4::Constants,
     pub rate: f32,
-    pub brush_rate: i32,
+    pub brush_rate: f32,
     pub brush_spread: f32,
-    pub gravity: f32,
-    pub burn: f32,
-    pub still: f32,
-    pub still_most: f32,
-    pub rounds: i32,
-    pub bets: i32,
-    pub surface_keep_on: bool,
-    pub surface_keep: f32,
-    pub equal_keep_on: bool,
-    pub equal_keep: f32,
-    pub unequal_keep_on: bool,
-    pub unequal_keep: f32,
-    pub scatter: bool,
-    pub scatter_cone: f32,
-    pub scatter_at: f32,
-    pub disperse_on: bool,
-    pub redirect_surfaces: bool,
-    pub disperse: i32,
-    pub curl: i32,
-    pub sensitivity: i32,
-    pub capacity: i32,
-    pub look: Look,
+    pub white_at: f32,
     pub debug: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let p = Physics::new(SANDBOX_COLUMNS, SANDBOX_ROWS);
         Self {
             view: 0,
-            shade: false,
-            rate: 30.0,
-            brush_rate: 3,
+            constants: scene::sandbox().physics.constants,
+            rate: 60.0,
+            brush_rate: 30.0,
             brush_spread: 0.7,
-            gravity: p.gravity,
-            burn: p.burn,
-            still: p.still,
-            still_most: p.still_most,
-            rounds: p.rounds as i32,
-            bets: p.bets as i32,
-            surface_keep_on: false,
-            surface_keep: 1.0,
-            equal_keep_on: true,
-            equal_keep: 1.0,
-            unequal_keep_on: false,
-            unequal_keep: 1.0,
-            scatter: true,
-            scatter_cone: p.scatter,
-            scatter_at: p.scatter_at,
-            disperse_on: true,
-            redirect_surfaces: false,
-            disperse: (p.disperse * 100.0).round() as i32,
-            curl: p.curl.to_degrees().round() as i32,
-            sensitivity: (p.sensitivity * 100.0).round() as i32,
-            capacity: CAPACITY as i32,
-            look: Look::default(),
+            white_at: 0.25,
             debug: false,
         }
     }
 }
 
-const SANDBOX_COLUMNS: u32 = v3grid::SANDBOX.0;
-const SANDBOX_ROWS: u32 = v3grid::SANDBOX.1;
-
 impl Config {
-    /// Whether the view shows the zoo: every concept of the v4 model, from `v4`'s own data.
+    /// Whether the view shows the zoo: every concept of the model, from `v4`'s own data.
     pub fn zoo(&self) -> bool {
         self.view == 1
     }
 
     /// The dev-side values the play field runs with.
     pub fn settings(&self) -> Settings {
-        let mut p = Physics::new(SANDBOX_COLUMNS, SANDBOX_ROWS);
-        p.gravity = self.gravity;
-        p.burn = self.burn;
-        p.still = self.still;
-        p.still_most = self.still_most;
-        p.rounds = self.rounds.max(0) as usize;
-        p.bets = self.bets.max(0) as usize;
-        let set = |on: bool, v: f32| if on { v.clamp(0.0, 1.0) } else { -1.0 };
-        p.surface_keep = set(self.surface_keep_on, self.surface_keep);
-        p.equal_keep = set(self.equal_keep_on, self.equal_keep);
-        p.unequal_keep = set(self.unequal_keep_on, self.unequal_keep);
-        p.scatter = if self.scatter { self.scatter_cone } else { 0.0 };
-        p.scatter_at = self.scatter_at;
-        p.disperse = if self.disperse_on { self.disperse as f32 / 100.0 } else { 0.0 };
-        p.curl = (self.curl as f32).to_radians();
-        p.sensitivity = self.sensitivity as f32 / 100.0;
-        p.redirect_surfaces = self.redirect_surfaces;
-        p.capacity = self.capacity.max(1) as usize;
         Settings {
-            physics: p,
+            constants: self.constants,
             rate: self.rate.max(0.1),
-            brush_rate: self.brush_rate.max(0) as u32,
+            brush_rate: self.brush_rate,
             brush_spread: self.brush_spread,
+            white_at: self.white_at,
+            debug: self.debug,
         }
     }
 }
 
 impl Tunable for Config {
-    const KEY: &'static str = "sand";
+    const KEY: &'static str = "sand-v4";
 
     fn schema(s: &mut Schema<Self>) {
-        s.group("View").choice("view", "View", &["Play field", "Zoo"], |c| &mut c.view).toggle(
-            "shade",
-            "Momentum shading: darker with none, lighter with the most on screen (up to 40%)",
-            |c| &mut c.shade,
+        s.group("View").choice("view", "View", &["Play field", "Zoo"], |c| &mut c.view).float(
+            "white_at",
+            "Motion: speed drawn white",
+            "cells/phase",
+            0.01..=0.6,
+            0.01,
+            |c| &mut c.white_at,
         );
-        s.group("Momentum view (menu: Motion, Flow)")
-            .float("white_at", "Motion: speed drawn white", "cells/phase", 0.005..=10.0, 0.005, |c| {
-                &mut c.look.white_at
-            })
-            .toggle("velocity_lines", "Motion: velocity lines", |c| &mut c.look.velocity_lines)
-            .float("velocity_reach", "Motion: velocity lines reach", "phases", 0.1..=30.0, 0.1, |c| {
-                &mut c.look.velocity_reach
-            })
-            .toggle("flow_collisions", "Flow: foreseen collisions (cyan)", |c| &mut c.look.collisions)
-            .toggle("flow_surfaces", "Flow: presses into surfaces (amber)", |c| &mut c.look.surfaces)
-            .toggle("flow_burn", "Flow: burn (red dots)", |c| &mut c.look.burn)
-            .float("flow_scale", "Flow: arrow length per unit of momentum", "cells", 0.01..=20.0, 0.01, |c| {
-                &mut c.look.scale
-            })
-            .float("flow_most", "Flow: most momentum an arrow shows", "", 0.01..=100.0, 0.01, |c| &mut c.look.most)
-            .float("flow_least", "Flow: least momentum worth drawing", "", 0.0..=5.0, 0.001, |c| &mut c.look.least)
-            .float("flow_width", "Flow: arrow width", "cells", 0.002..=1.0, 0.002, |c| &mut c.look.width)
-            .float("flow_opacity", "Flow: opacity", "", 0.0..=1.0, 0.01, |c| &mut c.look.opacity)
-            .float("flow_burn_size", "Flow: burn dot size", "", 0.01..=3.0, 0.01, |c| &mut c.look.burn_size);
         s.group("Play field")
-            .float("rate", "Phases a second at 1×", "/s", 0.1..=240.0, 0.1, |c| &mut c.rate)
-            .int("brush_rate", "Brush: packets a held touch adds each phase", "", 0..=50, |c| &mut c.brush_rate)
-            .float("brush_spread", "Brush: how far they spread", "cells", 0.0..=10.0, 0.05, |c| &mut c.brush_spread);
+            .float("rate", "Phases a second at 1×", "/s", 1.0..=240.0, 1.0, |c| &mut c.rate)
+            .float("brush_rate", "Brush: packets a second", "/s", 1.0..=240.0, 1.0, |c| &mut c.brush_rate)
+            .float("brush_spread", "Brush: how far they spread", "cells", 0.0..=5.0, 0.05, |c| &mut c.brush_spread);
         s.group("Physics (a scene's own values win)")
-            .float("gravity", "Gravity: velocity granted each phase", "", 0.0..=2.0, 0.001, |c| &mut c.gravity)
-            .float("burn", "Burn: drag and friction's master rate", "", 0.0..=10.0, 0.005, |c| &mut c.burn)
-            .float("still", "Contentment: content under this × mass", "", 0.0..=5.0, 0.005, |c| &mut c.still)
-            .float("still_most", "Contentment: at most, for any mass", "", 0.0..=10.0, 0.005, |c| &mut c.still_most)
-            .int("rounds", "Collisions: rounds the cells foresee a phase", "", 0..=64, |c| &mut c.rounds)
-            .int("bets", "Expected positions: times the cells settle their bets", "", 0..=32, |c| &mut c.bets)
-            .int("capacity", "Packets a cell can cache", "", 1..=512, |c| &mut c.capacity);
-        s.group("Restitution (off: by mass, the keep)")
-            .toggle("surface_keep_on", "Surfaces: set how much comes back", |c| &mut c.surface_keep_on)
-            .float("surface_keep", "Surfaces: share that comes back", "", 0.0..=1.0, 0.01, |c| &mut c.surface_keep)
-            .toggle("equal_keep_on", "Equal masses: set the restitution", |c| &mut c.equal_keep_on)
-            .float("equal_keep", "Equal masses: restitution", "", 0.0..=1.0, 0.01, |c| &mut c.equal_keep)
-            .toggle("unequal_keep_on", "Unequal masses: set the restitution", |c| &mut c.unequal_keep_on)
-            .float("unequal_keep", "Unequal masses: restitution", "", 0.0..=1.0, 0.01, |c| &mut c.unequal_keep);
-        s.group("Collisions")
-            .toggle("scatter", "Scatter: a strong collision's line swings within a cone", |c| &mut c.scatter)
-            .float("scatter_cone", "Scatter: the cone's half-width", "rad", 0.0..=std::f32::consts::PI, 0.01, |c| {
-                &mut c.scatter_cone
+            .float("gravity", "Gravity: velocity granted each phase", "", 0.0..=0.03, 0.0001, |c| {
+                &mut c.constants.gravity
             })
-            .float("scatter_at", "Scatter: strength that swings half the cone", "", 0.001..=20.0, 0.005, |c| {
-                &mut c.scatter_at
-            })
-            .toggle("disperse_on", "Disperse: some collisions push along a swung line", |c| &mut c.disperse_on)
-            .int("disperse", "Disperse: share of collisions swung", "%", 0..=100, |c| &mut c.disperse)
-            .int("curl", "Curl: how far that line swings off the collision", "°", 0..=80, |c| &mut c.curl)
-            .int(
-                "sensitivity",
-                "Sensitivity: how surely it swings toward less momentum (0 = either way)",
-                "%",
-                0..=100,
-                |c| &mut c.sensitivity,
-            );
-        s.group("Redirect (scatter and disperse beyond the cells' collisions)").toggle(
-            "redirect_surfaces",
-            "Bounces off surfaces and slate swing too",
-            |c| &mut c.redirect_surfaces,
-        );
-        s.group("Debug").toggle("debug", "Show the readout: what's running, how fast, what was lost", |c| &mut c.debug);
+            .float("drag", "Drag: what moving costs", "", 0.0..=0.05, 0.0005, |c| &mut c.constants.drag)
+            .float("friction", "Friction: what turning costs", "", 0.0..=1.0, 0.001, |c| &mut c.constants.friction)
+            .float("heavier", "Friction goes by mass to the power of", "", 0.0..=3.0, 0.1, |c| &mut c.constants.heavier)
+            .float("dense", "Too dense above", "", 0.05..=5.0, 0.05, |c| &mut c.constants.dense)
+            .float("turn", "Capacity to turn", "cells/phase", 0.0..=0.2, 0.005, |c| &mut c.constants.turn)
+            .float("room", "Too near another packet", "cells", 0.0..=0.4, 0.01, |c| &mut c.constants.room)
+            .toggle("transfer", "Fields pass momentum on to their packets", |c| &mut c.constants.transfer);
+        s.group("Debug")
+            .toggle("debug", "Show the readout: what's running, and where the energy went", |c| &mut c.debug);
     }
 }
 
@@ -221,11 +117,11 @@ struct Game {
     zoo: zoo::Zoo,
     zoo_areas: Option<zoo::Areas>,
     /// The play field, and the player menu beside it.
-    grid: GridGame,
+    field: Field,
     menu: Menu,
     brush: usize,
     /// The scenes saved on this device.
-    saved: Vec<Snapshot>,
+    saved: Vec<Start>,
     screen: Screen,
 }
 
@@ -235,7 +131,7 @@ impl Game {
             tuner,
             zoo: zoo::Zoo::default(),
             zoo_areas: None,
-            grid: GridGame::default(),
+            field: Field::default(),
             menu: Menu::default(),
             brush: 0,
             saved: snapshot::saved(),
@@ -252,16 +148,16 @@ impl Game {
         }
     }
 
-    /// Every scene the player can load: the sandbox, the troubleshooting scenes, then saved ones.
+    /// Every scene the player can load: the sandbox, the scenes, then saved ones.
     fn sources(&self) -> Vec<Source> {
         let mut out = vec![Source::Sandbox];
-        out.extend(Scene::ALL.iter().map(|&s| Source::Scene(s)));
+        out.extend(scene::ALL.iter().map(Source::Scene));
         out.extend(self.saved.iter().cloned().map(Source::Saved));
         out
     }
 
     fn act(&mut self, action: Action) {
-        let g = &mut self.grid;
+        let g = &mut self.field;
         match action {
             Action::Pause => g.paused = !g.paused,
             Action::Step => g.step = true,
@@ -271,11 +167,11 @@ impl Game {
             Action::Speed => g.speed = (g.speed + 1) % SPEEDS.len(),
             Action::Restart => g.restart(),
             Action::Loop => g.looping = !g.looping,
-            Action::Brush(k) => self.brush = k.min(BRUSHES.len() - 1),
+            Action::Brush(k) => self.brush = k,
             Action::Scenes => self.menu.scenes_open = !self.menu.scenes_open,
             Action::Load(k) => {
                 if let Some(source) = self.sources().into_iter().nth(k) {
-                    self.grid.load(source);
+                    self.field.load(source);
                     self.menu.scenes_open = false;
                 }
             }
@@ -284,21 +180,21 @@ impl Game {
                     let name = snapshot::save(s);
                     self.saved = snapshot::saved();
                     if let Some(s) = self.saved.iter().find(|s| s.name == name) {
-                        self.grid.source = Source::Saved(s.clone());
+                        self.field.source = Source::Saved(s.clone());
                     }
                     self.menu.note = Some((format!("Saved as {name}"), 2.0));
                 }
             }
             Action::Copy => {
                 if let Some(s) = g.snapshot() {
-                    snapshot::copy(&s.to_text());
+                    snapshot::copy(&snapshot::to_text(&s));
                     self.menu.note = Some(("Copied the scene".into(), 2.0));
                 }
             }
-            Action::Paste => match snapshot::paste().as_deref().and_then(Snapshot::from_text) {
+            Action::Paste => match snapshot::paste().as_deref().and_then(snapshot::from_text) {
                 Some(s) => {
                     self.menu.note = Some((format!("Loaded {}", s.name), 2.0));
-                    self.grid.load(Source::Saved(s));
+                    self.field.load(Source::Saved(s));
                 }
                 None => self.menu.note = Some(("That isn't a scene".into(), 2.0)),
             },
@@ -307,7 +203,7 @@ impl Game {
                     snapshot::forget(&s.name);
                     self.saved = snapshot::saved();
                     self.menu.note = Some((format!("Forgot {}", s.name), 2.0));
-                    self.grid.load(Source::Sandbox);
+                    self.field.load(Source::Sandbox);
                 }
             }
         }
@@ -325,9 +221,9 @@ impl App for Game {
             Input::Pointer(p) => match self.menu.pointer(p) {
                 Some(Some(action)) => self.act(action),
                 Some(None) => {}
-                None => self.grid.pointer(p),
+                None => self.field.pointer(p),
             },
-            Input::Secondary(_) => self.grid.cancel(),
+            Input::Secondary(_) => self.field.cancel(),
             _ => {}
         }
     }
@@ -338,9 +234,8 @@ impl App for Game {
             self.zoo.advance(dt);
             return;
         }
-        let (_, mass, colour) = BRUSHES[self.brush];
         let settings = c.settings();
-        self.grid.advance((mass, colour), settings, dt);
+        self.field.advance(brushes()[self.brush].2, &settings, dt);
         self.menu.tick(dt);
     }
 
@@ -353,25 +248,24 @@ impl App for Game {
             return;
         }
         let area = self.menu.field_area(s);
-        let c = &self.tuner.current;
-        let (debug, shade, look) = (c.debug, c.shade, c.look);
-        self.grid.draw(shapes, area, s, debug, shade, look);
+        self.field.draw(shapes, area, s, &self.tuner.current.settings());
         let sources = self.sources();
-        let names: Vec<String> = sources.iter().map(Source::name).collect();
-        let current = sources.iter().position(|x| *x == self.grid.source);
-        let scene = self.grid.source.name();
+        let names: Vec<String> = sources.iter().map(|x| x.name().to_string()).collect();
+        let current = sources.iter().position(|x| x.is(&self.field.source));
+        let scene = self.field.source.name().to_string();
+        let brushes: Vec<_> = brushes().into_iter().map(|(name, colour, _)| (name, colour)).collect();
         let state = menu::State {
-            paused: self.grid.paused,
-            speed: SPEED_NAMES[self.grid.speed.min(SPEED_NAMES.len() - 1)],
-            looping: self.grid.looping,
-            brushes: &BRUSH_NAMES,
+            paused: self.field.paused,
+            speed: SPEED_NAMES[self.field.speed.min(SPEED_NAMES.len() - 1)],
+            looping: self.field.looping,
+            brushes: &brushes,
             brush: self.brush,
-            motion: self.grid.motion,
-            flow: self.grid.flow,
+            motion: self.field.motion,
+            flow: self.field.flow,
             scene: &scene,
             scenes: &names,
             current,
-            saved: matches!(self.grid.source, Source::Saved(_)),
+            saved: matches!(self.field.source, Source::Saved(_)),
         };
         self.menu.draw(shapes, s, &state);
     }
@@ -422,6 +316,13 @@ fn main() {
         if let Some(name) = args.next() {
             game.zoo.open(&name, args.next().and_then(|n| n.parse().ok()));
         }
+    }
+    // `--scene <name>` opens the play field on a scene.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(name) = std::env::args().skip_while(|a| a != "--scene").nth(1)
+        && let Some(s) = scene::ALL.iter().find(|s| s.name.eq_ignore_ascii_case(&name))
+    {
+        game.field.load(Source::Scene(s));
     }
     engine::run(game);
 }
