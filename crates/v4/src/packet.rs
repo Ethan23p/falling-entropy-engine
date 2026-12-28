@@ -109,7 +109,8 @@ impl Packet {
         let held = self.held() + given;
         let after = (self.momentum + by).unit() * (2.0 * self.mass * held).sqrt();
         let change = after - self.momentum;
-        let turning = (constants.friction * 0.5 * change.dot(change) / self.mass).min(held);
+        let friction = (constants.friction * self.mass.powf(constants.heavier)).min(1.0);
+        let turning = (friction * 0.5 * change.dot(change) / self.mass).min(held);
         self.momentum = after.unit() * (2.0 * self.mass * (held - turning)).sqrt();
         turning
     }
