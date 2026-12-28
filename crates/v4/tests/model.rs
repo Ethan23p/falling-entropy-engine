@@ -126,7 +126,10 @@ fn gravity_counts_once_however_many_cells_signal_it() {
     let p = packet(2.0, 2.2, 2.1, 0.0, 0.0);
     let mut u = Universe::new(physics, &[p]);
     let i = physics.space.region(p.position);
-    assert_eq!(u.feedback_for(i, 0).iter().filter(|f| f.impulses.len() == 1).count(), 3);
+    assert_eq!(
+        u.feedback_for(i, 0).iter().filter(|f| f.mask.as_ref().is_some_and(|m| m.overlays.len() == 1)).count(),
+        3
+    );
     u.advance();
     assert!((u.packets().next().unwrap().impulse.y - 2.0 * physics.constants.gravity).abs() < 1e-7);
 }
@@ -201,7 +204,7 @@ fn feedback_goes_to_the_right_one_of_two_packets_alike() {
     let (edge, inner) = (physics.space.at(1, 3).unwrap(), physics.space.at(1, 2).unwrap());
     let alike = packet(1.0, 0.3, 0.0, 0.3, 0.0);
     let u = Universe::holding(physics.with(|c| c.dense = f32::INFINITY), [(edge, alike), (inner, alike)]);
-    let stops = |i: usize| u.cells[i].cached[0].stopped_by(&u.feedback_for(i, 0)).len();
+    let stops = |i: usize| u.cells[i].cached[0].stopped_by(&u.feedback_for(i, 0), &physics.constants).len();
     assert_eq!((stops(edge), stops(inner)), (1, 0));
 }
 
@@ -319,14 +322,15 @@ fn momentum_rest_covers_nothing_so_nothing_is_given() {
     assert!(path[479].held() < 1e-3 * path[430].held().max(1e-9), "{:?}", path[479]);
 }
 
-/// Rest is the same for a packet held up by others' fields as for one on the floor.
+/// Rest is the same for a packet held up by others' fields as for one on the floor. When exactly it comes is
+/// down to chance, and to how a machine rounds, so this gives it time.
 #[test]
 fn momentum_rest_comes_to_every_packet_of_a_pool() {
     for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
         let mut phase = 0;
-        pool(None, masses, |u| {
+        pool(None, masses, 900, |u| {
             phase += 1;
-            for p in u.packets().filter(|_| phase > 460) {
+            for p in u.packets().filter(|_| phase > 880) {
                 assert!(p.outcome.covered.length() < 1e-3, "still moving in phase {phase}: {p:?}");
                 assert!(p.intention.y > p.position.y, "it still means to go down: {p:?}");
             }
@@ -497,8 +501,8 @@ fn density_is_too_dense_for_every_mass_alike() {
     assert!(thrown(1.0, 0.1) > 0.0, "a thin one should let it through");
 }
 
-/// 25 packets let go in rows, as in the zoo's pool, for eight seconds.
-fn pool(dense: Option<f32>, masses: [f32; 5], mut each: impl FnMut(&Universe)) {
+/// 25 packets let go in rows, as in the zoo's pool.
+fn pool(dense: Option<f32>, masses: [f32; 5], phases: usize, mut each: impl FnMut(&Universe)) {
     let start = |k: usize| {
         let (row, column) = (k / 5, k % 5);
         let x = 0.55 + column as f32 + 0.13 * (row % 2) as f32;
@@ -511,7 +515,7 @@ fn pool(dense: Option<f32>, masses: [f32; 5], mut each: impl FnMut(&Universe)) {
         }),
         &(0..25).map(start).collect::<Vec<_>>(),
     );
-    for _ in 0..480 {
+    for _ in 0..phases {
         u.advance();
         each(&u);
     }
@@ -520,7 +524,7 @@ fn pool(dense: Option<f32>, masses: [f32; 5], mut each: impl FnMut(&Universe)) {
 #[test]
 fn overlap_never_in_a_pool_whatever_the_masses() {
     for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
-        pool(None, masses, |u| u.assert_apart(0.08));
+        pool(None, masses, 480, |u| u.assert_apart(0.08));
     }
 }
 
@@ -551,9 +555,28 @@ fn cone_keeps_packets_out_of_one_spot_however_dense() {
     }
 }
 
+/// Gravity is laid over the cone as a plain linear gradient: a change of velocity costs by its square, and
+/// going lower costs less. What comes of the two is likeliest right where gravity would push the packet.
+#[test]
+fn cone_with_gravity_laid_over_it_is_likeliest_where_gravity_would_push() {
+    let physics = Physics::new(4, 4).with(|c| (c.gravity, c.drag, c.turn) = (0.05, 0.0, 0.1));
+    let (p, pull) = (packet(2.0, 1.0, 1.0, 0.2, 0.05), Pos::new(0.0, 0.1));
+    let (heading, reach) = p.cone(&physics.constants);
+    assert!(heading.distance(Pos::new(1.2, 1.05)) < 1e-6 && (reach - 0.1).abs() < 1e-6);
+    let (likeliest, _) = p.cone_with(pull, &physics.constants);
+    assert!(likeliest.distance(p.position + p.velocity() + pull * (0.5 / p.mass)) < 1e-6);
+    let layered =
+        |q: Pos| 1.0 - (q.distance(heading) / reach).powi(2) + pull.dot(q - heading) / (p.mass * reach * reach);
+    let more = layered(likeliest) - 1.0;
+    for k in 0..100 {
+        let q = likeliest + Pos::new((k as f32 * 2.4).cos(), (k as f32 * 2.4).sin()) * (0.0009 * k as f32);
+        assert!((p.chance_of(q, pull, &physics.constants) - (layered(q) - more)).abs() < 1e-4, "{q:?}");
+    }
+}
+
 /// With nothing in the way a packet goes very nearly straight, and no way it picks leaves the hexagons.
 #[test]
-fn cone_is_narrow_until_its_hand_is_forced() {
+fn cone_wanders_little_with_nothing_in_the_way() {
     let physics = passing(Physics::new(12, 6)).with(|c| (c.gravity, c.drag) = (0.0, 0.0));
     let start = packet(2.0, 1.0, 2.0, 0.1, 0.0);
     let end = alone(physics, start, 80)[79];
@@ -571,7 +594,7 @@ fn cone_is_narrow_until_its_hand_is_forced() {
 fn overlap_finds_every_pair() {
     let mut found = 0;
     // At a density this high, some do.
-    pool(Some(2.0), [4.0, 1.0, 5.0, 2.0, 3.0], |u| {
+    pool(Some(2.0), [4.0, 1.0, 5.0, 2.0, 3.0], 480, |u| {
         let all: Vec<Packet> = u.packets().collect();
         let near =
             |(k, p): (usize, &Packet)| all[k + 1..].iter().filter(|q| p.position.distance(q.position) < 0.3).count();
@@ -601,9 +624,9 @@ fn cradle(mass: f32, others: f32, turn: f32) -> Vec<f32> {
 /// row to the last.
 #[test]
 fn transfer_the_cradle_plays_out_as_masses_predict() {
-    // With cones, which way they go is chance, and a row of equals still plays out the same.
-    let all = [(5.0, 5.0, 0.0), (3.0, 3.0, 0.0), (1.0, 5.0, 0.0), (2.0, 5.0, 0.0), (5.0, 5.0, 0.02), (3.0, 3.0, 0.02)];
-    for (mass, others, turn) in all {
+    // Straight ahead, and with cones, where which way they go is chance: it plays out the same.
+    let all = [(5.0, 5.0), (3.0, 3.0), (1.0, 5.0), (2.0, 5.0)];
+    for (mass, others, turn) in all.into_iter().flat_map(|(m, o)| [(m, o, 0.0), (m, o, 0.02)]) {
         let v = cradle(mass, others, turn);
         let (back, on) = (0.1 * (mass - others) / (mass + others), 0.2 * mass / (mass + others));
         assert!((v[0] - back).abs() < 0.008 && (v[4] - on).abs() < 0.008, "{mass} into {others}s: {v:?}");

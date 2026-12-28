@@ -45,6 +45,7 @@ pub enum Item {
     Dense,
     Together,
     Cone,
+    Overlay,
     Mask,
     Passing,
     PassingFew,
@@ -142,13 +143,19 @@ const fn speed(options: &'static [(&'static str, f32)]) -> Dial {
     d(Set::Speed, "coming in at, cells per second", options, 1)
 }
 const NO_FRICTION: Dial = d(Set::Friction, "friction", FRICTION.options, 0);
+const OVERLAY: &[Dial] = &[
+    d(Set::Gravity, "gravity", &[("0.05", 0.05), ("0.1", 0.1), ("0.15", 0.15)], 1),
+    WIDER,
+    d(Set::Pace, "phases a second", &[("1", 1.0), ("3", 3.0)], 0),
+];
 const FALLS: &[Dial] = &[mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const ALONE: &[Dial] = &[TURN, GRAVITY, DRAG, FRICTION];
 const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("stop there", 1.0)], 0);
 const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
 
+const WIDER: Dial = d(Set::Turn, TURN.name, &[("0.02", 0.02), ("0.05", 0.05), ("0.1", 0.1)], 2);
 const CONES: &[Dial] = &[
-    d(Set::Turn, "capacity to turn, cells per phase", &[("0.02", 0.02), ("0.05", 0.05), ("0.1", 0.1)], 2),
+    WIDER,
     ROOM,
     d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("3", 3.0)], 2),
     d(Set::Friction, "friction", FRICTION.options, 1),
@@ -416,7 +423,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Together,
                 "together",
-                "Each packet picks by chance from what the cells leave of its cone (green; red is cut out). The ring is where it lands. With all of it cut out, it goes as far as it can and bounces. The capacity to turn is larger here than elsewhere, to be seen.",
+                "Each packet picks one place by chance, the likelier the brighter. Where that is green, it goes there. Where it is red, the mask ends before it, so the packet runs into what is there and bounces. The ring is where it gets to. The capacity to turn is larger here than elsewhere, to be seen.",
                 CONES,
             ),
             v(
@@ -426,9 +433,15 @@ pub const MENU: &[Exhibit] = &[
                 CONES,
             ),
             v(
+                Overlay,
+                "gravity as an overlay",
+                "One packet, shown twice. Above is its cone from its own momentum. Below, gravity is laid over it: a plain linear gradient from top to bottom (blue), so going anywhere lower costs less. That moves the likeliest place down, exactly to where gravity would push the packet. The ring is where it lands. Gravity is far stronger here than elsewhere, to be seen.",
+                OVERLAY,
+            ),
+            v(
                 Mask,
                 "the cells' mask",
-                "What the three nearest cells tell the outlined packet about every point near it. Red is cut out: right by another packet, farther into somewhere too dense, and whatever lies behind those or a wall. Over the rest lies their density: the fainter the green, the less likely it is to go there.",
+                "What the three nearest cells tell the outlined packet about every point near it. Red is past where the mask ends: right by another packet, farther into somewhere too dense, and whatever lies behind those or a wall. A packet that picks a place there runs into what is in the way. Over the rest lies their density: the fainter the green, the less likely it is to go there.",
                 CONES,
             ),
         ],
@@ -904,6 +917,21 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             s.notches = vec![""; frames.len()];
             s.panes[0].frames = frames;
             Stage { live: true, opens: 0, rate: on.get(Set::Pace), ..s }
+        }
+        Overlay => {
+            const LASTS: usize = 8;
+            // The same twice: once with its cone alone, once with what is laid over it.
+            let p = still(3, 3).with(|c| (c.gravity, c.turn) = (on.get(Set::Gravity), on.get(Set::Turn)));
+            let c = p.space.spot(middle(&p, 1, 0));
+            let start = [mark(thrown(CYAN, c.x - 0.2, c.y + 0.4, 0.2, -0.36))];
+            let mut s = both(("its cone", p, &start), ("with gravity laid over it", p, &start));
+            for pane in &mut s.panes {
+                // From when its cells have first told it of gravity.
+                pane.frames.truncate(LASTS + 1);
+                pane.frames.remove(0);
+            }
+            s.notches.truncate(LASTS);
+            Stage { rate: on.get(Set::Pace), ..s }
         }
         Passing => {
             let p = still(7, 2).with(|c| c.transfer = true);

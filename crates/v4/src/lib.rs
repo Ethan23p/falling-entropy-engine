@@ -12,8 +12,8 @@
 //! - `map`: the whole of it positioned on the play field, for looking at from outside.
 //! - `overlap`: which packets overlap, by position, for whoever looks from outside.
 //!
-//! A packet publishes where it means to go; the cells around it answer with the hard constraints on
-//! the way there and the impulses their fields impose; the packet decides.
+//! A packet publishes where it means to go; the cells around it each answer with a mask: the hard
+//! constraints that end it and the fields laid over it; the packet decides.
 //!
 //! No cell knows where it sits: a position is what a cell's position field reads, and a
 //! neighbour's field reads the same point apart by the way between the two cells.
@@ -30,8 +30,8 @@ mod physics;
 mod pos;
 mod universe;
 
-pub use cell::{Body, Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Slide, Step};
-pub use cone::Mask;
+pub use cell::{Body, Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Step};
+pub use cone::{Mask, Path};
 pub use field::{Field, Kind, Mode};
 pub use map::{Map, Placed};
 pub use overlap::{Overlap, overlaps};

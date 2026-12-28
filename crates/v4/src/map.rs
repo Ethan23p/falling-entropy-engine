@@ -37,7 +37,7 @@ impl Map {
         let place = |i: usize| {
             let (c, position) = (&u.cells[i], u.physics.space.spot(i));
             let stopped = |n: usize| {
-                let all = c.cached[n].stopped_by(&u.feedback_for(i, n));
+                let all = c.cached[n].stopped_by(&u.feedback_for(i, n), &u.physics.constants);
                 all.into_iter().map(|c| c.shifted(position)).collect()
             };
             Placed {

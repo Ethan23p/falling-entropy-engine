@@ -1,6 +1,5 @@
 //! Cells, the environment: what one holds and publishes, and its update.
 
-use crate::cone::too_near;
 use crate::packet::Locale;
 use crate::{Constants, Field, Impact, Kind, Mask, Packet, Pos};
 use std::cmp::Ordering;
@@ -225,107 +224,29 @@ impl Cell {
                 let left = || Feedback { from: n.way, packet: *p, passed, ..Feedback::default() };
                 return (passed != Impact::default()).then(left);
             }
-            let slide = if own { self.slide(neighbours, p, k, constants) } else { None };
             // A packet meets the others in its cell's field, not itself.
             let body = constants.transfer.then(|| if own { all.with(p, -1.0) } else { all });
-            let others = self.others(own.then_some(k));
-            let rest = self.feedback(neighbours, &self.sees(&n, p), &others, constants);
-            let mask = (constants.turn > 0.0).then(|| self.mask(&self.sees(&n, p), others));
-            Some(Feedback { from: n.way, packet: *p, slide, body, passed, mask, ..rest })
+            let mask = self.mask(&self.sees(&n, p), own.then_some(k), body);
+            Some(Feedback { by: Pos::default(), from: n.way, packet: *p, mask: Some(mask), passed })
         };
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
     }
 
-    /// Feedback for a packet, positioned from here.
-    fn feedback(
-        &self,
-        neighbours: &[Neighbour],
-        packet: &Packet,
-        others: &[(Pos, Pos)],
-        constants: &Constants,
-    ) -> Feedback {
-        // A side ends where the cell's region does: past that it is another cell's to answer.
-        let mine = |c: &Constraint| self.holds(c.point);
-        let mut constraints: Vec<Constraint> =
-            self.fields.iter().filter_map(|f| boundary(f, packet)).filter(mine).collect();
-        constraints.extend(self.too_dense(neighbours, packet, packet, constants));
-        let others = others.iter().map(|(is, will)| (Pos::default(), *is, *will));
-        constraints.extend(too_near(others, packet, constants.room));
-        let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
-        let impulses =
-            gravity.map(|f| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) }).collect();
-        Feedback { constraints, impulses, ..Feedback::default() }
-    }
-
-    /// Where each packet cached here is, and where it means to be, but for number `own`.
-    fn others(&self, own: Option<usize>) -> Vec<(Pos, Pos)> {
+    /// The mask this cell gives a packet, positioned from here: number `own` of its own packets, if it is one
+    /// of them.
+    fn mask(&self, packet: &Packet, own: Option<usize>, body: Option<Body>) -> Mask {
         let others = self.cached.iter().enumerate().filter(|(k, _)| own != Some(*k));
-        others.map(|(_, p)| (p.position, p.intention)).collect()
-    }
-
-    /// What this cell cuts out of a packet's cone, the packet positioned from here.
-    fn mask(&self, packet: &Packet, others: Vec<(Pos, Pos)>) -> Mask {
+        let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
+        let impulse = |f: &Field| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) };
         Mask {
             by: Pos::default(),
             sides: self.sides.clone(),
             edges: self.fields.iter().filter(|f| f.kind == Kind::Boundary).copied().collect(),
             density: met_by(packet, Pos::default(), *self.density()),
-            others,
+            others: others.map(|(_, p)| (p.position, p.intention)).collect(),
+            overlays: gravity.map(impulse).collect(),
+            body,
         }
-    }
-
-    /// How packet `number` of this cell goes on from where it is stopped. An obstruction refuses
-    /// only the part of the movement heading into it: the rest is along it, until something else is
-    /// in the way.
-    fn slide(&self, neighbours: &[Neighbour], packet: &Packet, number: usize, constants: &Constants) -> Option<Slide> {
-        // The other packets of the locale.
-        let around = |way: Pos| {
-            let own = (way == Pos::default()).then_some(number);
-            let others = self.read(neighbours, way).map_or(Vec::new(), |c| c.others(own));
-            others.into_iter().map(move |(is, will)| (way, is + way, will + way))
-        };
-        let others: Vec<(Pos, Pos, Pos)> = packet.locale.cells().flat_map(around).collect();
-        // Only what the movement heads into can stop it, not what it is moving along.
-        let met = |leg: &Packet, least: f32| {
-            let way = (leg.intention - leg.position).unit();
-            let read = |n: &Neighbour| {
-                let seen = leg.shifted(n.way * -1.0);
-                let sides = n.cell.fields.iter().filter_map(move |f| boundary(f, &seen));
-                let theirs = sides.filter(|c| n.cell.holds(c.point)).map(|c| c.shifted(n.way));
-                theirs.collect::<Vec<_>>()
-            };
-            let sides = self.and(neighbours).flat_map(|n| read(&n));
-            let all = sides.chain(self.too_dense(neighbours, packet, leg, constants));
-            let all = all.chain(too_near(others.iter().copied(), leg, constants.room));
-            first_met(all.filter(|c| c.toward.dot(way) > least))
-        };
-        let stopped = met(packet, 0.0);
-        let from = stopped.first()?.point;
-        let rest = packet.intention - from;
-        // Along one of them, where that doesn't head into another: between two there may be no way on.
-        let beside = |c: &Constraint| rest - c.toward * rest.dot(c.toward).max(0.0);
-        let clear = |way: &Pos| stopped.iter().all(|c| way.dot(c.toward) <= 1e-3 * way.length());
-        let ways = stopped.iter().map(beside).filter(|way| way.length() > 1e-6 && clear(way));
-        let along = ways.max_by(|a, b| a.length().total_cmp(&b.length()))?;
-        let leg = Packet { position: from, intention: from + along, ..*packet };
-        let next = met(&leg, 1e-3);
-        Some(Slide { to: next.first().map_or(leg.intention, |c| c.point), stopped: next })
-    }
-
-    /// Where the packet's trajectory `leg` would enter, or go deeper into, somewhere too dense, by the
-    /// fields of its locale that this cell can read. Each field that is part of it there refuses the
-    /// way toward its own origin; the way out is always open. A packet meets the others' density: its
-    /// own mass is left out.
-    fn too_dense(
-        &self,
-        neighbours: &[Neighbour],
-        packet: &Packet,
-        leg: &Packet,
-        constants: &Constants,
-    ) -> Vec<Constraint> {
-        let read = |way: Pos| self.read(neighbours, way).map(|c| (way, met_by(packet, way, c.density().shifted(way))));
-        let known: Vec<(Pos, Field)> = packet.locale.cells().filter_map(read).collect();
-        first_too_dense(&known, leg, constants.dense)
     }
 
     fn update_fields(&self, constants: &Constants) -> Cell {
@@ -342,20 +263,9 @@ impl Cell {
         Cell { fields, ..self.clone() }
     }
 
-    /// Whether `p` is in the region, its edge included: no farther than halfway to any neighbour,
-    /// nor past a boundary.
-    fn holds(&self, p: Pos) -> bool {
-        inside(p, Pos::default(), &self.sides, self.fields.iter().filter(|f| f.kind == Kind::Boundary))
-    }
-
     /// This cell and its neighbours: everything it can read.
     fn and<'a>(&'a self, neighbours: &'a [Neighbour<'a>]) -> impl Iterator<Item = Neighbour<'a>> {
         std::iter::once(Neighbour { way: Pos::default(), cell: self }).chain(neighbours.iter().copied())
-    }
-
-    /// The cell that way, if this one can read it.
-    fn read<'a>(&'a self, neighbours: &'a [Neighbour<'a>], way: Pos) -> Option<&'a Cell> {
-        self.and(neighbours).find(|n| n.way == way).map(|n| n.cell)
     }
 }
 
@@ -455,24 +365,16 @@ pub(crate) fn first_met(all: impl Iterator<Item = Constraint>) -> Vec<Constraint
     out
 }
 
-/// What a cell tells one packet: every obstruction it finds on the packet's trajectory, and every
-/// impulse, positioned from the cell that says it. Packets have no identity: the entry carries the
-/// published state it answers and the way to the cell that published it.
+/// What a cell tells one packet: its mask, positioned from the cell that says it. Packets have no
+/// identity: the entry carries the published state it answers and the way to the cell that published it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feedback {
     /// The way to the cell that says it.
     pub by: Pos,
     pub from: Pos,
     pub packet: Packet,
-    pub constraints: Vec<Constraint>,
-    /// From the cell caching it: how it goes on along what stops it.
-    pub slide: Option<Slide>,
-    pub impulses: Vec<Impulse>,
-    /// What it cuts out of the packet's cone, if packets have one.
+    /// None from a cell that isn't in the packet's locale any more.
     pub mask: Option<Mask>,
-    /// What this cell's density field stands for, to this packet. None if it stands as firm as a
-    /// boundary.
-    pub body: Option<Body>,
     /// What was left with this cell's field by whatever bounced off it, for this packet's part in it.
     pub passed: Impact,
 }
@@ -481,13 +383,8 @@ impl Feedback {
     /// The same answer, read from somewhere its cell is `by` away. What it answers stays as it was
     /// published.
     fn shifted(&self, by: Pos) -> Feedback {
-        let constraints = self.constraints.iter().map(|c| c.shifted(by)).collect();
-        let slide = self
-            .slide
-            .as_ref()
-            .map(|s| Slide { to: s.to + by, stopped: s.stopped.iter().map(|c| c.shifted(by)).collect() });
         let mask = self.mask.as_ref().map(|m| m.shifted(by));
-        Feedback { by: self.by + by, from: self.from + by, constraints, slide, mask, ..self.clone() }
+        Feedback { by: self.by + by, from: self.from + by, mask, ..*self }
     }
 
     /// The answer of a cell at `position`, with its packet, on the play field.
@@ -495,14 +392,6 @@ impl Feedback {
         let all = self.shifted(position);
         Feedback { packet: self.packet.shifted(all.from), ..all }
     }
-}
-
-/// The rest of a packet's movement, along whatever stopped it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Slide {
-    pub to: Pos,
-    /// What stops it there, if anything does.
-    pub stopped: Vec<Constraint>,
 }
 
 /// A hard constraint: the point where a field starts to constrain, and the direction from there
@@ -550,7 +439,7 @@ pub enum Obstruction {
     Density(Pos),
 }
 
-/// Momentum a field grants, and which way. Every cell signals the same gravity: the packet counts
+/// Momentum a field grants, and which way: laid over a mask, a linear gradient. Every cell signals the same gravity: the packet counts
 /// one kind of impulse once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Impulse {
