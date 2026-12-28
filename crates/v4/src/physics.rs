@@ -200,6 +200,12 @@ pub struct Constants {
     /// The efficiency of transfer between entities: what changing a velocity costs, as a share of
     /// the energy the change would hold as a velocity of its own.
     pub friction: f32,
+    /// The most of its momentum a packet would spend on turning in a phase to get by, as a share. What
+    /// turning costs sets how wide a cone that is. At 0 it goes straight ahead or not at all.
+    pub cone: f32,
+    /// How near another packet is too near: a cell knows exactly where its packets are and mean to be, and
+    /// refuses the way nearer than this. At 0 it doesn't look.
+    pub room: f32,
     /// The dead zone, per unit of mass: a packet slower than this comes to rest. Off for now, at 0.
     pub contentment: f32,
     /// Whether a density field passes on what bounces off it to the packets making it. If not, it
@@ -221,6 +227,8 @@ impl Physics {
             dense: 0.2,
             drag: 0.005,
             friction: 0.16,
+            cone: 0.0,
+            room: 0.0,
             contentment: 0.0,
             transfer: false,
             one_to_a_spot: false,

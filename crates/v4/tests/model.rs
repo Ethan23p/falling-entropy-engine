@@ -34,6 +34,14 @@ fn passing(physics: Physics) -> Physics {
     physics.with(|c| c.transfer = true)
 }
 
+/// Packets go within their cones, and keep clear of one another.
+fn cones(physics: Physics) -> Physics {
+    passing(physics).with(|c| {
+        c.cone = 0.043;
+        c.room = 0.1;
+    })
+}
+
 fn frictionless(physics: Physics) -> Physics {
     physics.with(|c| {
         c.gravity = 0.0;
@@ -45,7 +53,8 @@ fn frictionless(physics: Physics) -> Physics {
 
 #[test]
 fn update_any_order_gives_the_same_universe() {
-    for physics in [Physics::new(8, 8), Physics::of(Space::column(6))].map(passing) {
+    let (field, column) = (Physics::new(8, 8), Physics::of(Space::column(6)));
+    for physics in [passing(field), passing(column), cones(field), cones(column)] {
         let mut swept = Universe::new(physics, &crowd(&physics, 60));
         let mut shuffled = swept.clone();
         for _ in 0..20 {
@@ -204,7 +213,12 @@ fn fall_a_lone_packet_lands_bounces_lower_and_stays_on_the_floor() {
 #[test]
 fn momentum_has_an_origin_and_a_destination() {
     // On a small field, crowded enough to meet every kind of obstruction.
-    let physics = passing(Physics::new(4, 4));
+    for physics in [passing(Physics::new(4, 4)), cones(Physics::new(4, 4))] {
+        every_packets_books_add_up(physics);
+    }
+}
+
+fn every_packets_books_add_up(physics: Physics) {
     let mut u = Universe::new(
         physics,
         &crowd(&physics, 40).iter().enumerate().map(|(k, p)| Packet { colour: k as u32, ..*p }).collect::<Vec<_>>(),
@@ -227,7 +241,9 @@ fn momentum_has_an_origin_and_a_destination() {
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
             // An impulse gives by how far the packet went, and nothing else.
             assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
-            assert!(o.covered.length() <= (b.intention - b.position).length() + 1e-5, "{b:?} to {a:?}");
+            // Whichever way it turned.
+            let farthest = b.velocity().length() + 0.5 * b.impulse.length() / b.mass;
+            assert!(o.covered.length() <= farthest + 1e-5, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
         }
@@ -484,6 +500,48 @@ fn pool(dense: Option<f32>, masses: [f32; 5], mut each: impl FnMut(&Universe)) {
 fn overlap_never_in_a_pool_whatever_the_masses() {
     for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
         pool(None, masses, |u| u.assert_apart(0.3));
+    }
+}
+
+/// Two packets alike in every way, in one spot: the cell still tells them apart, and chance does the rest.
+#[test]
+fn cone_ten_packets_alike_in_one_spot_come_apart() {
+    let start = vec![packet(1.0, 4.5, 0.3, 0.0, 0.05); 10];
+    let mut u = Universe::new(cones(Physics::new(9, 9)), &start);
+    for _ in 0..200 {
+        u.advance();
+    }
+    assert_eq!(u.packets().count(), 10);
+    assert!(overlaps(u.packets(), 0.05).is_empty(), "{:?}", overlaps(u.packets(), 0.05));
+}
+
+/// However much mass a cell may hold, no two packets end up in one spot.
+#[test]
+fn cone_keeps_packets_out_of_one_spot_however_dense() {
+    for dense in [0.2, 1.0, 3.0] {
+        let mut u = Universe::new(cones(Physics::new(9, 9)).with(|c| c.dense = dense), &[]);
+        for t in 0..600 {
+            if t % 8 == 0 && t < 480 {
+                u.pour(&packet([4.0, 1.0, 5.0, 2.0, 3.0][t / 8 % 5], 4.5 + 0.1 * (t / 8 % 3) as f32, -0.3, 0.0, 0.1));
+            }
+            u.advance();
+            u.assert_apart(0.02);
+        }
+    }
+}
+
+/// With nothing in the way a packet goes very nearly straight, and no way it picks leaves the hexagons.
+#[test]
+fn cone_is_narrow_until_its_hand_is_forced() {
+    let physics = cones(Physics::new(12, 6)).with(|c| (c.gravity, c.drag) = (0.0, 0.0));
+    let start = packet(2.0, 1.0, 2.0, 0.1, 0.0);
+    let end = alone(physics, start, 80)[79];
+    assert!(end.position.distance(Pos::new(9.0, 2.0)) < 0.3, "{end:?}");
+    for k in 0..100 {
+        let turn = k as f32 * 2.4;
+        for p in alone(physics, packet(1.0, 3.0, 2.0, 0.5 * turn.cos(), 0.5 * turn.sin()), 60) {
+            assert!(physics.space.holds(physics.space.region(p.position), p.position), "{p:?}");
+        }
     }
 }
 

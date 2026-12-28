@@ -21,6 +21,7 @@
 //! Every write is a self-write: a cell affects a neighbour only through state the neighbour reads.
 
 mod cell;
+mod cone;
 mod field;
 mod map;
 mod overlap;
@@ -30,6 +31,7 @@ mod pos;
 mod universe;
 
 pub use cell::{Body, Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Slide, Step};
+pub use cone::Mask;
 pub use field::{Field, Kind, Mode};
 pub use map::{Map, Placed};
 pub use overlap::{Overlap, overlaps};
