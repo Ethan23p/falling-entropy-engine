@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
-use v4::{Constants, Physics, Pos};
+use v4::{Constants, Packet, Physics, Pos, ROW, Space};
 
 use crate::matter;
 use crate::overlay::{self, hex_corner, hex_fill};
@@ -41,6 +41,20 @@ pub enum Brush {
     Wall,
     Erase,
 }
+
+/// What packets are drawn as. It is only a way of looking: the simulation is the same under all of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// A ball where each packet is.
+    Balls,
+    /// Six triangles to a cell, each coloured by the packets in it.
+    Triangles,
+    /// Squares, each coloured by the packets in it.
+    Squares,
+}
+
+/// How many squares go across one cell.
+pub const SQUARES: [f32; 5] = [3.0, 2.0, 1.0, 0.5, 1.0 / 3.0];
 
 /// What the play field is running.
 #[derive(Clone)]
@@ -117,6 +131,10 @@ pub struct Field {
     pub motion: bool,
     /// Whether the momentum that cells pass on is drawn.
     pub flow: bool,
+    pub shape: Shape,
+    /// Index into [`SQUARES`], and whether every other row of them is shifted by half a square.
+    pub squares: usize,
+    pub offset: bool,
     /// What each cell passed on lately: how much, and which way.
     passed: Vec<(f32, Pos)>,
     /// Index into [`SPEEDS`].
@@ -142,6 +160,9 @@ impl Default for Field {
             looping: false,
             motion: false,
             flow: false,
+            shape: Shape::Balls,
+            squares: 2,
+            offset: true,
             passed: Vec::new(),
             speed: 2,
             held: HashMap::new(),
@@ -284,23 +305,69 @@ impl Field {
         let px = |p: Pos| origin + Vec2::new(p.x, p.y) * scale;
         let u = &run.universe;
         let space = u.physics.space;
-        for i in 0..u.cells.len() {
-            let at = px(space.spot(i));
+        let ground = |i: usize| {
             let passed = if self.flow { self.passed[i].0 } else { 0.0 };
-            let ground = overlay::mix(CELL, PASSED, 0.7 * passed / (passed + 3.0));
-            hex_fill(shapes, at, scale * 1.01, if u.is_wall(i) { WALL } else { ground });
-            if !u.is_wall(i) {
-                shapes.circle(at, (scale * 0.04).max(0.7), rgba(DOT, 1.0));
+            if u.is_wall(i) { WALL } else { overlay::mix(CELL, PASSED, 0.7 * passed / (passed + 3.0)) }
+        };
+        // A region is the colour that has the most mass in it, or as hot as its packets are together.
+        let ink = |all: &[Packet]| {
+            let mass = |of: &dyn Fn(&&Packet) -> bool| all.iter().filter(of).map(|p| p.mass).sum::<f32>();
+            if self.motion {
+                let speed: f32 = all.iter().map(|p| p.velocity().length() * p.mass).sum();
+                return heat(speed / mass(&|_| true) / settings.white_at.max(1e-3));
+            }
+            let by = |ink: &u32| (mass(&|p| p.colour == *ink), *ink);
+            all.iter().map(|p| p.colour).max_by(|a, b| by(a).partial_cmp(&by(b)).expect("masses")).unwrap_or(CELL)
+        };
+        if self.shape == Shape::Squares {
+            let grid = Grid::new(SQUARES[self.squares.min(SQUARES.len() - 1)], self.offset);
+            let lies = |square| grid.lies(square, |i| u.is_wall(i), &space);
+            let mut squares: HashMap<(i32, i32), Vec<Packet>> = HashMap::new();
+            for p in u.packets() {
+                squares.entry(grid.open_square(p.position, lies)).or_default().push(p);
+            }
+            let (least, most) = space.extent();
+            let (first, last) = (grid.square(least), grid.square(most));
+            for square in (first.1..=last.1).flat_map(|r| (first.0 - 1..=last.0 + 1).map(move |c| (c, r))) {
+                let center = grid.center(square);
+                let ink = match (squares.get(&square), lies(square)) {
+                    (Some(all), _) => ink(all),
+                    (None, Lies::Open) => ground(space.region(center)),
+                    (None, Lies::Wall) => WALL,
+                    (None, Lies::Outside) => continue,
+                };
+                // A touch larger, so that no seam shows between them.
+                shapes.rect(px(center), grid.size * scale + Vec2::splat(0.5), rgba(ink, 1.0));
+            }
+        } else {
+            for i in 0..u.cells.len() {
+                let at = px(space.spot(i));
+                hex_fill(shapes, at, scale * 1.01, ground(i));
+                if self.shape == Shape::Balls && !u.is_wall(i) {
+                    shapes.circle(at, (scale * 0.04).max(0.7), rgba(DOT, 1.0));
+                }
+            }
+        }
+        if self.shape == Shape::Triangles {
+            for (i, c) in u.cells.iter().enumerate().filter(|(_, c)| !c.cached.is_empty()) {
+                let mut sixths: [Vec<Packet>; 6] = Default::default();
+                for p in &c.cached {
+                    sixths[sixth(p.position)].push(*p);
+                }
+                for (k, all) in sixths.iter().enumerate().filter(|(_, all)| !all.is_empty()) {
+                    overlay::sixth_fill(shapes, px(space.spot(i)), scale * 1.01, k, ink(all));
+                }
             }
         }
         // The edge: a line on each side where a cell has no neighbour.
         let missing = |n: Option<usize>| n.is_none_or(|n| u.is_wall(n));
-        for i in (0..u.cells.len()).filter(|&i| !u.is_wall(i)) {
+        let edged = |i: &usize| self.shape != Shape::Squares && !u.is_wall(*i);
+        for i in (0..u.cells.len()).filter(edged) {
             for (way, _) in space.sides(i).filter(|(_, n)| missing(*n)) {
                 // The corners on either side of that way.
-                let k = (way.y.atan2(way.x) / std::f32::consts::FRAC_PI_3).round() as i32 + 6;
+                let k = sixth(way) + 6;
                 let at = px(space.spot(i));
-                let (a, b) = (hex_corner(at, scale, k as usize), hex_corner(at, scale, k as usize - 1));
+                let (a, b) = (hex_corner(at, scale, k), hex_corner(at, scale, k - 1));
                 overlay::line(shapes, a, b, (scale * 0.06).max(1.0), rgba(EDGE, 1.0));
             }
         }
@@ -311,10 +378,11 @@ impl Field {
                 overlay::arrow(shapes, from, to, (scale * 0.05).max(1.0), rgba(PASSED, 0.9));
             }
         }
-        let radius = (scale * 0.2).max(1.5);
-        for p in u.packets() {
-            let ink = if self.motion { heat(p.velocity().length() / settings.white_at.max(1e-3)) } else { p.colour };
-            shapes.circle(px(p.position), radius, rgba(ink, 1.0));
+        if self.shape == Shape::Balls {
+            let radius = (scale * 0.2).max(1.5);
+            for p in u.packets() {
+                shapes.circle(px(p.position), radius, rgba(ink(&[p]), 1.0));
+            }
         }
         if settings.debug {
             let b = &run.books;
@@ -345,6 +413,79 @@ impl Field {
     }
 }
 
+/// What a square lies on.
+#[derive(Clone, Copy, PartialEq)]
+enum Lies {
+    Open,
+    Wall,
+    Outside,
+}
+
+/// Which sixth of a cell a place in it is in, as a triangle from its center to one side. They count from the
+/// side on the right, clockwise on screen.
+fn sixth(from: Pos) -> usize {
+    (from.y.atan2(from.x) / std::f32::consts::FRAC_PI_3).round().rem_euclid(6.0) as usize
+}
+
+/// A grid of squares laid over the play field, apart from its cells. Its rows are as far apart for their width
+/// as the rows of cells are, a little less than square, so that offset ones the size of a cell sit one to a
+/// cell.
+struct Grid {
+    size: Vec2,
+    offset: bool,
+}
+
+impl Grid {
+    fn new(per_cell: f32, offset: bool) -> Grid {
+        Grid { size: Vec2::new(1.0, ROW) / per_cell, offset }
+    }
+
+    fn shift(&self, row: i32) -> f32 {
+        if self.offset && row.rem_euclid(2) == 1 { 0.5 } else { 0.0 }
+    }
+
+    fn square(&self, p: Pos) -> (i32, i32) {
+        let row = (p.y / self.size.y).round() as i32;
+        ((p.x / self.size.x - self.shift(row)).round() as i32, row)
+    }
+
+    fn center(&self, (column, row): (i32, i32)) -> Pos {
+        Pos::new((column as f32 + self.shift(row)) * self.size.x, row as f32 * self.size.y)
+    }
+
+    /// A square is what its center is on. One larger than a cell is a wall if walls cover a good part of it, so
+    /// that a wall one cell thick keeps fewer gaps.
+    fn lies(&self, square: (i32, i32), is_wall: impl Fn(usize) -> bool, space: &Space) -> Lies {
+        let center = self.center(square);
+        if !space.holds(space.region(center), center) {
+            return Lies::Outside;
+        }
+        if self.size.x <= 1.0 {
+            return if is_wall(space.region(center)) { Lies::Wall } else { Lies::Open };
+        }
+        let part = |k: i32| k as f32 / 5.0;
+        let spots = (-2..=2).flat_map(|r| (-2..=2).map(move |c| (c, r)));
+        let walls = spots.filter(|&(c, r)| {
+            let i = space.region(center + Pos::new(part(c) * self.size.x, part(r) * self.size.y));
+            is_wall(i)
+        });
+        if walls.count() >= 10 { Lies::Wall } else { Lies::Open }
+    }
+
+    /// The square to show a packet in: the one it is in, or the nearest one that is open where that one is a
+    /// wall or outside, since a square can cover some of both.
+    fn open_square(&self, p: Pos, lies: impl Fn((i32, i32)) -> Lies) -> (i32, i32) {
+        let (c, r) = self.square(p);
+        if lies((c, r)) == Lies::Open {
+            return (c, r);
+        }
+        let around = (r - 1..=r + 1).flat_map(|r| (c - 1..=c + 1).map(move |c| (c, r)));
+        let open = around.filter(|&s| lies(s) == Lies::Open);
+        let far = |s: &(i32, i32)| self.center(*s).distance(p);
+        open.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or((c, r))
+    }
+}
+
 /// The config's constants, except where the source came with a value of its own: one that differs from what
 /// play fields start with.
 fn chosen(own: &Constants, tuned: &Constants) -> Constants {
@@ -372,5 +513,51 @@ fn heat(speed: f32) -> u32 {
         overlay::mix(0xd0402a, 0xffc23a, t - 1.0)
     } else {
         overlay::mix(0xffc23a, 0xffffff, t - 2.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offset_squares_as_wide_as_a_cell_sit_one_to_a_cell() {
+        let space = scene::sandbox().physics.space;
+        let grid = Grid::new(1.0, true);
+        for i in 0..space.len() {
+            let (r, c) = space.place(i);
+            assert_eq!(grid.square(space.spot(i)), (c as i32, r as i32));
+            assert!(grid.center((c as i32, r as i32)).distance(space.spot(i)) < 1e-4);
+        }
+    }
+
+    #[test]
+    fn squares_show_no_packet_in_a_wall_or_outside() {
+        for name in ["Funnel", "Basin", "Straw"] {
+            let scene = scene::ALL.iter().find(|s| s.name == name).expect("a scene");
+            let mut run = scene.run(|_| {});
+            (0..150).for_each(|_| run.advance());
+            let u = &run.universe;
+            for grid in [1.0, 2.0, 3.0].map(|n| Grid::new(n, true)) {
+                let lies = |square| grid.lies(square, |i| u.is_wall(i), &u.physics.space);
+                for p in u.packets() {
+                    assert!(lies(grid.open_square(p.position, lies)) == Lies::Open, "{name}: {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_square_holds_its_center_and_a_sixth_its_side() {
+        for (per_cell, offset) in SQUARES.iter().flat_map(|&n| [(n, false), (n, true)]) {
+            let grid = Grid::new(per_cell, offset);
+            for square in (-3..9).flat_map(|r| (-3..9).map(move |c| (c, r))) {
+                assert_eq!(grid.square(grid.center(square)), square);
+            }
+        }
+        for k in 0..6 {
+            let (sin, cos) = (k as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+            assert_eq!(sixth(Pos::new(cos, sin)), k);
+        }
     }
 }
