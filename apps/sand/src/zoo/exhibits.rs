@@ -91,6 +91,8 @@ pub enum Set {
     Gravity,
     Drag,
     Friction,
+    /// How much larger a share turning costs a heavy packet.
+    Heavier,
     Dense,
     Transfer,
     /// A packet's capacity to turn, and how near another is too near.
@@ -123,6 +125,10 @@ const fn d(sets: Set, name: &'static str, options: &'static [(&'static str, f32)
 const GRAVITY: Dial = d(Set::Gravity, "gravity", &[("0.0017", 0.00165), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1);
 const DRAG: Dial = d(Set::Drag, "drag", &[("0", 0.0), ("0.005", 0.005), ("0.02", 0.02)], 1);
 const FRICTION: Dial = d(Set::Friction, "friction", &[("0", 0.0), ("0.16", 0.16), ("0.4", 0.4)], 1);
+const fn heavier(opens: usize) -> Dial {
+    let options = &[("the same share", 0.0), ("a larger share", 1.0), ("far larger", 2.0)];
+    d(Set::Heavier, "turning costs heavy packets", options, opens)
+}
 const LIMITS: &[(&str, f32)] = &[("0.2", 0.2), ("0.3", 0.3), ("0.5", 0.5), ("0.75", 0.75), ("1", 1.0)];
 const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 0);
 const TURN: Dial = d(
@@ -195,6 +201,7 @@ impl Picked<'_> {
             set(&mut c.gravity, Set::Gravity);
             set(&mut c.drag, Set::Drag);
             set(&mut c.friction, Set::Friction);
+            set(&mut c.heavier, Set::Heavier);
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
             set(&mut c.room, Set::Room);
@@ -233,6 +240,7 @@ pub const MENU: &[Exhibit] = &[
                 GRAVITY,
                 DRAG,
                 FRICTION,
+                heavier(0),
             ],
         )],
     ),
@@ -261,12 +269,13 @@ pub const MENU: &[Exhibit] = &[
                     GRAVITY,
                     DRAG,
                     FRICTION,
+                    heavier(0),
                 ],
             ),
             v(
                 IntoPool,
                 "heavy into a light pool",
-                "Heavy packets (outlined) drop into a narrow pool of light ones. What to look for: a stream of momentum from the heavy ones into the light ones, which find their way up the open sides, so that the heavy ones sink. Green is momentum that cells passed on in the last third of a second: brighter for more, with an arrow for which way.",
+                "Heavy packets (outlined) drop into a narrow pool of light ones. What to look for: a stream of momentum from the heavy ones into the light ones, which find their way up the open sides, so that the heavy ones sink. With turning costing the heavy ones more, they land with a thud and keep less to pass on. Green is momentum that cells passed on in the last third of a second: brighter for more, with an arrow for which way.",
                 &[
                     d(Set::Mass, "mass of the poured packets", MASSES, 4),
                     d(Set::Others, "mass of the pool", MASSES, 0),
@@ -276,6 +285,7 @@ pub const MENU: &[Exhibit] = &[
                         &[("0.003", 0.003), ("0.01", 0.01), ("0.04", 0.04), ("0.16", 0.16)],
                         0,
                     ),
+                    heavier(2),
                     d(Set::Drag, "drag", &[("0", 0.0), ("0.001", 0.001), ("0.005", 0.005)], 1),
                     d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0)], 1),
                     d(Set::Flow, "momentum passed on", &[("shown", 1.0), ("hidden", 0.0)], 0),
@@ -306,6 +316,7 @@ pub const MENU: &[Exhibit] = &[
                 d(Set::Gravity, "gravity", &[("0", 0.0), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1),
                 DRAG,
                 FRICTION,
+                heavier(0),
                 d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),
             ],
         )],
@@ -1184,7 +1195,7 @@ mod tests {
             (mean(after, true) - mean(after, false), mean(after, false) - before)
         };
         let ((above, rose), (light_above, heavy_rose)) = (run(4, 0), run(0, 4));
-        assert!(above < 0.0 && rose > 1.0, "{above} {rose}");
+        assert!(above < 0.0 && rose > 0.5, "{above} {rose}");
         assert!(light_above > 1.5 && heavy_rose < 0.3, "{light_above} {heavy_rose}");
     }
 

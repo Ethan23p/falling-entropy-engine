@@ -649,6 +649,21 @@ fn transfer_the_cradle_plays_out_as_masses_predict() {
     }
 }
 
+/// The share of its momentum that is left after a packet of this mass comes down on a boundary.
+fn left_by_a_bounce(mass: f32, heavier: f32) -> f32 {
+    let physics =
+        straight(Physics::new(4, 4)).with(|c| (c.gravity, c.drag, c.friction, c.heavier) = (0.0, 0.0, 0.01, heavier));
+    let seen = alone(physics, packet(mass, 1.5, 1.5, 0.0, 0.1), 40);
+    seen.last().unwrap().held() / seen[0].held()
+}
+
+#[test]
+fn momentum_heavy_packets_can_lose_a_larger_share_to_turning() {
+    let gap = |heavier| left_by_a_bounce(1.0, heavier) - left_by_a_bounce(5.0, heavier);
+    assert!(gap(0.0).abs() < 1e-3, "every mass loses the same share");
+    assert!(gap(1.0) > 0.05 && gap(2.0) > gap(1.0), "{} {}", gap(1.0), gap(2.0));
+}
+
 /// A packet dropped into a running universe is there as if it had always been, and one at a time they
 /// all come through.
 #[test]

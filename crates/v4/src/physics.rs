@@ -200,6 +200,9 @@ pub struct Constants {
     /// The efficiency of transfer between entities: what changing a velocity costs, as a share of
     /// the energy the change would hold as a velocity of its own.
     pub friction: f32,
+    /// How much more of a share a heavy packet loses to friction: it goes by its mass to this power. At 0 every
+    /// mass loses the same share; above that heavy packets eat momentum and light ones carry it on.
+    pub heavier: f32,
     /// A packet's capacity to turn: the most its velocity could change by its own choice in a phase, in
     /// cells per phase. At 0 it goes straight ahead or not at all.
     pub turn: f32,
@@ -227,6 +230,7 @@ impl Physics {
             dense: 0.2,
             drag: 0.005,
             friction: 0.16,
+            heavier: 0.0,
             turn: 0.02,
             room: 0.1,
             contentment: 0.0,
