@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
-use v4::{Constants, Packet, Physics, Pos, ROW, Space};
+use v4::{Constants, Packet, Physics, Pos, ROW, Space, Universe};
 
 use crate::matter;
 use crate::overlay::{self, hex_corner, hex_fill};
@@ -51,10 +51,14 @@ pub enum Shape {
     Triangles,
     /// Squares, each coloured by the packets in it.
     Squares,
+    /// Hexagons smaller than a cell, in line with the cells, each coloured by the packets in it.
+    Hexagons,
 }
 
 /// How many squares go across one cell.
 pub const SQUARES: [f32; 5] = [3.0, 2.0, 1.0, 0.5, 1.0 / 3.0];
+/// How many hexagons go across one cell.
+pub const HEXAGONS: [f32; 3] = [2.0, 3.0, 4.0];
 
 /// What the play field is running.
 #[derive(Clone)]
@@ -135,6 +139,13 @@ pub struct Field {
     /// Index into [`SQUARES`], and whether every other row of them is shifted by half a square.
     pub squares: usize,
     pub offset: bool,
+    /// Index into [`HEXAGONS`].
+    pub hexagons: usize,
+    /// Whether packets packed together are drawn as one body, with no empty space between them.
+    pub solid: bool,
+    /// The hexagons that bodies are worked out on, and the ones drawn.
+    fine: Option<Laid>,
+    drawn: Option<Laid>,
     /// What each cell passed on lately: how much, and which way.
     passed: Vec<(f32, Pos)>,
     /// Index into [`SPEEDS`].
@@ -163,6 +174,10 @@ impl Default for Field {
             shape: Shape::Balls,
             squares: 2,
             offset: true,
+            hexagons: 2,
+            solid: true,
+            fine: None,
+            drawn: None,
             passed: Vec::new(),
             speed: 2,
             held: HashMap::new(),
@@ -301,6 +316,10 @@ impl Field {
         self.arrange(area, s);
         shapes.rect(s.size * 0.5, s.size, rgba(ENVIRONMENT, 1.0));
         let Some(run) = self.run.as_ref() else { return };
+        let small = HEXAGONS[self.hexagons.min(HEXAGONS.len() - 1)];
+        Laid::keep(&mut self.fine, FINE, run.universe.physics.space);
+        Laid::keep(&mut self.drawn, small, run.universe.physics.space);
+        let (Some(fine), Some(drawn)) = (&self.fine, &self.drawn) else { return };
         let (origin, scale) = self.place;
         let px = |p: Pos| origin + Vec2::new(p.x, p.y) * scale;
         let u = &run.universe;
@@ -319,49 +338,85 @@ impl Field {
             let by = |ink: &u32| (mass(&|p| p.colour == *ink), *ink);
             all.iter().map(|p| p.colour).max_by(|a, b| by(a).partial_cmp(&by(b)).expect("masses")).unwrap_or(CELL)
         };
-        if self.shape == Shape::Squares {
-            let grid = Grid::new(SQUARES[self.squares.min(SQUARES.len() - 1)], self.offset);
-            let lies = |square| grid.lies(square, |i| u.is_wall(i), &space);
-            let mut squares: HashMap<(i32, i32), Vec<Packet>> = HashMap::new();
+        let body = (self.solid && self.shape != Shape::Balls).then(|| Body::of(u, fine));
+        // What a region without packets shows: the packet nearest to it, if it is inside a body of them.
+        let filled = |p: Pos| body.as_ref().and_then(|b| b.at(p)).map(|p| ink(&[p]));
+        let grid = match self.shape {
+            Shape::Squares => Some(Grid::new(SQUARES[self.squares.min(SQUARES.len() - 1)], self.offset)),
+            Shape::Hexagons => Some(Grid::hexagons(small)),
+            Shape::Balls | Shape::Triangles => None,
+        };
+        let on_edge = |i: usize| space.sides(i).any(|(_, n)| n.is_none());
+        // Where small hexagons would all look the same, the cell is drawn as one.
+        let plain =
+            |i: usize| space.sides(i).all(|(_, n)| n.is_some_and(|n| u.is_wall(n) == u.is_wall(i) && !on_edge(n)));
+        for i in 0..u.cells.len() {
+            if self.shape == Shape::Squares || (self.shape == Shape::Hexagons && on_edge(i)) {
+                continue;
+            }
+            let at = px(space.spot(i));
+            hex_fill(shapes, at, scale * 1.01, ground(i));
+            if self.shape == Shape::Balls && !u.is_wall(i) {
+                shapes.circle(at, (scale * 0.04).max(0.7), rgba(DOT, 1.0));
+            }
+        }
+        if let Some(grid) = &grid {
+            let plain: Vec<bool> = (0..u.cells.len()).map(|i| grid.hexagons && plain(i)).collect();
+            let lies = |region| match self.shape {
+                Shape::Hexagons => drawn.lies(region, u),
+                _ => grid.lies(region, |i| u.is_wall(i), &space),
+            };
+            let mut regions: HashMap<(i32, i32), Vec<Packet>> = HashMap::new();
             for p in u.packets() {
-                squares.entry(grid.open_square(p.position, lies)).or_default().push(p);
+                regions.entry(grid.open_square(p.position, lies)).or_default().push(p);
             }
             let (least, most) = space.extent();
             let (first, last) = (grid.square(least), grid.square(most));
-            for square in (first.1..=last.1).flat_map(|r| (first.0 - 1..=last.0 + 1).map(move |c| (c, r))) {
-                let center = grid.center(square);
-                let ink = match (squares.get(&square), lies(square)) {
+            for region in (first.1..=last.1).flat_map(|r| (first.0 - 1..=last.0 + 1).map(move |c| (c, r))) {
+                let center = grid.center(region);
+                let ink = match (regions.get(&region), lies(region)) {
                     (Some(all), _) => ink(all),
-                    (None, Lies::Open) => ground(space.region(center)),
-                    (None, Lies::Wall) => WALL,
                     (None, Lies::Outside) => continue,
+                    (None, lies) => {
+                        let cell = space.region(center + Pos::new(NUDGE, 0.0));
+                        // A square as large as a cell also shows what is at the middle of its cell.
+                        let large = !grid.hexagons && grid.size.x >= 1.0;
+                        let middle = || if large { filled(space.spot(cell)) } else { None };
+                        match filled(center).or_else(middle).filter(|_| lies == Lies::Open) {
+                            Some(ink) => ink,
+                            None if plain[cell] => continue,
+                            None if lies == Lies::Wall => WALL,
+                            None => ground(cell),
+                        }
+                    }
                 };
                 // A touch larger, so that no seam shows between them.
-                shapes.rect(px(center), grid.size * scale + Vec2::splat(0.5), rgba(ink, 1.0));
-            }
-        } else {
-            for i in 0..u.cells.len() {
-                let at = px(space.spot(i));
-                hex_fill(shapes, at, scale * 1.01, ground(i));
-                if self.shape == Shape::Balls && !u.is_wall(i) {
-                    shapes.circle(at, (scale * 0.04).max(0.7), rgba(DOT, 1.0));
+                if grid.hexagons {
+                    hex_fill(shapes, px(center), grid.size.x * scale + 1.0, ink);
+                } else {
+                    shapes.rect(px(center), grid.size * scale + Vec2::splat(1.0), rgba(ink, 1.0));
                 }
             }
         }
         if self.shape == Shape::Triangles {
-            for (i, c) in u.cells.iter().enumerate().filter(|(_, c)| !c.cached.is_empty()) {
+            for (i, c) in u.cells.iter().enumerate().filter(|(i, _)| !u.is_wall(*i)) {
                 let mut sixths: [Vec<Packet>; 6] = Default::default();
                 for p in &c.cached {
                     sixths[sixth(p.position)].push(*p);
                 }
-                for (k, all) in sixths.iter().enumerate().filter(|(_, all)| !all.is_empty()) {
-                    overlay::sixth_fill(shapes, px(space.spot(i)), scale * 1.01, k, ink(all));
+                for (k, all) in sixths.iter().enumerate() {
+                    let (sin, cos) = (k as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+                    let middle = space.spot(i) + Pos::new(cos, sin) * (1.0 / 3.0);
+                    let ink = if all.is_empty() { filled(middle) } else { Some(ink(all)) };
+                    if let Some(ink) = ink {
+                        overlay::sixth_fill(shapes, px(space.spot(i)), scale * 1.01, k, ink);
+                    }
                 }
             }
         }
         // The edge: a line on each side where a cell has no neighbour.
         let missing = |n: Option<usize>| n.is_none_or(|n| u.is_wall(n));
-        let edged = |i: &usize| self.shape != Shape::Squares && !u.is_wall(*i);
+        let edged = |i: &usize| grid.is_none() && !u.is_wall(*i);
         for i in (0..u.cells.len()).filter(edged) {
             for (way, _) in space.sides(i).filter(|(_, n)| missing(*n)) {
                 // The corners on either side of that way.
@@ -413,6 +468,9 @@ impl Field {
     }
 }
 
+/// Which side a center right between two cells goes to, in cells: the one on its right.
+const NUDGE: f32 = 0.02;
+
 /// What a square lies on.
 #[derive(Clone, Copy, PartialEq)]
 enum Lies {
@@ -429,15 +487,20 @@ fn sixth(from: Pos) -> usize {
 
 /// A grid of squares laid over the play field, apart from its cells. Its rows are as far apart for their width
 /// as the rows of cells are, a little less than square, so that offset ones the size of a cell sit one to a
-/// cell.
+/// cell. Offset ones are also where hexagons that size have their centers, in line with the cells.
 struct Grid {
     size: Vec2,
     offset: bool,
+    hexagons: bool,
 }
 
 impl Grid {
     fn new(per_cell: f32, offset: bool) -> Grid {
-        Grid { size: Vec2::new(1.0, ROW) / per_cell, offset }
+        Grid { size: Vec2::new(1.0, ROW) / per_cell, offset, hexagons: false }
+    }
+
+    fn hexagons(per_cell: f32) -> Grid {
+        Grid { hexagons: true, ..Grid::new(per_cell, true) }
     }
 
     fn shift(&self, row: i32) -> f32 {
@@ -446,7 +509,13 @@ impl Grid {
 
     fn square(&self, p: Pos) -> (i32, i32) {
         let row = (p.y / self.size.y).round() as i32;
-        ((p.x / self.size.x - self.shift(row)).round() as i32, row)
+        let on = |row: i32| ((p.x / self.size.x - self.shift(row)).round() as i32, row);
+        if !self.hexagons {
+            return on(row);
+        }
+        // A hexagon is what is nearest to its center, which can be one of the row above or below.
+        let far = |s: &(i32, i32)| self.center(*s).distance(p);
+        [row, row - 1, row + 1].map(on).into_iter().min_by(|a, b| far(a).total_cmp(&far(b))).expect("three rows")
     }
 
     fn center(&self, (column, row): (i32, i32)) -> Pos {
@@ -457,11 +526,14 @@ impl Grid {
     /// that a wall one cell thick keeps fewer gaps.
     fn lies(&self, square: (i32, i32), is_wall: impl Fn(usize) -> bool, space: &Space) -> Lies {
         let center = self.center(square);
-        if !space.holds(space.region(center), center) {
+        // Squares with their center right on the field's left side are in it, and on its right side not, so that
+        // aligned ones the size of a cell sit one to a cell, and make a straight edge.
+        let within = if self.hexagons { center } else { center + Pos::new(NUDGE, 0.0) };
+        if !space.holds(space.region(within), within) {
             return Lies::Outside;
         }
         if self.size.x <= 1.0 {
-            return if is_wall(space.region(center)) { Lies::Wall } else { Lies::Open };
+            return if is_wall(space.region(within)) { Lies::Wall } else { Lies::Open };
         }
         let part = |k: i32| k as f32 / 5.0;
         let spots = (-2..=2).flat_map(|r| (-2..=2).map(move |c| (c, r)));
@@ -483,6 +555,114 @@ impl Grid {
         let open = around.filter(|&s| lies(s) == Lies::Open);
         let far = |s: &(i32, i32)| self.center(*s).distance(p);
         open.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or((c, r))
+    }
+}
+
+/// Hexagons laid over a play field, and the cell that each one's center is in, if any. It stays the same for as
+/// long as the field has its size, so it is worked out once.
+struct Laid {
+    space: Space,
+    per_cell: f32,
+    grid: Grid,
+    first: (i32, i32),
+    columns: i32,
+    cells: Vec<Option<usize>>,
+}
+
+impl Laid {
+    fn new(per_cell: f32, space: Space) -> Laid {
+        let grid = Grid::hexagons(per_cell);
+        let (least, most) = space.extent();
+        let (first, last) = (grid.square(least), grid.square(most));
+        // One more on each side, since every other row is shifted.
+        let (first, last) = ((first.0 - 1, first.1), (last.0 + 1, last.1));
+        let all = (first.1..=last.1).flat_map(|r| (first.0..=last.0).map(move |c| (c, r)));
+        let cell = |s| {
+            let i = space.region(grid.center(s));
+            space.holds(i, grid.center(s)).then_some(i)
+        };
+        let cells = all.map(cell).collect();
+        Laid { space, per_cell, first, columns: last.0 - first.0 + 1, cells, grid }
+    }
+
+    /// Makes `kept` the hexagons that size over `space`, if it isn't already.
+    fn keep(kept: &mut Option<Laid>, per_cell: f32, space: Space) {
+        if kept.as_ref().is_none_or(|l| l.space != space || l.per_cell != per_cell) {
+            *kept = Some(Laid::new(per_cell, space));
+        }
+    }
+
+    fn index(&self, (c, r): (i32, i32)) -> Option<usize> {
+        let (c, r) = (c - self.first.0, r - self.first.1);
+        let i = (0..self.columns).contains(&c) && r >= 0;
+        i.then_some((r * self.columns + c) as usize).filter(|&i| i < self.cells.len())
+    }
+
+    fn lies(&self, hexagon: (i32, i32), u: &Universe) -> Lies {
+        match self.index(hexagon).and_then(|i| self.cells[i]) {
+            None => Lies::Outside,
+            Some(i) if u.is_wall(i) => Lies::Wall,
+            Some(_) => Lies::Open,
+        }
+    }
+}
+
+/// How far a gap between packets reaches, in cells, before it is empty space rather than part of what is packed
+/// around it. In a settled pool, no place is much farther than this from a packet.
+const GAP: f32 = 0.75;
+/// How finely bodies are worked out: hexagons across a cell.
+const FINE: f32 = 4.0;
+
+/// Where packets are packed so closely that they are one body of matter: every place that no empty circle of
+/// radius [`GAP`] covers. A packet by itself has no body, and a body's surface runs through its outer packets.
+/// Like all drawing, it only looks at the packets.
+struct Body<'a> {
+    laid: &'a Laid,
+    /// Row by row, the packet nearest to each place inside a body.
+    nearest: Vec<Option<Packet>>,
+}
+
+impl Body<'_> {
+    fn of<'a>(u: &Universe, laid: &'a Laid) -> Body<'a> {
+        let (grid, first, columns) = (&laid.grid, laid.first, laid.columns);
+        let rows = laid.cells.len() as i32 / columns;
+        let index = |s| laid.index(s);
+        let n = (GAP * FINE / ROW).ceil() as i32;
+        let around = |(c, r): (i32, i32)| (r - n..=r + n).flat_map(move |r| (c - n..=c + n).map(move |c| (c, r)));
+        // The packet nearest to each place, where one is near enough.
+        let mut near: Vec<Option<(f32, Packet)>> = vec![None; laid.cells.len()];
+        for p in u.packets() {
+            for s in around(grid.square(p.position)) {
+                let far = grid.center(s).distance(p.position);
+                let Some(near) = index(s).map(|i| &mut near[i]).filter(|_| far <= GAP) else { continue };
+                if near.is_none_or(|(other, _)| far < other) {
+                    *near = Some((far, p));
+                }
+            }
+        }
+        let places = || (0..rows).flat_map(|r| (0..columns).map(move |c| (c + first.0, r + first.1)));
+        // Walls and what is past the field's edge are not empty.
+        let empty =
+            near.iter().zip(&laid.cells).map(|(near, cell)| near.is_none() && cell.is_some_and(|i| !u.is_wall(i)));
+        let empty: Vec<bool> = empty.collect();
+        // The way to every place in a circle, from an even row and from an odd one.
+        let circle = [0, 1].map(|row| {
+            let within = |s: &(i32, i32)| grid.center(*s).distance(grid.center((0, row))) <= GAP;
+            around((0, row)).filter(within).map(|(c, r)| (c, r - row)).collect::<Vec<_>>()
+        });
+        let nearest = places().zip(&near).map(|((c, r), near)| {
+            let (_, packet) = (*near)?;
+            let mut circle = circle[r.rem_euclid(2) as usize].iter();
+            let covered = circle.any(|(dc, dr)| index((c + dc, r + dr)).is_some_and(|i| empty[i]));
+            (!covered).then_some(packet)
+        });
+        let nearest = nearest.collect();
+        Body { laid, nearest }
+    }
+
+    /// The packet nearest to `p`, if `p` is inside a body.
+    fn at(&self, p: Pos) -> Option<Packet> {
+        self.laid.index(self.laid.grid.square(p)).and_then(|i| self.nearest[i])
     }
 }
 
@@ -545,6 +725,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn aligned_squares_make_a_straight_edge() {
+        for scene in scene::ALL {
+            let space = scene.start().physics.space;
+            let grid = &Grid::new(1.0, false);
+            let across =
+                |r| (-2..space.columns as i32 + 2).filter(move |&c| grid.lies((c, r), |_| false, &space) == Lies::Open);
+            let first: Vec<i32> = across(0).collect();
+            for r in 1..space.rows as i32 {
+                assert_eq!(across(r).collect::<Vec<_>>(), first, "{}, row {r}", scene.name);
+            }
+        }
+    }
+
+    #[test]
+    fn small_hexagons_line_up_with_the_cells() {
+        let space = scene::sandbox().physics.space;
+        for grid in HEXAGONS.map(Grid::hexagons) {
+            for i in 0..space.len() {
+                let hexagon = grid.square(space.spot(i));
+                assert!(grid.center(hexagon).distance(space.spot(i)) < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn packed_packets_are_one_body_and_a_single_one_has_none() {
+        let start = scene::sandbox();
+        let at = |c: f32, r: f32| matter::packet(1.0, Pos::new(c, r), Pos::default());
+        let block = (0..8).flat_map(|r| (0..8).map(move |c| at(4.0 + 0.5 * c as f32, 6.0 + 0.5 * r as f32)));
+        let packets = block.chain([at(20.0, 8.0)]).collect();
+        let u = Run::new(&Start { packets, ..start }).universe;
+        let laid = Laid::new(FINE, u.physics.space);
+        let body = Body::of(&u, &laid);
+        let holds = |x: f32, y: f32| body.at(Pos::new(x, y)).is_some();
+        for k in 0..40 {
+            assert!(holds(4.3 + 0.07 * k as f32, 6.3 + 0.07 * (k * 7 % 40) as f32), "a hole inside");
+        }
+        assert!(!holds(3.6, 8.0) && !holds(6.0, 5.6), "it reaches past its packets");
+        assert!(!holds(20.3, 8.0) && !holds(20.0, 8.3), "one packet has a body");
     }
 
     #[test]
