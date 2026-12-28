@@ -23,7 +23,7 @@ mod zoo;
 
 use engine::{App, Frame, Input, Schema, Screen, Shapes, Tunable, Tuner};
 
-use crate::field::{Brush, Field, SPEEDS, SQUARES, Settings, Source};
+use crate::field::{Brush, Field, HEXAGONS, SPEEDS, SQUARES, Settings, Source};
 use crate::menu::{Action, Menu};
 use crate::scene::Start;
 
@@ -31,6 +31,8 @@ const SPEED_NAMES: [&str; 5] = ["0.25x", "0.5x", "1x", "2x", "4x"];
 
 /// The sizes of square, as in [`SQUARES`]: how wide one is.
 const SQUARE_NAMES: [&str; 5] = ["1/3 cell", "1/2 cell", "1 cell", "2 cells", "3 cells"];
+/// The sizes of hexagon, as in [`HEXAGONS`].
+const HEXAGON_NAMES: [&str; 3] = ["1/2 cell", "1/3 cell", "1/4 cell"];
 
 /// What the player can paint with: each mass, walls, and the eraser.
 fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
@@ -170,6 +172,8 @@ impl Game {
             Action::Shape(shape) => g.shape = shape,
             Action::Squares => g.squares = (g.squares + 1) % SQUARES.len(),
             Action::Offset => g.offset = !g.offset,
+            Action::Hexagons => g.hexagons = (g.hexagons + 1) % HEXAGONS.len(),
+            Action::Solid => g.solid = !g.solid,
             Action::Speed => g.speed = (g.speed + 1) % SPEEDS.len(),
             Action::Restart => g.restart(),
             Action::Loop => g.looping = !g.looping,
@@ -271,6 +275,8 @@ impl App for Game {
             shape: self.field.shape,
             squares: SQUARE_NAMES[self.field.squares.min(SQUARE_NAMES.len() - 1)],
             offset: self.field.offset,
+            hexagons: HEXAGON_NAMES[self.field.hexagons.min(HEXAGON_NAMES.len() - 1)],
+            solid: self.field.solid,
             scene: &scene,
             scenes: &names,
             current,
@@ -333,16 +339,20 @@ fn main() {
     {
         game.field.load(Source::Scene(s));
     }
-    // `--draw triangles` and `--draw squares1` say what packets are drawn as; the digit is the squares' size.
+    // `--draw triangles`, `--draw squares2` and `--draw hexagons1` say what packets are drawn as. The digit is the
+    // size, from 0; `aligned` after it lines up the rows of squares, and `loose` leaves packed packets apart.
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(how) = std::env::args().skip_while(|a| a != "--draw").nth(1) {
-        let size = how.strip_prefix("squares").and_then(|n| n.parse().ok());
-        game.field.squares = size.unwrap_or(game.field.squares);
-        game.field.shape = match how.as_str() {
-            "triangles" => field::Shape::Triangles,
-            how if how.starts_with("squares") => field::Shape::Squares,
-            _ => field::Shape::Balls,
-        };
+        let field = &mut game.field;
+        let size = how.chars().find_map(|c| c.to_digit(10)).map(|n| n as usize);
+        (field.offset, field.solid) = (!how.contains("aligned"), !how.contains("loose"));
+        if how.starts_with("triangles") {
+            field.shape = field::Shape::Triangles;
+        } else if how.starts_with("squares") {
+            (field.shape, field.squares) = (field::Shape::Squares, size.unwrap_or(field.squares));
+        } else if how.starts_with("hexagons") {
+            (field.shape, field.hexagons) = (field::Shape::Hexagons, size.unwrap_or(field.hexagons));
+        }
     }
     engine::run(game);
 }

@@ -42,6 +42,9 @@ pub enum Action {
     Shape(Shape),
     Squares,
     Offset,
+    /// How large the small hexagons are, and whether packed packets are drawn as one body.
+    Hexagons,
+    Solid,
 }
 
 /// What the menu shows: the game's state, as the menu needs it.
@@ -57,6 +60,8 @@ pub struct State<'a> {
     pub shape: Shape,
     pub squares: &'a str,
     pub offset: bool,
+    pub hexagons: &'a str,
+    pub solid: bool,
     /// The scene running, and every scene the player can load (the sandbox, the scenes,
     /// the saved ones), with which of them is running.
     pub scene: &'a str,
@@ -204,11 +209,21 @@ impl Menu {
         );
         section(&mut labels, &mut y, "Draw as");
         let shape = |name: &str, shape| (name.into(), state.shape == shape, Action::Shape(shape));
-        let mut drawn =
-            vec![shape("Balls", Shape::Balls), shape("Triangles", Shape::Triangles), shape("Squares", Shape::Squares)];
+        let mut drawn = vec![
+            shape("Balls", Shape::Balls),
+            shape("Triangles", Shape::Triangles),
+            shape("Squares", Shape::Squares),
+            shape("Hexagons", Shape::Hexagons),
+        ];
         if state.shape == Shape::Squares {
             drawn.push((state.squares.into(), false, Action::Squares));
             drawn.push(("Offset".into(), state.offset, Action::Offset));
+        }
+        if state.shape == Shape::Hexagons {
+            drawn.push((state.hexagons.into(), false, Action::Hexagons));
+        }
+        if state.shape != Shape::Balls {
+            drawn.push(("Solid".into(), state.solid, Action::Solid));
         }
         row(&mut chips, &mut y, drawn, &[]);
         section(&mut labels, &mut y, "Brush");
