@@ -79,12 +79,13 @@ fn end_of(
     first_met(all.into_iter().filter(holds))
 }
 
-/// What the density fields laid over the masks leave of the odds of going to `p`: the way to somewhere
-/// denser is as much less likely as it is denser there.
+/// What the density laid over the masks leaves of the odds of going to `p`. It is one gradient: the denser,
+/// the more opaque, until it saturates to 1 at `Constants::dense`, well before the fields' origins. That is
+/// where the mask ends, so a place past it isn't less likely: the packet runs into what is there.
 fn thinned(from: Pos, p: Pos, masks: &[&Mask], constants: &Constants) -> f32 {
-    let room = |p: Pos| constants.dense + masks.iter().map(|m| m.density.at(p).max(0.0)).sum::<f32>() / 3.0;
-    let (here, there) = (room(from), room(p));
-    if there > here { here / there } else { 1.0 }
+    let clear = |p: Pos| 1.0 - masks.iter().map(|m| m.density.at(p).max(0.0)).sum::<f32>() / 3.0 / constants.dense;
+    let (here, there) = (clear(from), clear(p));
+    if there <= 0.0 || there >= here { 1.0 } else { there / here }
 }
 
 /// Where `leg` would come too near one of `others`: where that one is, where it means to be, or halfway,

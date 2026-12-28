@@ -574,6 +574,21 @@ fn cone_with_gravity_laid_over_it_is_likeliest_where_gravity_would_push() {
     }
 }
 
+/// Density is one gradient: the odds fall to nothing just where it is too dense and the mask ends.
+#[test]
+fn density_thins_the_odds_to_nothing_where_the_mask_ends() {
+    let physics = Physics::new(7, 5);
+    let c = physics.space.spot(physics.space.at(2, 4).unwrap());
+    let u = Universe::new(physics, &[packet(1.0, c.x, c.y, 0.0, 0.0), packet(1.0, c.x - 0.9, c.y, 0.3, 0.0)]);
+    let i = physics.space.region(Pos::new(c.x - 0.9, c.y));
+    let (p, feedback) = (u.cells[i].cached[0], u.feedback_for(i, 0));
+    let odds: Vec<f32> = (0..60)
+        .map(|k| p.leave_of(p.position + Pos::new(0.01 * k as f32, 0.0), &feedback, &physics.constants))
+        .collect();
+    let end = odds.iter().position(|o| *o == 0.0).expect("it gets too dense");
+    assert!(odds.windows(2).all(|w| w[1] <= w[0]) && odds[end - 1] < 0.1, "{odds:?}");
+}
+
 /// With nothing in the way a packet goes very nearly straight, and no way it picks leaves the hexagons.
 #[test]
 fn cone_wanders_little_with_nothing_in_the_way() {
