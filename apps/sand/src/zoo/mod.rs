@@ -18,7 +18,7 @@ use v4::{
 
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE};
 use crate::view::Rect;
-use exhibits::{Exhibit, Item, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view};
+use exhibits::{Exhibit, Item, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view, was_poured};
 
 const DENSITY: u32 = 0x4fbf7a;
 const CELL: u32 = 0xf0a848;
@@ -53,7 +53,9 @@ fn layers(item: Item) -> Layers {
         CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
-        Regions | Momentum | Floorless | Slant | Together | Cone | Overlay | Mask => Layers { held: true, ..PLAIN },
+        Regions | IntoPool | Momentum | Floorless | Slant | Together | Cone | Overlay | Mask => {
+            Layers { held: true, ..PLAIN }
+        }
         _ => Layers { held: true, fields: true, ..PLAIN },
     }
 }
@@ -405,6 +407,9 @@ impl Zoo {
                 cell_fill(shapes, u, at(c.position), k * 0.98, overlay::mix(SURFACE, CELL, 0.13));
             }
         }
+        if self.stage.flow {
+            self.draw_flow(shapes, a, w);
+        }
         for c in &u.cells {
             cell_outline(shapes, u, at(c.position), k, k * 0.012, rgba(MUTED, 0.35));
             shapes.circle(at(c.position), k * 0.025, rgba(MUTED, 0.7));
@@ -479,7 +484,33 @@ impl Zoo {
         let k = a.scale;
         let subject = is_subject(p);
         let disc = shapes.circle(a.px(p.position + offset), k * WIDE * 0.5, rgba(p.colour, 0.8 * alpha));
-        disc.outline(k * if subject { 0.035 } else { 0.015 }, rgba(if subject { INK } else { BACKDROP }, alpha));
+        let bright = subject || was_poured(p);
+        disc.outline(k * if bright { 0.035 } else { 0.015 }, rgba(if bright { INK } else { BACKDROP }, alpha));
+    }
+
+    /// How much momentum each cell's packets were passed lately, and which way it pushed them all together.
+    fn draw_flow(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        const LASTS: usize = 20;
+        let u = &w.u;
+        let frames = &self.stage.panes[0].frames;
+        let mut flow = vec![(0.0f32, Pos::default()); u.cells.len()];
+        for then in &frames[(self.notch + 1).saturating_sub(LASTS)..=self.notch] {
+            for (c, all) in then.cells.iter().zip(&mut flow) {
+                for p in c.cached.iter().filter(|p| p.outcome.passed != Pos::default()) {
+                    all.0 += p.outcome.passed.length();
+                    all.1 += p.outcome.passed;
+                }
+            }
+        }
+        for (c, (much, _)) in u.cells.iter().zip(&flow).filter(|(_, (much, _))| *much > 0.0) {
+            let bright = 0.8 * much / (much + 3.0);
+            cell_fill(shapes, u, a.px(c.position + w.offset), a.scale * 0.98, overlay::mix(SURFACE, DENSITY, bright));
+        }
+        for (c, (_, way)) in u.cells.iter().zip(&flow).filter(|(_, (_, way))| way.length() > 0.02) {
+            let half = way.unit() * (0.38 * way.length() / (way.length() + 0.15));
+            let at = |p: Pos| a.px(p + w.offset);
+            overlay::arrow(shapes, at(c.position - half), at(c.position + half), a.scale * 0.04, rgba(DENSITY, 0.9));
+        }
     }
 
     /// Hatches where it is too dense for the outlined packet to go farther in.
@@ -872,11 +903,13 @@ impl Zoo {
                     self.draw_mass(shapes, a, w, p);
                 }
             }
-            Pool | Pour | OneColumn | TwoColors | FiveColors | ThreeCells => {
+            Pool | Pour | IntoPool | OneColumn | TwoColors | FiveColors | ThreeCells => {
                 for p in u.packets() {
                     self.draw_mass(shapes, a, w, p);
                 }
-                for p in overlapping(u).iter().flat_map(|o| &o.packets) {
+                // Here what counts is where the momentum goes, and not how near they get.
+                let over = if self.selected == IntoPool { Vec::new() } else { overlapping(u) };
+                for p in over.iter().flat_map(|o| &o.packets) {
                     ring(shapes, at(p.position), k * WIDE * 0.62, rgba(BLOCKED, 0.9), k * 0.03);
                 }
             }
@@ -1285,6 +1318,21 @@ impl Zoo {
                 }
                 row("holding still", format!("{still} of {all}"));
             }
+            IntoPool => {
+                let floor = p.space.extent().1.y;
+                let height = |poured: bool| {
+                    let all: Vec<f32> =
+                        u.packets().filter(|q| was_poured(q) == poured).map(|q| floor - q.position.y).collect();
+                    if all.is_empty() { "none yet".into() } else { num1(all.iter().sum::<f32>() / all.len() as f32) }
+                };
+                row("height, on average, in cells", format!("poured {}, pool {}", height(true), height(false)));
+                let [pool, poured] = self.stage.books[self.notch];
+                row("momentum gravity gave the poured", format!("{:.2}", poured.given));
+                row("what they passed to the pool", format!("{:.2}", pool.got));
+                row("the poured spent", format!("{:.2} on travel, {:.2} on turning", poured.moving, poured.turning));
+                row("the pool spent", format!("{:.2} on travel, {:.2} on turning", pool.moving, pool.turning));
+                row("and on going up", format!("{:.2}", (-pool.given).max(0.0)));
+            }
             Cradle => {
                 let from = &self.stage.panes[0].frames[0];
                 // Each has a colour of its own, too close to its neighbors' to see.
@@ -1585,7 +1633,7 @@ mod tests {
                 let frames = pane.frames.iter().step_by(7);
                 frames.flat_map(|u| u.packets().map(|p| (p.mass, p.position))).collect::<Vec<_>>()
             };
-            (stage.rate, stage.halts, stage.panes.iter().map(packets).collect::<Vec<_>>())
+            (stage.rate, stage.halts, stage.flow, stage.panes.iter().map(packets).collect::<Vec<_>>())
         };
         std::thread::scope(|scope| {
             for v in MENU.iter().flat_map(|e| e.views).filter(|v| !v.dials.is_empty()) {
