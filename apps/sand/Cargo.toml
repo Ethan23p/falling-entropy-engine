@@ -1,18 +1,16 @@
 [package]
 name = "sand"
-description = "The game: the sim on the GPU, the brush and the renderer, on the shared engine. Natively, also the harness: strips and the feel benchmark."
+description = "The game: the play field, its menu and scenes, and the implementation zoo, on the shared engine. Natively, also the strip harness."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [dependencies]
 engine.workspace = true
-v3.workspace = true
 v4.workspace = true
 
 # The harness. The engine already builds these, so they add no compile time.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-pollster.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 fontdue = "0.9"
 

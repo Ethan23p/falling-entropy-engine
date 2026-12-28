@@ -649,6 +649,101 @@ fn transfer_the_cradle_plays_out_as_masses_predict() {
     }
 }
 
+/// A universe with a ring of walls around a full middle, and packets flying fast inside it and outside.
+fn walled(physics: Physics, speed: f32) -> (Universe, Vec<bool>) {
+    let space = physics.space;
+    let ring: Vec<usize> = (0..space.len())
+        .filter(|&i| {
+            let (r, c) = space.place(i);
+            (3..=7).contains(&r) && (3..=8).contains(&c) && (r == 3 || r == 7 || c == 3 || c == 8)
+        })
+        .collect();
+    let mut u = Universe::new(physics, &[]);
+    u.set_walls(ring.iter().map(|&i| (i, true)));
+    let mut inside = Vec::new();
+    for i in (0..space.len()).filter(|i| !ring.contains(i)) {
+        let (r, c) = space.place(i);
+        inside.push((4..=6).contains(&r) && (4..=7).contains(&c));
+        let way = Pos::new((i as f32 * 2.4).cos(), (i as f32 * 2.4).sin()) * speed;
+        let at = space.spot(i);
+        u.pour(&Packet { colour: inside.len() as u32 - 1, ..packet(1.0 + (i % 5) as f32, at.x, at.y, way.x, way.y) });
+    }
+    (u, inside)
+}
+
+#[test]
+fn walls_let_nothing_through_however_fast() {
+    for speed in [0.1, 0.5] {
+        for transfer in [false, true] {
+            let physics = Physics::new(12, 11).with(|c| (c.transfer, c.friction, c.drag) = (transfer, 0.0, 0.0));
+            let (mut u, inside) = walled(physics, speed);
+            for _ in 0..200 {
+                u.advance();
+                let mut n = 0;
+                for (i, cell) in u.cells.iter().enumerate() {
+                    assert!(cell.cached.is_empty() || !u.is_wall(i));
+                    for p in &cell.cached {
+                        let (r, c) = physics.space.place(i);
+                        let within = (4..=6).contains(&r) && (4..=7).contains(&c);
+                        assert_eq!(within, inside[p.colour as usize], "{p:?} at {r}, {c}");
+                        let at = p.shifted(physics.space.spot(i)).position;
+                        assert!(physics.space.holds(i, at), "{p:?} at {r}, {c}");
+                        n += 1;
+                    }
+                }
+                assert_eq!(n, inside.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn walls_are_the_edge_of_a_play_field_that_ends_there() {
+    // The lowest row walled off is a play field one row shorter.
+    let short = Physics::new(5, 5).with(|c| c.transfer = true);
+    let start = crowd(&short, 12);
+    let mut u = Universe::new(Physics { space: Space::new(5, 6), ..short }, &start);
+    u.set_walls((25..30).map(|i| (i, true)));
+    let mut same = Universe::new(short, &start);
+    for _ in 0..150 {
+        u.advance();
+        same.advance();
+        assert_eq!(u.packets().collect::<Vec<_>>(), same.packets().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn walls_come_away_again() {
+    let physics = Physics::new(5, 5);
+    let mut u = Universe::new(physics, &[packet(1.0, 2.0, 1.0, 0.0, 0.0)]);
+    let before = u.clone();
+    let home = physics.space.region(Pos::new(2.0, 1.0));
+    u.set_walls([(home, true), (12, true), (13, true)]);
+    assert!(u.is_wall(12) && !u.is_wall(home), "a cell that caches a packet stays");
+    u.set_walls([(12, false), (13, false)]);
+    let same = |a: &Universe, b: &Universe| a.map().packets().copied().eq(b.map().packets().copied());
+    let mut after = before;
+    for _ in 0..200 {
+        u.advance();
+        after.advance();
+        assert!(same(&u, &after));
+    }
+}
+
+#[test]
+fn update_with_gravity_changed_is_the_same_as_having_started_with_it() {
+    let (none, some) = (Physics::new(4, 5).with(|c| c.gravity = 0.0), Physics::new(4, 5));
+    let start = crowd(&some, 8);
+    let mut u = Universe::new(none, &start);
+    u.tune(some.constants);
+    let mut same = Universe::new(some, &start);
+    (0..50).for_each(|_| (u.advance(), same.advance()).0);
+    assert_eq!(u.packets().collect::<Vec<_>>(), same.packets().collect::<Vec<_>>());
+    u.empty(0..some.space.len());
+    u.advance();
+    assert_eq!(u.packets().count(), 0);
+}
+
 /// The share of its momentum that is left after a packet of this mass comes down on a boundary.
 fn left_by_a_bounce(mass: f32, heavier: f32) -> f32 {
     let physics =

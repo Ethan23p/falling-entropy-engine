@@ -24,32 +24,6 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     ch(a, 16) << 16 | ch(a, 8) << 8 | ch(a, 0)
 }
 
-/// How far momentum shading moves a colour toward black (no momentum) or white (the most momentum
-/// on screen): up to 40% either way.
-pub const SHADE_MOST: f32 = 0.4;
-
-/// The momentum a packet carries (static matter, infinite mass, carries none).
-pub fn momentum_of(mass: f32, velocity: v3::Pos) -> f32 {
-    if mass.is_finite() { mass * velocity.length() } else { 0.0 }
-}
-
-/// The most momentum any of these packets carries: what momentum shading is relative to.
-pub fn most_momentum<'a>(packets: impl IntoIterator<Item = &'a v3::grid::Packet>) -> f32 {
-    packets.into_iter().map(|p| momentum_of(p.mass, p.velocity)).fold(0.0, f32::max)
-}
-
-/// `colour` shaded by the momentum a packet of `mass` carries at `velocity`, relative to `most`
-/// (the most on screen), on a square-root scale so the many slow packets spread out instead of all
-/// sinking dark beside one fast one: from `SHADE_MOST` toward black at none, through its own colour
-/// at a quarter of the most, to `SHADE_MOST` toward white at the most. Static matter keeps its colour.
-pub fn momentum_shade(colour: u32, mass: f32, velocity: v3::Pos, most: f32) -> u32 {
-    if !mass.is_finite() || most <= 1e-9 {
-        return colour;
-    }
-    let t = (momentum_of(mass, velocity) / most).clamp(0.0, 1.0).sqrt() * 2.0 - 1.0;
-    if t < 0.0 { mix(colour, 0x000000, -t * SHADE_MOST) } else { mix(colour, 0xffffff, t * SHADE_MOST) }
-}
-
 /// A straight line from `a` to `b`.
 pub fn line(shapes: &mut Shapes, a: Vec2, b: Vec2, width: f32, color: [f32; 4]) {
     let d = b - a;
@@ -94,4 +68,24 @@ pub fn chip(shapes: &mut Shapes, left: Vec2, text: &str, size: f32, ink: u32, li
     };
     shapes.text(c, size, text, rgba(ink, 1.0));
     w
+}
+
+/// A hexagon's corner `k` around `c`; it is `scale` across its flat sides.
+pub fn hex_corner(c: Vec2, scale: f32, k: usize) -> Vec2 {
+    let angle = std::f32::consts::FRAC_PI_6 + k as f32 * std::f32::consts::FRAC_PI_3;
+    c + Vec2::from_angle(angle) * (scale / 3f32.sqrt())
+}
+
+/// A filled hexagon: three opaque bands across it.
+pub fn hex_fill(shapes: &mut Shapes, c: Vec2, scale: f32, color: u32) {
+    let band = Vec2::new(scale, scale / 3f32.sqrt());
+    for k in 0..3 {
+        shapes.rect(c, band, rgba(color, 1.0)).rotate(k as f32 * std::f32::consts::FRAC_PI_3);
+    }
+}
+
+pub fn hex_outline(shapes: &mut Shapes, c: Vec2, scale: f32, width: f32, color: [f32; 4]) {
+    for k in 0..6 {
+        line(shapes, hex_corner(c, scale, k), hex_corner(c, scale, k + 1), width, color);
+    }
 }

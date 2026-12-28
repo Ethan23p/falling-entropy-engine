@@ -111,6 +111,22 @@ impl Cell {
         cell.with_density(density)
     }
 
+    /// The cell with neighbours at `sides`, and a boundary wherever one is missing (`open`), out of all the ways
+    /// where one could be.
+    pub(crate) fn with_sides(&self, sides: Vec<Pos>, open: &[Pos], ways: &[Pos]) -> Cell {
+        let edge = |f: &Field| ways.iter().any(|way| *f == Field::boundary(*way));
+        let mut fields: Vec<Field> = self.fields.iter().filter(|f| !edge(f)).copied().collect();
+        fields.extend(open.iter().map(|way| Field::boundary(*way)));
+        let cell = Cell { sides, fields, ..self.clone() };
+        let cached = self.cached.iter().map(|p| cell.around(p)).collect();
+        Cell { cached, ..cell }
+    }
+
+    /// The cell with no packets in its region.
+    pub(crate) fn emptied(&self) -> Cell {
+        Cell { cached: Vec::new(), ..self.with_density(Field::local_density([])) }
+    }
+
     /// One more packet in its region, and in its density field.
     pub(crate) fn take(&mut self, p: &Packet) {
         self.cached.push(self.around(p));

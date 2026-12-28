@@ -2,12 +2,14 @@
 //! rules are in `cell`. Where a cell sits is known here, never there.
 
 use crate::cell::{Cell, Feedback, Neighbour, STEPS};
-use crate::{Field, Map, Packet, Physics, Pos};
+use crate::{Constants, Field, Map, Packet, Physics, Pos};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Universe {
     pub physics: Physics,
     pub cells: Vec<Cell>,
+    /// Where there is no cell: a wall. The cells around it have a boundary there, as at the edge of the play field.
+    walls: Vec<bool>,
 }
 
 impl Universe {
@@ -22,13 +24,71 @@ impl Universe {
     /// in. Its fields and feedback are already published.
     pub fn holding(physics: Physics, packets: impl IntoIterator<Item = (usize, Packet)>) -> Universe {
         let cell = |i| Cell::new(physics.space.open_sides(i), &physics.constants);
-        let mut u = Universe { physics, cells: (0..physics.space.len()).map(cell).collect() };
+        let (cells, walls) = ((0..physics.space.len()).map(cell).collect(), vec![false; physics.space.len()]);
+        let mut u = Universe { physics, cells, walls };
         for (i, p) in packets {
             u.cells[i].cached.push(p);
         }
         u.cells = (0..u.cells.len()).map(|i| u.cells[i].settle_in(&u.neighbours(i))).collect();
         u.answer_again();
         u
+    }
+
+    pub fn is_wall(&self, i: usize) -> bool {
+        self.walls[i]
+    }
+
+    /// Takes cells out of the play field (true) or puts them back (false), between two phases. A place without
+    /// a cell is a wall. Nothing new holds there: each neighbour gets the boundary field that it has
+    /// wherever a neighbour is missing. A cell that caches packets stays.
+    pub fn set_walls(&mut self, places: impl IntoIterator<Item = (usize, bool)>) {
+        let mut changed = Vec::new();
+        for (i, wall) in places {
+            if self.walls[i] != wall && self.cells[i].cached.is_empty() {
+                self.walls[i] = wall;
+                changed.push(i);
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let space = self.physics.space;
+        let mut around: Vec<usize> =
+            changed.iter().flat_map(|&i| std::iter::once(i).chain(space.neighbours(i))).collect();
+        around.sort_unstable();
+        around.dedup();
+        for i in around {
+            let missing = |n: &Option<usize>| n.is_none_or(|n| self.walls[n]);
+            let (open, sides): (Vec<_>, Vec<_>) = space.sides(i).partition(|(_, n)| missing(n));
+            let ways = |all: Vec<(Pos, Option<usize>)>| all.into_iter().map(|(way, _)| way).collect::<Vec<_>>();
+            self.cells[i] = self.cells[i].with_sides(ways(sides), &ways(open), space.lattice.ways());
+        }
+        self.answer_again();
+    }
+
+    /// Takes away every packet that these cells cache, between two phases.
+    pub fn empty(&mut self, places: impl IntoIterator<Item = usize>) {
+        let mut any = false;
+        for i in places.into_iter().filter(|&i| !self.cells[i].cached.is_empty()).collect::<Vec<_>>() {
+            self.cells[i] = self.cells[i].emptied();
+            any = true;
+        }
+        if any {
+            self.answer_again();
+        }
+    }
+
+    /// Changes the constants every cell shares, between two phases.
+    pub fn tune(&mut self, constants: Constants) {
+        if constants == self.physics.constants {
+            return;
+        }
+        self.physics.constants = constants;
+        let gravity = Field::gravity(&constants);
+        for f in self.cells.iter_mut().flat_map(|c| &mut c.fields).filter(|f| f.kind == gravity.kind) {
+            *f = gravity;
+        }
+        self.answer_again();
     }
 
     /// Drops one more packet in, positioned on the play field, between two phases. It is there as if
@@ -74,7 +134,10 @@ impl Universe {
 
     /// What cell `i` can read besides itself: each neighbour, and the way there.
     fn neighbours(&self, i: usize) -> Vec<Neighbour<'_>> {
-        let there = |(way, n): (Pos, Option<usize>)| n.map(|n| Neighbour { way, cell: &self.cells[n] });
+        let there = |(way, n): (Pos, Option<usize>)| {
+            let n = n.filter(|&n| !self.walls[n] && !self.walls[i])?;
+            Some(Neighbour { way, cell: &self.cells[n] })
+        };
         self.physics.space.sides(i).filter_map(there).collect()
     }
 
@@ -117,6 +180,14 @@ impl Universe {
             c.cached.iter().map(|p| p.shifted(spot)).collect::<Vec<_>>()
         };
         self.cells.iter().enumerate().flat_map(on)
+    }
+
+    /// The local density at `p`: the average of the density fields of the three cells nearest it, each counting
+    /// for nothing where it has fallen to 0.
+    pub fn local_density(&self, p: Pos) -> f32 {
+        let space = &self.physics.space;
+        let at = |i: usize| self.cells[i].density().at(p - space.spot(i)).max(0.0);
+        space.locale(p).into_iter().map(at).sum::<f32>() / 3.0
     }
 
     /// The feedback cell `i` reads for its packet `n`, nearest cell first.

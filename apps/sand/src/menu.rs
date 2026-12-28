@@ -35,7 +35,7 @@ pub enum Action {
     /// Draw packets in their own colours, or by their motion.
     Colours,
     Motion,
-    /// Draw the last phase's transfers of momentum.
+    /// Draw the momentum that cells pass on.
     Flow,
 }
 
@@ -44,12 +44,13 @@ pub struct State<'a> {
     pub paused: bool,
     pub speed: &'a str,
     pub looping: bool,
-    pub brushes: &'a [&'a str],
+    /// Each brush, and the colour of what it pours if it pours anything.
+    pub brushes: &'a [(&'a str, Option<u32>)],
     pub brush: usize,
     pub motion: bool,
     pub flow: bool,
-    /// The scene running, and every scene the player can load (the sandbox, the troubleshooting
-    /// scenes, the saved ones), with which of them is running.
+    /// The scene running, and every scene the player can load (the sandbox, the scenes,
+    /// the saved ones), with which of them is running.
     pub scene: &'a str,
     pub scenes: &'a [String],
     pub current: Option<usize>,
@@ -60,6 +61,7 @@ pub struct State<'a> {
 struct Chip {
     rect: Rect,
     label: String,
+    swatch: Option<u32>,
     on: bool,
     action: Action,
 }
@@ -152,16 +154,18 @@ impl Menu {
         let mut chips: Vec<Chip> = Vec::new();
         let mut labels: Vec<Label> = Vec::new();
         let mut y = 0.0f32;
-        let row = |chips: &mut Vec<Chip>, y: &mut f32, items: Vec<(String, bool, Action)>| {
+        let row = |chips: &mut Vec<Chip>, y: &mut f32, items: Vec<(String, bool, Action)>, swatches: &[Option<u32>]| {
             let mut x = 0.0f32;
             let mut started = false;
-            for (label, on, action) in items {
-                let w = (shapes.text_width(text, &label) + s.em(1.4)).min(inner).max(s.em(3.0));
+            for (k, (label, on, action)) in items.into_iter().enumerate() {
+                let swatch = swatches.get(k).copied().flatten();
+                let dot = if swatch.is_some() { s.em(1.0) } else { 0.0 };
+                let w = (shapes.text_width(text, &label) + s.em(1.4) + dot).min(inner).max(s.em(3.0));
                 if started && x + w > inner + 0.5 {
                     x = 0.0;
                     *y += chip_h + gap;
                 }
-                chips.push(Chip { rect: Rect::new(Vec2::new(x, *y), Vec2::new(w, chip_h)), label, on, action });
+                chips.push(Chip { rect: Rect::new(Vec2::new(x, *y), Vec2::new(w, chip_h)), label, swatch, on, action });
                 x += w + gap;
                 started = true;
             }
@@ -178,7 +182,7 @@ impl Menu {
         controls.push((format!("Speed {}", state.speed), false, Action::Speed));
         controls.push(("Restart".into(), false, Action::Restart));
         controls.push(("Loop".into(), state.looping, Action::Loop));
-        row(&mut chips, &mut y, controls);
+        row(&mut chips, &mut y, controls, &[]);
         section(&mut labels, &mut y, "View");
         row(
             &mut chips,
@@ -188,6 +192,7 @@ impl Menu {
                 ("Motion".into(), state.motion, Action::Motion),
                 ("Flow".into(), state.flow, Action::Flow),
             ],
+            &[],
         );
         section(&mut labels, &mut y, "Brush");
         row(
@@ -197,8 +202,9 @@ impl Menu {
                 .brushes
                 .iter()
                 .enumerate()
-                .map(|(k, b)| (b.to_string(), k == state.brush, Action::Brush(k)))
+                .map(|(k, (b, _))| (b.to_string(), k == state.brush, Action::Brush(k)))
                 .collect(),
+            &state.brushes.iter().map(|(_, colour)| *colour).collect::<Vec<_>>(),
         );
         section(&mut labels, &mut y, "Scene");
         let mut items = vec![(state.scene.to_string(), self.scenes_open, Action::Scenes)];
@@ -208,7 +214,7 @@ impl Menu {
         if state.saved {
             items.push(("Forget".into(), false, Action::Forget));
         }
-        row(&mut chips, &mut y, items);
+        row(&mut chips, &mut y, items, &[]);
         if self.scenes_open {
             row(
                 &mut chips,
@@ -219,6 +225,7 @@ impl Menu {
                     .enumerate()
                     .map(|(k, n)| (n.clone(), state.current == Some(k), Action::Load(k)))
                     .collect(),
+                &[],
             );
         }
         let height = y - gap * 2.0 + 2.0 * pad;
@@ -247,7 +254,11 @@ impl Menu {
         for c in &chips {
             let r = Rect::new(origin + c.rect.min, c.rect.size);
             shapes.rounded_rect(r.center(), r.size, s.em(0.5), rgba(if c.on { CHIP_ON } else { CHIP }, 1.0));
-            shapes.text(r.center(), text, &c.label, rgba(INK, 1.0));
+            let aside = if c.swatch.is_some() { s.em(0.5) } else { 0.0 };
+            if let Some(colour) = c.swatch {
+                shapes.circle(Vec2::new(r.min.x + s.em(1.0), r.center().y), s.em(0.35), rgba(colour, 1.0));
+            }
+            shapes.text(r.center() + Vec2::new(aside, 0.0), text, &c.label, rgba(INK, 1.0));
             self.chips.push((r, c.action.clone()));
         }
         if let Some((note, _)) = &self.note {

@@ -14,6 +14,8 @@ pub struct Map {
 #[derive(Clone, Debug)]
 pub struct Placed {
     pub position: Pos,
+    /// Whether there is no cell here.
+    pub wall: bool,
     pub phase: u32,
     pub step: usize,
     pub fields: Vec<Field>,
@@ -42,6 +44,7 @@ impl Map {
             };
             Placed {
                 position,
+                wall: u.is_wall(i),
                 phase: c.phase,
                 step: c.step,
                 fields: c.fields.iter().map(|f| f.shifted(position)).collect(),
