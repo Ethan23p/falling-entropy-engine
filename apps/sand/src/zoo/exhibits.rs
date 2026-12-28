@@ -20,12 +20,15 @@ const CYAN_INK: u32 = 0x3cc8e0;
 /// The subject's colour is its mass's with this bit set. Packets have no identity, so the zoo
 /// tells its subject apart the way anyone would: by colour.
 const MARK: u32 = 1;
+/// The same for packets that were poured into others.
+const POURED: u32 = 1 << 24;
 
 /// Something to look at: one universe, and what is drawn over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Pool,
     Pour,
+    IntoPool,
     Cradle,
     OneColumn,
     FiveColors,
@@ -100,6 +103,8 @@ pub enum Set {
     Speed,
     Count,
     Apart,
+    /// Whether the momentum being passed on is drawn.
+    Flow,
     /// How many packets a second a source drops, and how far to the sides of it.
     Rate,
     Wide,
@@ -234,24 +239,53 @@ pub const MENU: &[Exhibit] = &[
     e(
         MANY,
         "Pour",
-        &[v(
-            Pour,
-            "",
-            "Packets drop from a source at the top, one after another, waiting while the spot is taken. What to look for: does each come to rest with room of its own, and does the pile spread out? A red ring marks packets that overlap.",
-            &[
-                d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 1", YELLOW), ("all mass 5", VIOLET)], 0),
-                d(Set::Rate, "packets a second", &[("1", 1.0), ("2", 2.0), ("5", 5.0), ("10", 10.0), ("20", 20.0)], 2),
-                d(Set::Wide, "source", &[("one point", 0.0), ("a little wide", 0.1), ("a cell wide", 0.5)], 1),
-                TURN,
-                ROOM,
-                DENSER,
-                HALT,
-                TRANSFER,
-                GRAVITY,
-                DRAG,
-                FRICTION,
-            ],
-        )],
+        &[
+            v(
+                Pour,
+                "into an empty field",
+                "Packets drop from a source at the top, one after another, waiting while the spot is taken. What to look for: does each come to rest with room of its own, and does the pile spread out? A red ring marks packets that overlap.",
+                &[
+                    d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 1", YELLOW), ("all mass 5", VIOLET)], 0),
+                    d(
+                        Set::Rate,
+                        "packets a second",
+                        &[("1", 1.0), ("2", 2.0), ("5", 5.0), ("10", 10.0), ("20", 20.0)],
+                        2,
+                    ),
+                    d(Set::Wide, "source", &[("one point", 0.0), ("a little wide", 0.1), ("a cell wide", 0.5)], 1),
+                    TURN,
+                    ROOM,
+                    DENSER,
+                    HALT,
+                    TRANSFER,
+                    GRAVITY,
+                    DRAG,
+                    FRICTION,
+                ],
+            ),
+            v(
+                IntoPool,
+                "heavy into a light pool",
+                "Heavy packets (outlined) drop into a narrow pool of light ones. What to look for: a stream of momentum from the heavy ones into the light ones, which find their way up the open sides, so that the heavy ones sink. Green is momentum that cells passed on in the last third of a second: brighter for more, with an arrow for which way.",
+                &[
+                    d(Set::Mass, "mass of the poured packets", MASSES, 4),
+                    d(Set::Others, "mass of the pool", MASSES, 0),
+                    d(
+                        Set::Friction,
+                        "friction",
+                        &[("0.003", 0.003), ("0.01", 0.01), ("0.04", 0.04), ("0.16", 0.16)],
+                        0,
+                    ),
+                    d(Set::Drag, "drag", &[("0", 0.0), ("0.001", 0.001), ("0.005", 0.005)], 1),
+                    d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0)], 1),
+                    d(Set::Flow, "momentum passed on", &[("shown", 1.0), ("hidden", 0.0)], 0),
+                    d(Set::Rate, "packets a second", &[("1.5", 1.5), ("2.5", 2.5), ("5", 5.0)], 1),
+                    d(Set::Count, "packets poured", &[("5", 5.0), ("20", 20.0), ("40", 40.0)], 1),
+                    TURN,
+                    GRAVITY,
+                ],
+            ),
+        ],
     ),
     e(
         MANY,
@@ -540,6 +574,33 @@ pub struct Stage {
     pub ahead: Option<Universe>,
     /// What drops packets into it as it runs.
     pub source: Option<Source>,
+    /// Whether the momentum being passed on is drawn.
+    pub flow: bool,
+    /// Where momentum came from and went, up to each frame, where an exhibit adds it up: for the packets
+    /// already there, and for the poured ones.
+    pub books: Vec<[Books; 2]>,
+}
+
+/// Momentum as an amount, added up over some packets and every phase so far.
+#[derive(Clone, Copy, Default)]
+pub struct Books {
+    /// What gravity gave them.
+    pub given: f32,
+    /// What they got from bouncing off others' fields and being bounced off. Below zero where they gave.
+    pub got: f32,
+    /// What it took to travel, and to change velocity.
+    pub moving: f32,
+    pub turning: f32,
+}
+
+impl Books {
+    fn add(&mut self, p: &Packet) {
+        let o = p.outcome;
+        self.given += o.entered;
+        self.got += o.exchanged;
+        self.moving += o.moving;
+        self.turning += o.turning;
+    }
 }
 
 impl Stage {
@@ -554,6 +615,10 @@ impl Stage {
             }
             u.advance();
             frames.push(seen(u));
+            if let Some(mut books) = self.books.last().copied() {
+                u.packets().for_each(|p| books[was_poured(&p) as usize].add(&p));
+                self.books.push(books);
+            }
         }
         if frames.len() == last {
             self.ahead = None;
@@ -571,6 +636,8 @@ pub struct Source {
     /// How much of the next packet is due, and how many there have been.
     due: f32,
     count: usize,
+    /// How many there will be.
+    most: usize,
 }
 
 impl Source {
@@ -579,11 +646,12 @@ impl Source {
         self.due = (self.due + self.rate).min(1.0);
         let aside = [0.0, 1.0, -1.0, 0.5, -0.5][self.count % 5] * self.wide;
         let at = self.at + Pos::new(aside, 0.0);
-        if self.due < 1.0 || u.map().local_density(at) > u.physics.constants.dense {
+        if self.count == self.most || self.due < 1.0 || u.map().local_density(at) > u.physics.constants.dense {
             return;
         }
         // The more there are, the faster they come out, or they would be in one another's way.
-        u.pour(&thrown(self.masses[self.count * 3 % 5], at.x, at.y, 0.0, 0.9 * self.rate));
+        let p = thrown(self.masses[self.count * 3 % 5], at.x, at.y, 0.0, 0.9 * self.rate);
+        u.pour(&Packet { colour: p.colour | POURED, ..p });
         (self.due, self.count) = (0.0, self.count + 1);
     }
 }
@@ -607,6 +675,10 @@ const PLAYED: usize = (RATE * SECONDS) as usize;
 
 pub fn is_subject(p: &Packet) -> bool {
     p.colour & MARK != 0
+}
+
+pub fn was_poured(p: &Packet) -> bool {
+    p.colour & POURED != 0
 }
 
 fn packet(mass: f32, x: f32, y: f32) -> Packet {
@@ -787,6 +859,7 @@ fn pour(on: &Picked) -> Stage {
         rate: on.get(Set::Rate) / RATE,
         due: 1.0,
         count: 0,
+        most: usize::MAX,
     };
     let u = Universe::new(physics, &[]);
     let mut s = stage(physics, &[], 0);
@@ -794,6 +867,46 @@ fn pour(on: &Picked) -> Stage {
     // Twice as long as the others, for a pile to build up.
     let notches = vec![""; 2 * PLAYED];
     Stage { notches, live: true, opens: 0, ahead: Some(u), source: Some(source), halts: on.on(Set::Halt), ..s }
+}
+
+/// A narrow pool, already at rest, and a source above the middle of it.
+fn into_pool(on: &Picked) -> Stage {
+    let physics = Physics::new(6, 14).with(|c| {
+        c.transfer = true;
+        (c.dense, c.gravity) = (on.get(Set::Dense), on.get(Set::Gravity));
+    });
+    // Two to a cell, in the lowest rows.
+    let place = |k: usize| {
+        let c = physics.space.spot(physics.space.len() - 1 - k / 2);
+        let aside = if k.is_multiple_of(2) { Pos::new(-0.2, 0.05) } else { Pos::new(0.2, -0.05) };
+        packet(on.get(Set::Others), c.x + aside.x, c.y + aside.y)
+    };
+    let mut u = Universe::new(physics, &(0..60).map(place).collect::<Vec<_>>());
+    // It comes to rest with the usual costs, before those of the exhibit hold.
+    (0..240).for_each(|_| u.advance());
+    u.physics = on.tune(physics);
+    let (least, most) = physics.space.extent();
+    let source = Source {
+        masses: [on.get(Set::Mass); 5],
+        at: Pos::new((least.x + most.x) * 0.5, 0.0),
+        wide: 0.1,
+        rate: on.get(Set::Rate) / RATE,
+        due: 1.0,
+        count: 0,
+        most: on.get(Set::Count) as usize,
+    };
+    let mut s = stage(physics, &[], 0);
+    s.panes[0].frames = vec![seen(&u)];
+    Stage {
+        notches: vec![""; 2 * PLAYED],
+        live: true,
+        opens: 0,
+        ahead: Some(u),
+        source: Some(source),
+        flow: on.on(Set::Flow),
+        books: vec![Default::default()],
+        ..s
+    }
 }
 
 fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
@@ -811,6 +924,8 @@ fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
         halts: false,
         ahead: None,
         source: None,
+        flow: false,
+        books: Vec::new(),
     }
 }
 
@@ -866,6 +981,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         }
         Pool => pool(on),
         Pour => pour(on),
+        IntoPool => into_pool(on),
         Cradle => cradle(on),
         OneColumn => columns(7, &[("", stacked(&[CYAN]))], on),
         TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))], on),
@@ -1049,6 +1165,39 @@ mod tests {
         let stage = build(Item::Density, &opening(Item::Density));
         let shared = stage.panes[0].frames.iter().filter(|u| u.cells.iter().any(|c| c.cached.len() > 1)).count();
         assert!(shared * 3 > PLAYED, "{shared} of {PLAYED}");
+    }
+
+    /// Heavy packets push light ones out of their way and sink. Light ones don't do that to heavy ones.
+    #[test]
+    fn exhibits_a_heavy_pour_sinks_into_a_light_pool() {
+        let run = |poured: usize, pool: usize| {
+            let mut picks = opening(Item::IntoPool);
+            (picks[0], picks[1]) = (poured, pool);
+            let mut stage = build(Item::IntoPool, &picks);
+            stage.run_to(2 * PLAYED);
+            let mean = |u: &Universe, of: bool| {
+                let all: Vec<f32> = u.packets().filter(|p| was_poured(p) == of).map(|p| -p.position.y).collect();
+                all.iter().sum::<f32>() / all.len() as f32
+            };
+            let frames = &stage.panes[0].frames;
+            let (before, after) = (mean(&frames[0], false), &frames[frames.len() - 1]);
+            (mean(after, true) - mean(after, false), mean(after, false) - before)
+        };
+        let ((above, rose), (light_above, heavy_rose)) = (run(4, 0), run(0, 4));
+        assert!(above < 0.0 && rose > 1.0, "{above} {rose}");
+        assert!(light_above > 1.5 && heavy_rose < 0.3, "{light_above} {heavy_rose}");
+    }
+
+    /// The pool is calm by itself: whatever moves in it was set moving by what is poured.
+    #[test]
+    fn exhibits_a_light_pool_stays_put_until_something_is_poured() {
+        let mut stage = build(Item::IntoPool, &opening(Item::IntoPool));
+        stage.source = None;
+        stage.run_to(PLAYED);
+        let frames = &stage.panes[0].frames;
+        let heights = |u: &Universe| u.packets().map(|p| p.position.y).sum::<f32>() / 60.0;
+        let moved = heights(&frames[PLAYED]) - heights(&frames[0]);
+        assert!(moved.abs() < 0.1, "{moved}");
     }
 
     /// Like against like carries the push to the far end. A light one coming in barely moves a heavy
