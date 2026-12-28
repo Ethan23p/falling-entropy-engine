@@ -441,7 +441,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Mask,
                 "the cells' mask",
-                "What the three nearest cells tell the outlined packet about every point near it. Red is past where the mask ends: right by another packet, farther into somewhere too dense, and whatever lies behind those or a wall. A packet that picks a place there runs into what is in the way. Over the rest lies their density: the fainter the green, the less likely it is to go there.",
+                "What the three nearest cells tell the outlined packet about every point near it. Red is past where the mask ends: right by another packet, farther into somewhere too dense, and whatever lies behind those or a wall. A packet that picks a place there runs into what is in the way. Over the rest lies their density: the fainter the green, the less likely it is to go there, until it saturates and turns red.",
                 CONES,
             ),
         ],
