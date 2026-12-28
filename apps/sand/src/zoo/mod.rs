@@ -53,7 +53,7 @@ fn layers(item: Item) -> Layers {
         CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
-        Regions | Momentum | Floorless | Slant | Cone => Layers { held: true, ..PLAIN },
+        Regions | Momentum | Floorless | Slant | Together | Cone | Mask => Layers { held: true, ..PLAIN },
         _ => Layers { held: true, fields: true, ..PLAIN },
     }
 }
@@ -441,7 +441,7 @@ impl Zoo {
                 }
             }
         }
-        let cones = self.selected == Item::Cone;
+        let cones = matches!(self.selected, Item::Together | Item::Cone | Item::Mask);
         if self.stage.live && !cones {
             // Where they just were, fading out.
             let pane = self.stage.panes.iter().find(|p| p.offset == w.offset);
@@ -453,7 +453,7 @@ impl Zoo {
             }
         }
         // The subject on top.
-        for p in u.packets().filter(|p| !is_subject(p) && !cones).chain(&w.subject) {
+        for p in u.packets().filter(|p| !is_subject(p)).chain(&w.subject).filter(|_| !cones) {
             self.draw_packet(shapes, a, w.offset, p, 1.0);
         }
         if l.velocity {
@@ -533,12 +533,13 @@ impl Zoo {
     /// What each packet left with the field it bounced off, there, and what each packet was then
     /// passed, for a while after.
     fn draw_passing(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
-        const LASTS: usize = 50;
+        // As long to the eye, whatever the speed.
+        let lasts = if self.selected == Item::Cradle { 50 } else { 12 };
         let k = a.scale;
         let Some(pane) = self.stage.panes.iter().find(|p| p.offset == w.offset) else { return };
         let long = |v: Pos| (v * 14.0).at_most(0.9);
-        for back in (0..LASTS.min(self.notch + 1)).rev() {
-            let fade = 1.0 - back as f32 / LASTS as f32;
+        for back in (0..lasts.min(self.notch + 1)).rev() {
+            let fade = 1.0 - back as f32 / lasts as f32;
             let then = &pane.frames[self.notch - back];
             // As published: a cell that caches a packet has no more use for its bounces.
             for p in then.map().cells.iter().flat_map(|c| &c.moved) {
@@ -557,22 +558,74 @@ impl Zoo {
         }
     }
 
-    /// Every packet's cone, what is cut out of it, and where the packet goes.
+    /// Every packet's cone. With the mask over it, what is cut out, and where the packet goes.
     fn draw_cones(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
-        const RAYS: usize = 41;
         let k = a.scale;
-        let at = |q: Pos| a.px(q + w.offset);
         let frames = &self.stage.panes[0].frames;
         let u = &frames[self.notch];
-        for (i, placed) in w.u.cells.iter().enumerate() {
-            for (n, p) in placed.cached.iter().enumerate() {
-                for (to, open) in u.cone(i, n, RAYS) {
-                    let ink = if open { rgba(DENSITY, 0.75) } else { rgba(BLOCKED, 0.45) };
-                    overlay::line(shapes, at(p.position), at(to), k * 0.007, ink);
+        let constants = &u.physics.constants;
+        for (i, c) in u.cells.iter().enumerate() {
+            let at = |q: Pos| a.px(q + u.physics.space.spot(i) + w.offset);
+            for (n, p) in c.cached.iter().enumerate() {
+                let (heading, reach) = p.cone(constants);
+                let long = heading.distance(p.position);
+                // Its sides, up to where they touch the places it could get to.
+                if long > reach * 1.01 {
+                    let (sin, cos) = (reach / long, (1.0 - (reach / long).powi(2)).sqrt());
+                    for side in [sin, -sin] {
+                        let way = heading - p.position;
+                        let to = Pos::new(way.x * cos - way.y * side, way.x * side + way.y * cos) * cos;
+                        overlay::line(shapes, at(p.position), at(p.position + to), k * 0.006, rgba(MUTED, 0.8));
+                    }
+                }
+                let feedback = u.feedback_for(i, n);
+                const ACROSS: i32 = 9;
+                let step = reach / ACROSS as f32;
+                for (x, y) in (-ACROSS..=ACROSS).flat_map(|y| (-ACROSS..=ACROSS).map(move |x| (x, y))) {
+                    let q = heading + Pos::new(x as f32, y as f32) * step;
+                    let chance = p.chance_of(q, constants);
+                    if chance <= 0.0 {
+                        continue;
+                    }
+                    let ink = if self.selected == Item::Cone {
+                        rgba(p.colour, 0.1 + 0.9 * chance)
+                    } else {
+                        match p.leave_of(q, &feedback, constants) {
+                            0.0 => rgba(BLOCKED, 0.1 + 0.6 * chance),
+                            left => rgba(DENSITY, 0.1 + 0.9 * chance * left),
+                        }
+                    };
+                    shapes.rect(at(q), Vec2::splat(k * step * 0.8), ink);
                 }
                 let next = frames.get(self.notch + 1).and_then(|f| f.packets().find(|q| q.colour == p.colour));
-                if let Some(q) = next {
-                    ring(shapes, at(q.position), k * 0.03, rgba(p.colour, 1.0), k * 0.01);
+                if let Some(q) = next.filter(|_| self.selected == Item::Together) {
+                    ring(shapes, a.px(q.position + w.offset), k * 0.03, rgba(p.colour, 1.0), k * 0.012);
+                }
+            }
+        }
+    }
+
+    /// What the cells tell the outlined packet about each point around it.
+    fn draw_mask(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        const STEP: f32 = 0.03;
+        // About as far as any packet goes in a phase.
+        const FAR: f32 = 0.55;
+        let u = &self.stage.panes[0].frames[self.notch];
+        for (i, c) in u.cells.iter().enumerate() {
+            let spot = u.physics.space.spot(i);
+            for (n, p) in c.cached.iter().enumerate().filter(|(_, p)| is_subject(p)) {
+                let feedback = u.feedback_for(i, n);
+                let cells: Vec<usize> = u.physics.space.locale(p.position + spot);
+                for (x, y) in (-30..=30).flat_map(|y| (-30..=30).map(move |x| (x, y))) {
+                    let q = p.position + Pos::new(x as f32, y as f32) * STEP;
+                    if q.distance(p.position) > FAR || !cells.iter().any(|&c| u.physics.space.holds(c, q + spot)) {
+                        continue;
+                    }
+                    let ink = match p.leave_of(q, &feedback, &u.physics.constants) {
+                        0.0 => rgba(BLOCKED, 0.55),
+                        left => rgba(DENSITY, 0.8 * left),
+                    };
+                    shapes.rect(a.px(q + spot + w.offset), Vec2::splat(a.scale * STEP * 0.7), ink);
                 }
             }
         }
@@ -778,11 +831,18 @@ impl Zoo {
                     self.draw_mass(shapes, a, w, p);
                 }
             }
-            Cone => {
-                self.draw_cones(shapes, a, w);
+            Together | Cone | Mask => {
+                if self.selected == Mask {
+                    self.draw_mask(shapes, a, w);
+                } else {
+                    self.draw_cones(shapes, a, w);
+                }
                 // Small, so as not to cover their cones.
                 for p in u.packets() {
-                    shapes.circle(at(p.position), k * 0.035, rgba(p.colour, 1.0));
+                    let disc = shapes.circle(at(p.position), k * 0.035, rgba(p.colour, 1.0));
+                    if self.selected == Mask && is_subject(p) {
+                        disc.outline(k * 0.012, rgba(INK, 1.0));
+                    }
                 }
             }
             Pull => {
@@ -1248,22 +1308,20 @@ impl Zoo {
                 };
                 row("my placeholder", text);
             }
-            Cone => {
+            Together | Cone | Mask => {
                 let frames = &self.stage.panes[0].frames;
                 let mut all: Vec<Packet> = u.packets().copied().collect();
                 all.sort_by(|a, b| a.mass.total_cmp(&b.mass));
                 for q in &all {
                     let next = frames.get(self.notch + 1).and_then(|f| f.packets().find(|p| p.colour == q.colour));
-                    let what = match next.map(|p| p.outcome) {
-                        Some(o) if o.closed => "nowhere open: goes as far as it can",
-                        Some(_) => "picks a way in its cone",
-                        None => "last phase shown",
+                    let (heading, reach) = q.cone(&p.constants);
+                    let long = heading.distance(q.position);
+                    let wide = (reach / long.max(1e-9)).min(1.0).asin().to_degrees();
+                    let what = match next.map(|p| p.outcome.closed) {
+                        Some(true) => ", all of it cut out",
+                        _ => "",
                     };
-                    row(name(q), what.into());
-                }
-                if p.constants.cone > 0.0 {
-                    let wide = all.first().map_or(0.0, |q| q.cone(&p.constants)).to_degrees();
-                    row("the cone reaches", format!("{wide:.0} degrees to each side"));
+                    row(name(q), format!("{long:.2} cells ahead, {wide:.0} degrees to each side{what}"));
                 }
             }
             Regions | Density | Modes => {}

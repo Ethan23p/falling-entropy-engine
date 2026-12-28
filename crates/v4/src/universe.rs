@@ -38,7 +38,13 @@ impl Universe {
         let packet = packet.shifted(self.physics.space.spot(i) * -1.0);
         let phase = self.cells[i].phase;
         self.cells[i].take(&Packet { phase, ..packet });
-        self.answer_again();
+        // Only the cells of its locale have anything new to say.
+        let around: Vec<usize> = std::iter::once(i).chain(self.physics.space.neighbours(i)).collect();
+        let constants = &self.physics.constants;
+        let again = |&n: &usize| (n, self.cells[n].publish_feedback(&self.neighbours(n), constants));
+        for (n, cell) in around.iter().map(again).collect::<Vec<_>>() {
+            self.cells[n] = cell;
+        }
     }
 
     /// Lays a straight surface across the play field through `point`, with `out` the way into it. It is
@@ -116,19 +122,6 @@ impl Universe {
     /// The feedback cell `i` reads for its packet `n`, nearest cell first.
     pub fn feedback_for(&self, i: usize, n: usize) -> Vec<Feedback> {
         self.cells[i].feedback_for(&self.neighbours(i), &self.cells[i].cached[n])
-    }
-
-    /// The cone of packet `n` of cell `i`, side to side in `rays` ways: where each leads, and whether the
-    /// cells leave it open.
-    pub fn cone(&self, i: usize, n: usize, rays: usize) -> Vec<(Pos, bool)> {
-        let (p, constants) = (&self.cells[i].cached[n], &self.physics.constants);
-        let (feedback, widest) = (self.feedback_for(i, n), p.cone(constants));
-        let ray = |k: usize| {
-            let side = 2.0 * k as f32 / (rays - 1).max(1) as f32 - 1.0;
-            let (leg, open) = p.looks(widest * side, &feedback, constants);
-            (leg.intention + self.physics.space.spot(i), open)
-        };
-        (0..rays).map(ray).collect()
     }
 
     /// Everything on the play field.
