@@ -45,6 +45,8 @@ pub enum Action {
     /// How large the small hexagons are, and whether packed packets are drawn as one body.
     Hexagons,
     Solid,
+    /// Whether regions are coloured by the cells' density fields.
+    Fields,
 }
 
 /// What the menu shows: the game's state, as the menu needs it.
@@ -62,6 +64,7 @@ pub struct State<'a> {
     pub offset: bool,
     pub hexagons: &'a str,
     pub solid: bool,
+    pub fields: bool,
     /// The scene running, and every scene the player can load (the sandbox, the scenes,
     /// the saved ones), with which of them is running.
     pub scene: &'a str,
@@ -223,6 +226,9 @@ impl Menu {
             drawn.push((state.hexagons.into(), false, Action::Hexagons));
         }
         if state.shape != Shape::Balls {
+            drawn.push(("Density fields".into(), state.fields, Action::Fields));
+        }
+        if state.shape != Shape::Balls && !state.fields {
             drawn.push(("Solid".into(), state.solid, Action::Solid));
         }
         row(&mut chips, &mut y, drawn, &[]);
