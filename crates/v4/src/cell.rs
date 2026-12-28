@@ -36,6 +36,9 @@ pub struct Cell {
     /// The ways to its neighbours. Constant.
     pub sides: Vec<Pos>,
     pub fields: Vec<Field>,
+    /// The colour with the most mass in its density field, published along with it for whoever looks from
+    /// outside. No rule reads it.
+    pub colour: Option<u32>,
     /// The packets in its region.
     pub cached: Vec<Packet>,
     /// Published feedback, one entry per packet in the cell's field.
@@ -58,8 +61,8 @@ impl Cell {
     pub fn new(open_sides: impl Iterator<Item = Pos>, constants: &Constants) -> Cell {
         let mut fields = vec![Field::local_density([]), Field::gravity(constants), Field::position()];
         fields.extend(open_sides.map(Field::boundary));
-        let (sides, cached, feedback, moved) = Default::default();
-        Cell { phase: 0, step: 0, sides, fields, cached, feedback, moved }
+        let (sides, colour, cached, feedback, moved) = Default::default();
+        Cell { phase: 0, step: 0, sides, fields, colour, cached, feedback, moved }
     }
 
     pub fn density(&self) -> &Field {
@@ -107,8 +110,7 @@ impl Cell {
         let cell = Cell { sides, ..self.clone() };
         let cached = self.cached.iter().map(|p| cell.around(p)).collect();
         let cell = Cell { cached, ..cell };
-        let density = Field::local_density(&cell.cached);
-        cell.with_density(density)
+        cell.with_density()
     }
 
     /// The cell with neighbours at `sides`, and a boundary wherever one is missing (`open`), out of all the ways
@@ -124,7 +126,7 @@ impl Cell {
 
     /// The cell with no packets in its region.
     pub(crate) fn emptied(&self) -> Cell {
-        Cell { cached: Vec::new(), ..self.with_density(Field::local_density([])) }
+        Cell { cached: Vec::new(), ..self.clone() }.with_density()
     }
 
     /// One more packet in its region, and in its density field.
@@ -133,6 +135,7 @@ impl Cell {
         for f in self.fields.iter_mut().filter(|f| f.kind == Kind::Density) {
             *f = f.with(p.mass, p.position);
         }
+        self.colour = most(&self.cached);
     }
 
     /// Resolves each packet in the region from its feedback, and publishes its new state, wherever
@@ -270,13 +273,14 @@ impl Cell {
         if constants.one_to_a_spot {
             one_to_a_spot(&self.cached);
         }
-        let density = Field::local_density(&self.cached);
-        self.with_density(density)
+        self.with_density()
     }
 
-    fn with_density(&self, density: Field) -> Cell {
+    /// The cell with the density field of the packets it caches, and their colour.
+    fn with_density(&self) -> Cell {
+        let density = Field::local_density(&self.cached);
         let fields = self.fields.iter().map(|f| if f.kind == Kind::Density { density } else { *f }).collect();
-        Cell { fields, ..self.clone() }
+        Cell { fields, colour: most(&self.cached), ..self.clone() }
     }
 
     /// This cell and its neighbours: everything it can read.
@@ -297,6 +301,13 @@ fn one_to_a_spot(cached: &[Packet]) {
             panic!("two packets in one spot, phase {}: {}, {}, to {:?}", a.phase, from(a), from(b), a.position);
         }
     }
+}
+
+/// The colour with the most mass in it. On a tie, the greater number, so that the order doesn't matter.
+fn most(cached: &[Packet]) -> Option<u32> {
+    let mass = |colour: u32| cached.iter().filter(|p| p.colour == colour).map(|p| p.mass).sum::<f32>();
+    let colours = cached.iter().map(|p| p.colour);
+    colours.max_by(|a, b| mass(*a).total_cmp(&mass(*b)).then(a.cmp(b)))
 }
 
 /// Which of two cells is nearer `p`. On a tie the one higher up, then farther left, so that

@@ -774,3 +774,20 @@ fn pour_adds_packets_and_loses_none() {
     }
     assert_eq!(u.packets().count(), 10);
 }
+
+#[test]
+fn a_cell_publishes_the_colour_with_the_most_mass_in_it() {
+    let physics = passing(Physics::of(Space::new(6, 6)));
+    let crowd = crowd(&physics, 60).into_iter().enumerate();
+    let crowd: Vec<Packet> = crowd.map(|(k, p)| Packet { colour: 1 + k as u32 % 3, ..p }).collect();
+    let mut u = Universe::new(physics, &crowd);
+    for phase in 0..40 {
+        for c in &u.cells {
+            let mass = |colour: u32| c.cached.iter().filter(|p| p.colour == colour).map(|p| p.mass).sum::<f32>();
+            assert_eq!(c.colour.is_none(), c.cached.is_empty(), "phase {phase}");
+            let own = c.colour.map_or(0.0, mass);
+            assert!((1..=3).all(|colour| mass(colour) <= own), "phase {phase}");
+        }
+        u.advance();
+    }
+}

@@ -51,14 +51,14 @@ pub enum Shape {
     Triangles,
     /// Squares, each coloured by the packets in it.
     Squares,
-    /// Hexagons smaller than a cell, in line with the cells, each coloured by the packets in it.
+    /// Hexagons as large as a cell or smaller, in line with the cells, each coloured by the packets in it.
     Hexagons,
 }
 
 /// How many squares go across one cell.
 pub const SQUARES: [f32; 5] = [3.0, 2.0, 1.0, 0.5, 1.0 / 3.0];
 /// How many hexagons go across one cell.
-pub const HEXAGONS: [f32; 3] = [2.0, 3.0, 4.0];
+pub const HEXAGONS: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
 
 /// What the play field is running.
 #[derive(Clone)]
@@ -143,7 +143,10 @@ pub struct Field {
     pub hexagons: usize,
     /// Whether packets packed together are drawn as one body, with no empty space between them.
     pub solid: bool,
-    /// The hexagons that bodies are worked out on, and the ones drawn.
+    /// Whether regions are coloured by what the cells publish, their density fields and colours, rather than by
+    /// where the packets are.
+    pub fields: bool,
+    /// The hexagons that bodies are worked out on, and the regions drawn.
     fine: Option<Laid>,
     drawn: Option<Laid>,
     /// What each cell passed on lately: how much, and which way.
@@ -174,8 +177,9 @@ impl Default for Field {
             shape: Shape::Balls,
             squares: 2,
             offset: true,
-            hexagons: 2,
+            hexagons: 3,
             solid: true,
+            fields: false,
             fine: None,
             drawn: None,
             passed: Vec::new(),
@@ -316,9 +320,14 @@ impl Field {
         self.arrange(area, s);
         shapes.rect(s.size * 0.5, s.size, rgba(ENVIRONMENT, 1.0));
         let Some(run) = self.run.as_ref() else { return };
-        let small = HEXAGONS[self.hexagons.min(HEXAGONS.len() - 1)];
-        Laid::keep(&mut self.fine, FINE, run.universe.physics.space);
-        Laid::keep(&mut self.drawn, small, run.universe.physics.space);
+        let grid = match self.shape {
+            Shape::Squares => Some(Grid::new(SQUARES[self.squares.min(SQUARES.len() - 1)], self.offset)),
+            Shape::Hexagons => Some(Grid::hexagons(HEXAGONS[self.hexagons.min(HEXAGONS.len() - 1)])),
+            Shape::Balls | Shape::Triangles => None,
+        };
+        let fine = Grid::hexagons(FINE);
+        Laid::keep(&mut self.fine, fine, run.universe.physics.space);
+        Laid::keep(&mut self.drawn, grid.unwrap_or(fine), run.universe.physics.space);
         let (Some(fine), Some(drawn)) = (&self.fine, &self.drawn) else { return };
         let (origin, scale) = self.place;
         let px = |p: Pos| origin + Vec2::new(p.x, p.y) * scale;
@@ -338,13 +347,18 @@ impl Field {
             let by = |ink: &u32| (mass(&|p| p.colour == *ink), *ink);
             all.iter().map(|p| p.colour).max_by(|a, b| by(a).partial_cmp(&by(b)).expect("masses")).unwrap_or(CELL)
         };
-        let body = (self.solid && self.shape != Shape::Balls).then(|| Body::of(u, fine));
+        let body = (self.solid && !self.fields && self.shape != Shape::Balls).then(|| Body::of(u, fine));
         // What a region without packets shows: the packet nearest to it, if it is inside a body of them.
         let filled = |p: Pos| body.as_ref().and_then(|b| b.at(p)).map(|p| ink(&[p]));
-        let grid = match self.shape {
-            Shape::Squares => Some(Grid::new(SQUARES[self.squares.min(SQUARES.len() - 1)], self.offset)),
-            Shape::Hexagons => Some(Grid::hexagons(small)),
-            Shape::Balls | Shape::Triangles => None,
+        // A cell as it shows itself: the colour it publishes, or as hot as its packets are together.
+        let shown = |i: usize| u.cells[i].colour.map(|own| if self.motion { ink(&u.cells[i].cached) } else { own });
+        // What a place shows by the density fields of the three cells around it, as a packet would read them there:
+        // where they are dense enough together it is matter, and shows the cell whose field is densest there.
+        let read = |p: Pos, locale: &[usize]| {
+            let at = |&i: &usize| (u.cells[i].density().at(p - space.spot(i)).max(0.0), i);
+            let density = locale.iter().map(at).map(|(value, _)| value).sum::<f32>() / 3.0;
+            let (_, most) = locale.iter().map(at).max_by(|a, b| a.0.total_cmp(&b.0))?;
+            if density > MATTER { shown(most) } else { None }
         };
         let on_edge = |i: usize| space.sides(i).any(|(_, n)| n.is_none());
         // Where small hexagons would all look the same, the cell is drawn as one.
@@ -367,14 +381,20 @@ impl Field {
                 _ => grid.lies(region, |i| u.is_wall(i), &space),
             };
             let mut regions: HashMap<(i32, i32), Vec<Packet>> = HashMap::new();
-            for p in u.packets() {
+            // Regions at least as large as a cell need no reading: they show whole cells.
+            let whole = self.fields && grid.size.x >= 1.0;
+            for (i, c) in u.cells.iter().enumerate().filter(|_| whole) {
+                let region = grid.square(space.spot(i) - Pos::new(NUDGE, 0.0));
+                regions.entry(region).or_default().extend(&c.cached);
+            }
+            for p in u.packets().filter(|_| !self.fields) {
                 regions.entry(grid.open_square(p.position, lies)).or_default().push(p);
             }
             let (least, most) = space.extent();
             let (first, last) = (grid.square(least), grid.square(most));
             for region in (first.1..=last.1).flat_map(|r| (first.0 - 1..=last.0 + 1).map(move |c| (c, r))) {
                 let center = grid.center(region);
-                let ink = match (regions.get(&region), lies(region)) {
+                let ink = match (regions.get(&region).filter(|all| !all.is_empty()), lies(region)) {
                     (Some(all), _) => ink(all),
                     (None, Lies::Outside) => continue,
                     (None, lies) => {
@@ -382,7 +402,13 @@ impl Field {
                         // A square as large as a cell also shows what is at the middle of its cell.
                         let large = !grid.hexagons && grid.size.x >= 1.0;
                         let middle = || if large { filled(space.spot(cell)) } else { None };
-                        match filled(center).or_else(middle).filter(|_| lies == Lies::Open) {
+                        let by_fields = || drawn.locale(region).and_then(|locale| read(center, locale));
+                        let matter = match self.fields {
+                            true if whole => None,
+                            true => by_fields(),
+                            false => filled(center).or_else(middle),
+                        };
+                        match matter.filter(|_| lies == Lies::Open) {
                             Some(ink) => ink,
                             None if plain[cell] => continue,
                             None if lies == Lies::Wall => WALL,
@@ -407,7 +433,11 @@ impl Field {
                 for (k, all) in sixths.iter().enumerate() {
                     let (sin, cos) = (k as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
                     let middle = space.spot(i) + Pos::new(cos, sin) * (1.0 / 3.0);
-                    let ink = if all.is_empty() { filled(middle) } else { Some(ink(all)) };
+                    let ink = match all.is_empty() {
+                        _ if self.fields => read(middle, &space.locale(middle)),
+                        true => filled(middle),
+                        false => Some(ink(all)),
+                    };
                     if let Some(ink) = ink {
                         overlay::sixth_fill(shapes, px(space.spot(i)), scale * 1.01, k, ink);
                     }
@@ -488,6 +518,7 @@ fn sixth(from: Pos) -> usize {
 /// A grid of squares laid over the play field, apart from its cells. Its rows are as far apart for their width
 /// as the rows of cells are, a little less than square, so that offset ones the size of a cell sit one to a
 /// cell. Offset ones are also where hexagons that size have their centers, in line with the cells.
+#[derive(Clone, Copy, PartialEq)]
 struct Grid {
     size: Vec2,
     offset: bool,
@@ -558,20 +589,19 @@ impl Grid {
     }
 }
 
-/// Hexagons laid over a play field, and the cell that each one's center is in, if any. It stays the same for as
+/// A grid laid over a play field: the cell that each region's center is in, if any, and its locale. It stays the same for as
 /// long as the field has its size, so it is worked out once.
 struct Laid {
     space: Space,
-    per_cell: f32,
     grid: Grid,
     first: (i32, i32),
     columns: i32,
     cells: Vec<Option<usize>>,
+    locales: Vec<Vec<usize>>,
 }
 
 impl Laid {
-    fn new(per_cell: f32, space: Space) -> Laid {
-        let grid = Grid::hexagons(per_cell);
+    fn new(grid: Grid, space: Space) -> Laid {
         let (least, most) = space.extent();
         let (first, last) = (grid.square(least), grid.square(most));
         // One more on each side, since every other row is shifted.
@@ -581,14 +611,16 @@ impl Laid {
             let i = space.region(grid.center(s));
             space.holds(i, grid.center(s)).then_some(i)
         };
-        let cells = all.map(cell).collect();
-        Laid { space, per_cell, first, columns: last.0 - first.0 + 1, cells, grid }
+        let cells = all.clone().map(cell).collect();
+        // Right between two cells, the third is the lower one, where there is more likely matter.
+        let locales = all.map(|s| space.locale(grid.center(s) + Pos::new(0.0, NUDGE))).collect();
+        Laid { space, first, columns: last.0 - first.0 + 1, cells, locales, grid }
     }
 
-    /// Makes `kept` the hexagons that size over `space`, if it isn't already.
-    fn keep(kept: &mut Option<Laid>, per_cell: f32, space: Space) {
-        if kept.as_ref().is_none_or(|l| l.space != space || l.per_cell != per_cell) {
-            *kept = Some(Laid::new(per_cell, space));
+    /// Makes `kept` this grid over `space`, if it isn't already.
+    fn keep(kept: &mut Option<Laid>, grid: Grid, space: Space) {
+        if kept.as_ref().is_none_or(|l| l.space != space || l.grid != grid) {
+            *kept = Some(Laid::new(grid, space));
         }
     }
 
@@ -596,6 +628,11 @@ impl Laid {
         let (c, r) = (c - self.first.0, r - self.first.1);
         let i = (0..self.columns).contains(&c) && r >= 0;
         i.then_some((r * self.columns + c) as usize).filter(|&i| i < self.cells.len())
+    }
+
+    /// The three cells around a region's center.
+    fn locale(&self, region: (i32, i32)) -> Option<&[usize]> {
+        self.index(region).map(|i| self.locales[i].as_slice())
     }
 
     fn lies(&self, hexagon: (i32, i32), u: &Universe) -> Lies {
@@ -606,6 +643,10 @@ impl Laid {
         }
     }
 }
+
+/// The local density from which a place is drawn as matter, where the cells' density fields are drawn. One yellow
+/// packet by itself makes a third of 1 where it is.
+const MATTER: f32 = 0.2;
 
 /// How far a gap between packets reaches, in cells, before it is empty space rather than part of what is packed
 /// around it. In a settled pool, no place is much farther than this from a packet.
@@ -759,7 +800,7 @@ mod tests {
         let block = (0..8).flat_map(|r| (0..8).map(move |c| at(4.0 + 0.5 * c as f32, 6.0 + 0.5 * r as f32)));
         let packets = block.chain([at(20.0, 8.0)]).collect();
         let u = Run::new(&Start { packets, ..start }).universe;
-        let laid = Laid::new(FINE, u.physics.space);
+        let laid = Laid::new(Grid::hexagons(FINE), u.physics.space);
         let body = Body::of(&u, &laid);
         let holds = |x: f32, y: f32| body.at(Pos::new(x, y)).is_some();
         for k in 0..40 {
