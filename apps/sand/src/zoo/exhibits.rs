@@ -43,6 +43,7 @@ pub enum Item {
     Pull,
     Walls,
     Dense,
+    Cone,
     Passing,
     PassingFew,
     Update,
@@ -86,6 +87,9 @@ pub enum Set {
     Friction,
     Dense,
     Transfer,
+    /// How wide a packet's cone is, and how near another is too near.
+    Cone,
+    Room,
     /// The mass of the outlined packet, and of the others.
     Mass,
     Others,
@@ -113,6 +117,16 @@ const DRAG: Dial = d(Set::Drag, "drag", &[("0", 0.0), ("0.005", 0.005), ("0.02",
 const FRICTION: Dial = d(Set::Friction, "friction", &[("0", 0.0), ("0.16", 0.16), ("0.4", 0.4)], 1);
 const LIMITS: &[(&str, f32)] = &[("0.2", 0.2), ("0.3", 0.3), ("0.5", 0.5), ("0.75", 0.75), ("1", 1.0)];
 const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 0);
+const CONE: Dial = d(
+    Set::Cone,
+    "most it spends on turning",
+    &[("0, straight ahead", 0.0), ("1%", 0.011), ("4%", 0.043), ("16%", 0.16)],
+    2,
+);
+const ROOM: Dial = d(Set::Room, "too near another", &[("not checked", 0.0), ("0.1 cells", 0.1), ("0.2 cells", 0.2)], 1);
+/// For the scenes with a cone, where packets stay apart however dense it may get.
+const DENSER: Dial =
+    d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("2", 2.0), ("3", 3.0)], 0);
 const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
 const FIRM: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 1);
 const MASSES: &[(&str, f32)] = &[("1", YELLOW), ("2", CYAN), ("3", GREEN), ("4", PINK), ("5", VIOLET)];
@@ -160,6 +174,8 @@ impl Picked<'_> {
             set(&mut c.drag, Set::Drag);
             set(&mut c.friction, Set::Friction);
             set(&mut c.dense, Set::Dense);
+            set(&mut c.cone, Set::Cone);
+            set(&mut c.room, Set::Room);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
         })
     }
@@ -184,7 +200,9 @@ pub const MENU: &[Exhibit] = &[
             "Every rule at once. What to look for: do they all come to rest, and does each have room of its own? A red ring marks packets that overlap.",
             &[
                 d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
-                DENSE,
+                CONE,
+                ROOM,
+                DENSER,
                 HALT,
                 TRANSFER,
                 d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
@@ -207,7 +225,9 @@ pub const MENU: &[Exhibit] = &[
                 d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 1", YELLOW), ("all mass 5", VIOLET)], 0),
                 d(Set::Rate, "packets a second", &[("1", 1.0), ("2", 2.0), ("5", 5.0), ("10", 10.0), ("20", 20.0)], 2),
                 d(Set::Wide, "source", &[("one point", 0.0), ("a little wide", 0.1), ("a cell wide", 0.5)], 1),
-                DENSE,
+                CONE,
+                ROOM,
+                DENSER,
                 HALT,
                 TRANSFER,
                 GRAVITY,
@@ -376,6 +396,22 @@ pub const MENU: &[Exhibit] = &[
             "",
             "Yellow meets the field that four pink packets make. Where that is too dense (hatched), it can't go farther in and turns away; the way out is always open. A packet's own mass is left out of the density it meets. How dense is too dense is the same for every packet, whatever its mass.",
             &[DENSE, mass(0), others(3), FIRM],
+        )],
+    ),
+    e(
+        FIELDS,
+        "Cone and mask",
+        &[v(
+            Cone,
+            "",
+            "Each packet has a cone of places it could get to next. What turning costs sets how wide it is. Red is what the cells cut out: the walls, anywhere too dense, and right by another packet. In the green the packet picks by chance, near straight ahead first; the ring is where it lands. With all of it red, it goes as far as it can and bounces. Packets are drawn small here.",
+            &[
+                CONE,
+                ROOM,
+                d(Set::Friction, "friction (what turning costs)", &[("0.04", 0.04), ("0.16", 0.16), ("0.4", 0.4)], 1),
+                d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("3", 3.0)], 2),
+                d(Set::Pace, "phases a second", &[("1", 1.0), ("3", 3.0)], 0),
+            ],
         )],
     ),
     e(
@@ -822,6 +858,24 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let mut packets = cluster(&p, middle(&p, 2, 2), on.get(Set::Others));
             packets.push(mark(thrown(on.get(Set::Mass), 0.5, 0.2, 0.026, 0.017)));
             play(p, &packets)
+        }
+        Cone => {
+            // All in one cell, each on its way somewhere, on a field small enough that they keep meeting.
+            let p = still(2, 2).with(|c| c.transfer = true);
+            let c = p.space.spot(middle(&p, 1, 0));
+            let start = |m, x: f32, y: f32, vx, vy| thrown(m, c.x + x, c.y + y, vx, vy);
+            let packets = [
+                start(CYAN, -0.36, 0.02, 0.28, 0.0),
+                start(YELLOW, 0.08, 0.06, -0.05, 0.16),
+                start(GREEN, 0.3, -0.2, -0.16, 0.2),
+                start(PINK, -0.1, -0.4, 0.1, 0.24),
+                start(VIOLET, 0.0, 0.4, 0.05, -0.2),
+            ];
+            let frames = run(p, &packets, 30);
+            let mut s = stage(p, &[], 0);
+            s.notches = vec![""; frames.len()];
+            s.panes[0].frames = frames;
+            Stage { live: true, opens: 0, rate: on.get(Set::Pace), ..s }
         }
         Passing => {
             let p = still(7, 2).with(|c| c.transfer = true);

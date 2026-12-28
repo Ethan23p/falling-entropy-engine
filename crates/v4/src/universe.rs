@@ -118,6 +118,19 @@ impl Universe {
         self.cells[i].feedback_for(&self.neighbours(i), &self.cells[i].cached[n])
     }
 
+    /// The cone of packet `n` of cell `i`, side to side in `rays` ways: where each leads, and whether the
+    /// cells leave it open.
+    pub fn cone(&self, i: usize, n: usize, rays: usize) -> Vec<(Pos, bool)> {
+        let (p, constants) = (&self.cells[i].cached[n], &self.physics.constants);
+        let (feedback, widest) = (self.feedback_for(i, n), p.cone(constants));
+        let ray = |k: usize| {
+            let side = 2.0 * k as f32 / (rays - 1).max(1) as f32 - 1.0;
+            let (leg, open) = p.looks(widest * side, &feedback, constants);
+            (leg.intention + self.physics.space.spot(i), open)
+        };
+        (0..rays).map(ray).collect()
+    }
+
     /// Everything on the play field.
     pub fn map(&self) -> Map {
         Map::of(self)

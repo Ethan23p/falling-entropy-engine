@@ -40,6 +40,9 @@ pub struct Packet {
     /// What its last update came to.
     pub outcome: Outcome,
     pub phase: u32,
+    /// How many others in its cell are the same in every way that counts: what the cell tells two such
+    /// packets apart by, so that they never do the same.
+    pub twin: u32,
     /// For telling packets apart, nothing else.
     pub colour: u32,
 }
@@ -59,6 +62,7 @@ impl Packet {
             bounces: Default::default(),
             outcome,
             phase: 0,
+            twin: 0,
             colour,
         }
     }
@@ -105,7 +109,7 @@ impl Packet {
     }
 
     /// Takes up a push and the energy it gives. Returns what the turning cost.
-    fn turn(&mut self, by: Pos, given: f32, constants: &Constants) -> f32 {
+    pub(crate) fn turn(&mut self, by: Pos, given: f32, constants: &Constants) -> f32 {
         let held = self.held() + given;
         let after = (self.momentum + by).unit() * (2.0 * self.mass * held).sqrt();
         let change = after - self.momentum;
@@ -114,13 +118,28 @@ impl Packet {
         turning
     }
 
-    /// The packet's part of its cell's update. It moves toward its intention until something stops
+    /// How it means to move in a phase. Its impulses change its velocity evenly over it, so that is
+    /// halfway between the velocity it has and the one it would have.
+    pub(crate) fn movement(&self) -> Pos {
+        ((self.momentum + self.impulse * 0.5) * (1.0 / self.mass)).at_most(FARTHEST)
+    }
+
+    /// The packet's part of its cell's update. With a cone, it goes where it picks in what its cells
+    /// leave open. With none, or with all of it cut out, it moves toward its intention until something stops
     /// it, and on along that with the part of its movement not heading into it. What it holds changes
     /// only through what `Outcome` lists.
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
-        let stopped = self.stopped_by(feedback);
-        let met = stopped.first().map_or(self.intention, |c| c.point);
+        let picked = if constants.cone > 0.0 { self.pick(feedback, constants) } else { None };
+        let closed = constants.cone > 0.0 && picked.is_none();
+        let (stopped, mut turning) = match picked {
+            Some((leg, cost)) => {
+                next = leg;
+                (Vec::new(), cost)
+            }
+            None => (self.stopped_by(feedback), 0.0),
+        };
+        let met = stopped.first().map_or(next.intention, |c| c.point);
         let slide = feedback.iter().find_map(|f| f.slide.as_ref()).filter(|_| !stopped.is_empty());
         next.position = slide.map_or(met, |s| s.to);
         let covered = next.position - self.position;
@@ -128,9 +147,10 @@ impl Packet {
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
         // against that. Where it covered nothing they still turn it, but give nothing: at rest what it
         // has left goes into turning, less each phase.
-        let entered = self.impulse.dot(covered).max(-self.held());
+        let entered = self.impulse.dot(covered).max(-next.held());
         let against = covered * -(constants.drag * self.mass);
-        let (given, mut turning) = next.push(self.impulse + against, covered, constants);
+        let (given, cost) = next.push(self.impulse + against, covered, constants);
+        turning += cost;
         let moving = entered - given;
         let arrived = next.momentum;
 
@@ -195,12 +215,20 @@ impl Packet {
         }
 
         next.energy += turning + dropped;
-        next.outcome =
-            Outcome { covered, entered, moving, arrived, pushed, passed: passed.push, exchanged, turning, dropped };
+        next.outcome = Outcome {
+            covered,
+            entered,
+            moving,
+            arrived,
+            pushed,
+            passed: passed.push,
+            exchanged,
+            turning,
+            dropped,
+            closed,
+        };
 
         // Its next intention takes in the impulses, each kind once, however many cells signal it.
-        // They change its velocity evenly over the phase, so it means to go halfway between the
-        // velocity it has and the one it would have.
         next.impulse = Pos::default();
         let all: Vec<&Impulse> = feedback.iter().flat_map(|f| &f.impulses).collect();
         for (n, i) in all.iter().enumerate() {
@@ -208,8 +236,7 @@ impl Packet {
                 next.impulse += i.momentum;
             }
         }
-        let movement = (next.momentum + next.impulse * 0.5) * (1.0 / self.mass);
-        next.intention = next.position + movement.at_most(FARTHEST);
+        next.intention = next.position + next.movement();
         next.phase += 1;
         next
     }
@@ -267,4 +294,6 @@ pub struct Outcome {
     pub turning: f32,
     /// The energy burned by contentment.
     pub dropped: f32,
+    /// Whether its cells left it nowhere to go in its whole cone.
+    pub closed: bool,
 }

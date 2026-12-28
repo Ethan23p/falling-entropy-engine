@@ -53,7 +53,7 @@ fn layers(item: Item) -> Layers {
         CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
-        Regions | Momentum | Floorless | Slant => Layers { held: true, ..PLAIN },
+        Regions | Momentum | Floorless | Slant | Cone => Layers { held: true, ..PLAIN },
         _ => Layers { held: true, fields: true, ..PLAIN },
     }
 }
@@ -441,7 +441,8 @@ impl Zoo {
                 }
             }
         }
-        if self.stage.live {
+        let cones = self.selected == Item::Cone;
+        if self.stage.live && !cones {
             // Where they just were, fading out.
             let pane = self.stage.panes.iter().find(|p| p.offset == w.offset);
             for back in 1..=5 {
@@ -452,7 +453,7 @@ impl Zoo {
             }
         }
         // The subject on top.
-        for p in u.packets().filter(|p| !is_subject(p)).chain(&w.subject) {
+        for p in u.packets().filter(|p| !is_subject(p) && !cones).chain(&w.subject) {
             self.draw_packet(shapes, a, w.offset, p, 1.0);
         }
         if l.velocity {
@@ -551,6 +552,27 @@ impl Zoo {
                     let from = p.position + Pos::new(0.0, 0.3);
                     let to = from + long(p.outcome.passed);
                     overlay::arrow(shapes, a.px(from + w.offset), a.px(to + w.offset), k * 0.035, rgba(DENSITY, fade));
+                }
+            }
+        }
+    }
+
+    /// Every packet's cone, what is cut out of it, and where the packet goes.
+    fn draw_cones(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        const RAYS: usize = 41;
+        let k = a.scale;
+        let at = |q: Pos| a.px(q + w.offset);
+        let frames = &self.stage.panes[0].frames;
+        let u = &frames[self.notch];
+        for (i, placed) in w.u.cells.iter().enumerate() {
+            for (n, p) in placed.cached.iter().enumerate() {
+                for (to, open) in u.cone(i, n, RAYS) {
+                    let ink = if open { rgba(DENSITY, 0.75) } else { rgba(BLOCKED, 0.45) };
+                    overlay::line(shapes, at(p.position), at(to), k * 0.007, ink);
+                }
+                let next = frames.get(self.notch + 1).and_then(|f| f.packets().find(|q| q.colour == p.colour));
+                if let Some(q) = next {
+                    ring(shapes, at(q.position), k * 0.03, rgba(p.colour, 1.0), k * 0.01);
                 }
             }
         }
@@ -754,6 +776,13 @@ impl Zoo {
                 }
                 for p in u.packets() {
                     self.draw_mass(shapes, a, w, p);
+                }
+            }
+            Cone => {
+                self.draw_cones(shapes, a, w);
+                // Small, so as not to cover their cones.
+                for p in u.packets() {
+                    shapes.circle(at(p.position), k * 0.035, rgba(p.colour, 1.0));
                 }
             }
             Pull => {
@@ -1219,6 +1248,24 @@ impl Zoo {
                 };
                 row("my placeholder", text);
             }
+            Cone => {
+                let frames = &self.stage.panes[0].frames;
+                let mut all: Vec<Packet> = u.packets().copied().collect();
+                all.sort_by(|a, b| a.mass.total_cmp(&b.mass));
+                for q in &all {
+                    let next = frames.get(self.notch + 1).and_then(|f| f.packets().find(|p| p.colour == q.colour));
+                    let what = match next.map(|p| p.outcome) {
+                        Some(o) if o.closed => "nowhere open: goes as far as it can",
+                        Some(_) => "picks a way in its cone",
+                        None => "last phase shown",
+                    };
+                    row(name(q), what.into());
+                }
+                if p.constants.cone > 0.0 {
+                    let wide = all.first().map_or(0.0, |q| q.cone(&p.constants)).to_degrees();
+                    row("the cone reaches", format!("{wide:.0} degrees to each side"));
+                }
+            }
             Regions | Density | Modes => {}
             CheckPhases => {
                 row("this cell", format!("phase {}, step {}", cell.phase, cell.step));
@@ -1459,11 +1506,19 @@ mod tests {
             for v in MENU.iter().flat_map(|e| e.views).filter(|v| !v.dials.is_empty()) {
                 scope.spawn(move || {
                     let plain = seen(v.item, &opening(v.item));
+                    // Packets only come that near one another where it may get dense.
+                    let mut dense = opening(v.item);
+                    if let Some(n) = v.dials.iter().position(|d| d.sets == exhibits::Set::Dense) {
+                        dense[n] = v.dials[n].options.len() - 1;
+                    }
+                    let crowded = seen(v.item, &dense);
                     for (n, dial) in v.dials.iter().enumerate() {
+                        let near = dial.sets == exhibits::Set::Room;
+                        let plain = if near { &crowded } else { &plain };
                         let differs = |k: usize| {
-                            let mut picks = opening(v.item);
+                            let mut picks = if near { dense.clone() } else { opening(v.item) };
                             picks[n] = k;
-                            seen(v.item, &picks) != plain
+                            seen(v.item, &picks) != *plain
                         };
                         let any = (0..dial.options.len()).filter(|k| *k != dial.opens).any(differs);
                         assert!(any, "{:?}: {}", v.item, dial.name);
