@@ -38,6 +38,7 @@ pub enum Item {
     Pull,
     Walls,
     Straight,
+    Slate,
     Dense,
     Together,
     Cone,
@@ -84,6 +85,9 @@ pub enum Set {
     Gravity,
     Drag,
     Friction,
+    /// How far each static packet of slate is blurred, and how far apart they are, in cells.
+    Blur,
+    Spacing,
     /// How much larger a share turning costs a heavy packet.
     Heavier,
     Dense,
@@ -194,6 +198,7 @@ impl Picked<'_> {
             set(&mut c.gravity, Set::Gravity);
             set(&mut c.drag, Set::Drag);
             set(&mut c.friction, Set::Friction);
+            set(&mut c.blur, Set::Blur);
             set(&mut c.heavier, Set::Heavier);
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
@@ -452,6 +457,19 @@ pub const MENU: &[Exhibit] = &[
             "",
             "A straight edge at any angle is one more linear gradient in each cell near it, and reaches 1 where the solid starts. The field's four sides are one edge each. The slab is four: a place is in it where all of them are over 1. Packets bounce off at the slant the edge has, whatever the cells do.",
             &[d(Set::Drag, "drag", DRAG.options, 0), d(Set::Friction, "friction", FRICTION.options, 0)],
+        )],
+    ),
+    e(
+        FIELDS,
+        "Slate",
+        &[v(
+            Slate,
+            "",
+            "Slate is packets that nothing moves (the small dots). Each makes its place fully dense, and that is blurred: it fades to nothing a little way off. What they make adds up, and packets bounce off where it is fully dense (shaded). Set the spacing as wide as the blur and the slate gets holes.",
+            &[
+                d(Set::Blur, "blur, in cells", &[("0.125", 0.125), ("0.25", 0.25), ("0.5", 0.5), ("1", 1.0)], 1),
+                d(Set::Spacing, "spacing, in cells", &[("0.125", 0.125), ("0.25", 0.25), ("0.5", 0.5), ("1", 1.0)], 0),
+            ],
         )],
     ),
     e(
@@ -1021,7 +1039,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let p = still(5, 4);
             play(p, &[mark(thrown(CYAN, 0.5, 2.8, 0.016, -0.055))])
         }
-        Straight => {
+        Straight | Slate => {
             let physics = still(8, 7);
             let start = |k: usize| {
                 let (sin, cos) = (0.5 + k as f32 * 1.7).sin_cos();
@@ -1029,7 +1047,17 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
                 thrown(CYAN, x, 0.8 + 0.8 * k as f32, 0.04 * cos, 0.04 * sin)
             };
             let mut u = Universe::new(physics, &(0..5).map(start).collect::<Vec<_>>());
-            u.set_solids(scene::tilted_slab(8, 7));
+            if item == Slate {
+                let (middle, apart) = (Pos::new(3.75, 2.6), on.get(Set::Spacing));
+                let bend = |x: f32, y: f32| middle + Pos::new(x, y);
+                u.lay_slate(&v4::strokes(
+                    &[bend(-2.2, -0.9), bend(-0.8, 0.6), bend(1.0, 0.6), bend(2.2, -0.6)],
+                    0.8,
+                    apart,
+                ));
+            } else {
+                u.set_solids(scene::tilted_slab(8, 7));
+            }
             let mut s = play(physics, &[]);
             s.panes[0].frames = follow(u, PLAYED);
             s

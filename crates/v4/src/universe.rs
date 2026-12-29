@@ -63,13 +63,17 @@ impl Universe {
             changed.iter().flat_map(|&i| std::iter::once(i).chain(space.neighbours(i))).collect();
         around.sort_unstable();
         around.dedup();
-        for i in around {
+        for &i in &around {
             let missing = |n: &Option<usize>| n.is_none_or(|n| self.walls[n]);
             let (open, sides): (Vec<_>, Vec<_>) = space.sides(i).partition(|(_, n)| missing(n));
             let ways = |all: Vec<(Pos, Option<usize>)>| all.into_iter().map(|(way, _)| way).collect::<Vec<_>>();
             self.cells[i] = self.cells[i].with_sides(ways(sides), &ways(open), space.lattice.ways());
         }
-        self.answer_again();
+        // There is no slate where there is no cell.
+        for &i in around.iter().filter(|&&i| self.walls[i]) {
+            self.cells[i].slate.clear();
+        }
+        self.read_slate(around);
     }
 
     /// Takes away every packet that these cells cache, between two phases.
@@ -144,9 +148,71 @@ impl Universe {
         self.answer_again();
     }
 
-    /// Whether `p` is in one of the solids.
+    /// Whether `p` is in one of the solids, or in slate.
     pub fn is_solid(&self, p: Pos) -> bool {
-        self.solids.iter().any(|s| s.depth(p) > 0.0)
+        self.solids.iter().any(|s| s.depth(p) > 0.0) || self.slate_at(p) >= 1.0
+    }
+
+    /// Lays static packets of slate here, between two phases.
+    pub fn lay_slate(&mut self, at: &[Pos]) {
+        let space = self.physics.space;
+        let mut changed = Vec::new();
+        for p in at {
+            let i = space.region(*p);
+            if space.holds(i, *p) && !self.walls[i] {
+                self.cells[i].slate.push(*p - space.spot(i));
+                changed.push(i);
+            }
+        }
+        self.read_slate(changed);
+    }
+
+    /// Takes away the slate in these cells, between two phases.
+    pub fn clear_slate(&mut self, places: impl IntoIterator<Item = usize>) {
+        let mut changed: Vec<usize> = places.into_iter().filter(|&i| !self.cells[i].slate.is_empty()).collect();
+        changed.dedup();
+        for &i in &changed {
+            self.cells[i].slate.clear();
+        }
+        self.read_slate(changed);
+    }
+
+    /// The cells around these read their neighbours' slate again.
+    fn read_slate(&mut self, changed: Vec<usize>) {
+        if changed.is_empty() {
+            return;
+        }
+        let mut around: Vec<usize> =
+            changed.iter().flat_map(|&i| std::iter::once(i).chain(self.physics.space.neighbours(i))).collect();
+        around.sort_unstable();
+        around.dedup();
+        for i in around {
+            self.cells[i] = self.cells[i].with_slate_near(&self.neighbours(i));
+        }
+        self.answer_again();
+    }
+
+    /// Every static packet of slate, positioned on the play field.
+    pub fn slate(&self) -> impl Iterator<Item = Pos> + '_ {
+        let on = |(i, c): (usize, &'_ Cell)| {
+            let spot = self.physics.space.spot(i);
+            c.slate.iter().map(|p| *p + spot).collect::<Vec<_>>()
+        };
+        self.cells.iter().enumerate().flat_map(on)
+    }
+
+    /// Whether there is slate this near `p`, no farther than a cell.
+    pub fn slate_within(&self, p: Pos, far: f32) -> bool {
+        let i = self.physics.space.region(p);
+        let from = p - self.physics.space.spot(i);
+        self.cells[i].slate_near.iter().any(|q| q.distance(from) < far)
+    }
+
+    /// How dense slate makes `p`: solid from 1.
+    pub fn slate_at(&self, p: Pos) -> f32 {
+        let i = self.physics.space.region(p);
+        let (from, blur) = (p - self.physics.space.spot(i), self.physics.constants.blur.max(1e-3));
+        self.cells[i].slate_near.iter().map(|q| (1.0 - q.distance(from) / blur).max(0.0)).sum()
     }
 
     /// Every cell answers its packets again, by the fields it has now.

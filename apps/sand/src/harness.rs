@@ -406,6 +406,9 @@ impl Draw {
         // What is solid, over it: a slab as a wall, and past the field's bounds nothing.
         for (x, y, pixel) in im.enumerate_pixels_mut() {
             let p = self.least + Pos::new(x as f32 - 0.5, y as f32 - 0.5) * (1.0 / self.cell);
+            if u.slate_at(p) >= 1.0 {
+                *pixel = rgba(WALL);
+            }
             if let Some(s) = u.solids().iter().filter(|s| s.depth(p) > 0.0).min_by_key(|s| s.edges.len()) {
                 *pixel = rgba(if s.edges.len() > 1 { WALL } else { BACK });
             }

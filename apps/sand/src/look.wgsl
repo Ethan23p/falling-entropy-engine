@@ -48,6 +48,10 @@ struct Look {
     bounds: u32,
     solid_ink: u32,
     pad0: u32,
+    // Where the steps that slate is read at start, how far apart they are, and how many to a row: 0 for no slate.
+    slate_from: vec2f,
+    slate_step: f32,
+    slate_wide: u32,
 };
 
 struct Cell {
@@ -79,6 +83,8 @@ struct Grain {
 // Edges of solids: the way in, how far along that each lies, and 1 for the last one of a solid. Those that bound
 // the field come first, one to a solid, and then each cell's.
 @group(0) @binding(3) var<storage, read> solid_edges: array<vec4f>;
+// How dense slate makes the field, at even steps over it.
+@group(0) @binding(4) var<storage, read> slate_steps: array<f32>;
 @group(1) @binding(0) var inks: texture_2d<f32>;
 @group(1) @binding(1) var grounds: texture_2d<f32>;
 
@@ -556,6 +562,19 @@ fn sloped(p: vec2f) -> Facet {
     return Facet(vec4f(ink, sum + u * to_a + v * to_b), length(slope));
 }
 
+/// How dense slate makes `p`, between the steps it was worked out at. It is solid from 1.
+fn slate_at(p: vec2f) -> f32 {
+    let at = max((p - look.slate_from) / look.slate_step, vec2f(0.0));
+    let wide = i32(look.slate_wide);
+    let tall = i32(arrayLength(&slate_steps)) / wide;
+    let first = min(vec2i(at), vec2i(wide - 2, tall - 2));
+    let part = clamp(at - vec2f(first), vec2f(0.0), vec2f(1.0));
+    let k = first.y * wide + first.x;
+    let above = mix(slate_steps[k], slate_steps[k + 1], part.x);
+    let below = mix(slate_steps[k + wide], slate_steps[k + wide + 1], part.x);
+    return mix(above, below, part.y);
+}
+
 /// Solids over what is drawn so far, their edges smoothed over a pixel: those of the cell at `c`, and what bounds
 /// the field over all of it.
 fn with_solids(color: vec3f, p: vec2f, c: vec2i, pixel: f32) -> vec3f {
@@ -575,6 +594,17 @@ fn with_solids(color: vec3f, p: vec2f, c: vec2i, pixel: f32) -> vec3f {
         }
         // Half a pixel wider, so that pieces that meet are drawn without a line between them.
         out = solid_over(out, look.solid_ink, deepest + 0.5 * pixel, pixel);
+    }
+    if look.slate_wide > 0u && exists(c) {
+        let here = slate_at(p);
+        if here > 0.0 {
+            // How fast it changes here says how wide a pixel is in it.
+            let by = 0.5 * look.slate_step;
+            let across = slate_at(p + vec2f(by, 0.0)) - slate_at(p - vec2f(by, 0.0));
+            let down = slate_at(p + vec2f(0.0, by)) - slate_at(p - vec2f(0.0, by));
+            let rises = max(length(vec2f(across, down)) / (2.0 * by), 1.0);
+            out = solid_over(out, look.solid_ink, (here - 1.0) / rises, pixel);
+        }
     }
     var past = -1e9;
     for (var e = 0u; e < look.bounds; e++) {

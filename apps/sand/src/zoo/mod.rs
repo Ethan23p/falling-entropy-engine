@@ -422,6 +422,8 @@ impl Zoo {
                 overlay::line(shapes, at(middle - along), at(middle + along), k * 0.035, rgba(MUTED, 0.9));
             }
         }
+        // Its slate: shaded where it is fully dense, and the packets that make it.
+        self.draw_slate(shapes, u, &at, k);
         // Any solid laid over it.
         let (least, most) = u.physics.space.extent();
         for (from, to) in u.solids.iter().flat_map(|s| s.sides(least, most)) {
@@ -535,6 +537,30 @@ impl Zoo {
         }
     }
 
+    /// Slate, shaded where it is fully dense, and the static packets that make it.
+    fn draw_slate(&self, shapes: &mut Shapes, u: &v4::Map, at: &impl Fn(Pos) -> Vec2, k: f32) {
+        if u.slate.is_empty() {
+            return;
+        }
+        const STEP: f32 = 0.08;
+        let (least, most) = u.physics.space.extent();
+        let blur = u.physics.constants.blur;
+        let (wide, tall) = (((most.x - least.x) / STEP) as usize, ((most.y - least.y) / STEP) as usize);
+        for y in 0..tall {
+            for x in 0..wide {
+                let p = least + Pos::new(x as f32 + 0.5, y as f32 + 0.5) * STEP;
+                let dense: f32 = u.slate.iter().map(|q| (1.0 - q.distance(p) / blur).max(0.0)).sum();
+                if dense > 0.0 {
+                    let shade = if dense >= 1.0 { 0.7 } else { 0.3 * dense };
+                    shapes.circle(at(p), k * STEP * 0.6, rgba(crate::field::SLATE, shade));
+                }
+            }
+        }
+        for p in &u.slate {
+            shapes.circle(at(*p), k * 0.02, rgba(MUTED, 0.9));
+        }
+    }
+
     /// Where the packet was last stopped, for a while after, fading out.
     fn draw_stopped(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         const LASTS: usize = 24;
@@ -639,7 +665,7 @@ impl Zoo {
     /// An impulse as it is laid over a cone: a linear gradient, fuller the less it costs to go there.
     fn draw_overlay(&self, shapes: &mut Shapes, a: &Areas, center: Vec2, impulse: Pos) {
         const FAR: f32 = 0.5;
-        const STEP: f32 = 0.05;
+        const STEP: f32 = 0.08;
         if impulse == Pos::default() {
             return;
         }
@@ -858,7 +884,7 @@ impl Zoo {
                     overlay::arrow(shapes, at(p.position), at(to), k * 0.04, rgba(VELOCITY, 1.0));
                 }
             }
-            Walls | Straight => self.draw_stopped(shapes, a, w),
+            Walls | Straight | Slate => self.draw_stopped(shapes, a, w),
             Passing | PassingFew => self.draw_passing(shapes, a, w),
             Cradle => {
                 for p in u.packets() {
@@ -1354,7 +1380,7 @@ impl Zoo {
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
-            Walls | Straight => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
+            Walls | Straight | Slate => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
             Pull => {
                 row(
                     "my placeholder",

@@ -29,6 +29,7 @@ mod overlap;
 mod packet;
 mod physics;
 mod pos;
+mod slate;
 mod solid;
 mod universe;
 
@@ -40,5 +41,6 @@ pub use overlap::{Overlap, overlaps};
 pub use packet::{Bounce, Impact, Locale, Outcome, Packet};
 pub use physics::{Constants, Lattice, Physics, ROW, Space};
 pub use pos::Pos;
+pub use slate::{dot, strokes};
 pub use solid::Solid;
 pub use universe::Universe;
