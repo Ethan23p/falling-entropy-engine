@@ -209,6 +209,9 @@ pub struct Constants {
     /// How near another packet is too near: a cell knows exactly where its packets are and mean to be, and
     /// refuses the way nearer than this. At 0 it doesn't look.
     pub room: f32,
+    /// How far slate is blurred, in cells: a static packet of slate makes 1 where it is, and that falls to 0 this far
+    /// away. What several make adds up.
+    pub blur: f32,
     /// The dead zone, per unit of mass: a packet slower than this comes to rest. Off for now, at 0.
     pub contentment: f32,
     /// Whether a density field passes on what bounces off it to the packets making it. If not, it
@@ -233,6 +236,7 @@ impl Physics {
             heavier: 0.0,
             turn: 0.02,
             room: 0.1,
+            blur: 0.25,
             contentment: 0.0,
             transfer: false,
             one_to_a_spot: false,

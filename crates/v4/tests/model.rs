@@ -897,3 +897,74 @@ fn solids_a_round_bowl_of_many_pieces_lets_nothing_through() {
         }
     }
 }
+
+/// Constants that packets slide easily with.
+fn loose(columns: usize, rows: usize) -> Physics {
+    Physics::new(columns, rows)
+        .with(|c| (c.transfer, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.004, 2.0))
+}
+
+#[test]
+fn slate_blurred_static_packets_let_nothing_through() {
+    let middle = Pos::new(7.7, 5.8);
+    for turned in 0..6 {
+        let round = |k: usize| {
+            let (sin, cos) = ((k as f32 + 0.13 * turned as f32) / 30.0 * std::f32::consts::TAU).sin_cos();
+            middle + Pos::new(cos, sin) * 4.0
+        };
+        let mut u = Universe::new(loose(16, 14), &[]);
+        u.lay_slate(&v4::strokes(&(0..32).map(round).collect::<Vec<_>>(), 0.8, 0.125));
+        for k in 0..60 {
+            let at = Pos::new(5.2 + 0.55 * (k % 10) as f32, 3.2 + 0.7 * (k / 10) as f32);
+            if at.distance(middle) < 3.2 {
+                u.pour(&packet(1.0 + (k % 5) as f32, at.x, at.y, 0.3 * (k as f32).cos(), 0.3 * (k as f32).sin()));
+            }
+        }
+        for phase in 0..800 {
+            u.advance();
+            for p in u.packets() {
+                let dense = u.slate_at(p.position);
+                assert!(dense < 1.01 && p.position.distance(middle) < 3.7, "{turned}: {dense} in phase {phase}: {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn slate_is_as_smooth_as_a_straight_slab() {
+    let slide = |degrees: f32, slate: bool| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (from, way, up) = (Pos::new(3.0, 5.0), Pos::new(cos, sin), Pos::new(sin, -cos));
+        let mut u = Universe::new(loose(26, 24), &[]);
+        if slate {
+            u.lay_slate(&v4::strokes(&[from, from + way * 20.0], 1.0, 0.125));
+        } else {
+            u.set_solids(vec![Solid::slab(from, from + way * 20.0, 1.0)]);
+        }
+        let at = from + way * 2.0 + up * 1.6;
+        u.pour(&packet(2.0, at.x, at.y, 0.0, 0.0));
+        let down = |u: &Universe| (u.packets().next().expect("the packet").position - from).dot(way) > 17.0;
+        (0..900).find(|_| {
+            u.advance();
+            down(&u)
+        })
+    };
+    for degrees in [15.0, 22.0, 31.0, 40.0] {
+        let (slate, slab) = (slide(degrees, true), slide(degrees, false));
+        let (slate, slab) = (slate.expect("it slides down slate"), slab.expect("it slides down a slab"));
+        assert!((slate as f32) < slab as f32 * 1.25, "{degrees}: {slate} phases on slate, {slab} on a slab");
+    }
+}
+
+#[test]
+fn slate_a_cell_only_reads_its_neighbours_slate() {
+    let mut u = Universe::new(loose(9, 9), &[]);
+    let middle = u.physics.space.region(Pos::new(4.0, 3.5));
+    u.lay_slate(&[u.physics.space.spot(middle)]);
+    let near: Vec<usize> = u.physics.space.neighbours(middle).chain([middle]).collect();
+    for (i, c) in u.cells.iter().enumerate() {
+        assert_eq!(c.slate_near.len(), near.contains(&i) as usize, "{i}");
+    }
+    u.clear_slate([middle]);
+    assert!(u.slate().next().is_none() && u.cells.iter().all(|c| c.slate_near.is_empty()));
+}

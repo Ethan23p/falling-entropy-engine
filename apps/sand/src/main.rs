@@ -64,6 +64,7 @@ pub struct Config {
     pub rows: f32,
     pub slab: f32,
     pub slate: f32,
+    pub grain: f32,
     pub debug: bool,
 }
 
@@ -85,6 +86,7 @@ impl Default for Config {
             rows: scene::SANDBOX.rows as f32,
             slab: 1.0,
             slate: 1.0,
+            grain: scene::GRAIN,
             debug: false,
         }
     }
@@ -108,6 +110,7 @@ impl Config {
             },
             slab: self.slab,
             slate: self.slate,
+            grain: self.grain,
             motion: self.motion == 1,
             flow: self.flow,
             glow: self.glow,
@@ -185,6 +188,7 @@ impl Tunable for Config {
             .float("dense", "Too dense over", "", 0.001..=100.0, 0.001, |c| &mut c.constants.dense).about("How dense a place gets before no packet can go farther in. Low piles up airy, high packs tight.")
             .float("turn", "Capacity to turn", "cells/phase", 0.0..=1.0, 0.001, |c| &mut c.constants.turn).about("How far a packet may stray from straight ahead by chance each phase. At 0 there is no chance.")
             .float("room", "Room to a packet", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.room).about("How near a packet may get to where another one is or means to be. At 0 cells don't look.")
+            .float("blur", "Slate blur", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.blur).about("How far each static packet of slate is blurred. It is fully dense at the packet and fades to nothing this far away.")
             .float("contentment", "Contentment", "", 0.0..=0.1, 0.0001, |c| &mut c.constants.contentment).about("Slower than this, a packet comes to rest. Off at 0, as it is for now.")
             .toggle("transfer", "Pass momentum on", |c| &mut c.constants.transfer).about("What bounces off a density field pushes the packets that make it. Off, fields stand as firm as a wall.");
         s.group("Simulation: speed").about("How fast time goes. The physics stays the same.").float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate).about("How often the whole field updates at 1x. Very high rates may be more than your device can keep up with.");
@@ -204,6 +208,8 @@ impl Tunable for Config {
             .about("How far from your finger they can land.")
             .float("slate", "Slate width", "cells", 0.05..=10.0, 0.05, |c| &mut c.slate)
             .about("How wide the Slate brush paints. Through slate thinner than a cell, packets feel the density on the other side.")
+            .float("grain", "Slate spacing", "cells", 0.05..=1.0, 0.005, |c| &mut c.grain)
+            .about("How far apart the brush lays slate packets. Farther than the blur, slate gets holes that packets slip through.")
             .float("slab", "Slab thickness", "cells", 0.05..=10.0, 0.05, |c| &mut c.slab)
             .about("How thick the Slab tool lays its one straight piece of slate.");
         s.group("Debug")

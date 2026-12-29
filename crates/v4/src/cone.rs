@@ -4,6 +4,8 @@
 //! odds. The packet has the final say: it picks by chance. A place past the end of the mask is one it
 //! may well pick, and then it runs into what is there. Tipping the odds costs nothing and pushes nothing.
 
+use std::sync::Arc;
+
 use crate::cell::{Constraint, Obstruction, boundary, first_met, first_too_dense, inside};
 use crate::packet::FARTHEST;
 use crate::{Body, Constants, Feedback, Field, Impulse, Packet, Pos, Solid};
@@ -22,6 +24,8 @@ pub struct Mask {
     pub edges: Vec<Field>,
     /// The solids near it.
     pub solids: Vec<Solid>,
+    /// The slate in its region and its neighbours', to a packet it caches.
+    pub slate: Arc<[Pos]>,
     /// Its density field, with the packet's own mass left out.
     pub density: Field,
     /// Where each of the other packets in its region is, and where it means to be.
@@ -75,19 +79,46 @@ fn end_of(
     constants: &Constants,
     holds: impl Fn(&Constraint) -> bool,
 ) -> Vec<Constraint> {
-    let fields: Vec<(Pos, Field)> = masks.iter().map(|m| (m.by, m.density)).collect();
+    let fields: Vec<(Option<Pos>, Field)> = masks.iter().map(|m| (Some(m.by), m.density)).collect();
+    let slate: Vec<(Option<Pos>, Field)> = slate_by(leg, masks, constants).map(|f| (None, f)).collect();
     let others = masks.iter().flat_map(|m| m.others.iter().map(|(is, will)| (m.by, *is, *will)));
     let mut all: Vec<Constraint> = masks.iter().flat_map(|m| m.ends(leg)).collect();
     all.extend(too_near(others, leg, constants.room));
     all.extend(first_too_dense(&fields, leg, constants.dense));
+    all.extend(first_too_dense(&slate, leg, constants.dense));
     first_met(all.into_iter().filter(holds))
+}
+
+/// How dense slate makes a place: 1 at each slate packet, falling to 0 a blur away from it, and added up. As the
+/// density fields count, where three of them are averaged and `Constants::dense` is too dense.
+fn blurred(p: Pos, constants: &Constants) -> Field {
+    let value = 3.0 * constants.dense;
+    Field { value, slope: value / constants.blur.max(1e-3), origin: p, ..Field::local_density([]) }
+}
+
+/// The slate whose blur `leg` could pass through.
+fn slate_by(leg: &Packet, masks: &[&Mask], constants: &Constants) -> impl Iterator<Item = Field> {
+    let path = leg.intention - leg.position;
+    let far = path.dot(path).max(1e-12);
+    let near = move |p: &Pos| {
+        let to = *p - leg.position;
+        let off = to - path * (to.dot(path) / far).clamp(0.0, 1.0);
+        off.dot(off) < constants.blur * constants.blur
+    };
+    let all = masks.iter().flat_map(|m| m.slate.iter().map(|p| *p + m.by));
+    all.filter(near).map(|p| blurred(p, constants))
 }
 
 /// What the density laid over the masks leaves of the odds of going to `p`. It is one gradient: the denser,
 /// the more opaque, until it saturates to 1 at `Constants::dense`, well before the fields' origins. That is
 /// where the mask ends, so a place past it isn't less likely: the packet runs into what is there.
 fn thinned(from: Pos, p: Pos, masks: &[&Mask], constants: &Constants) -> f32 {
-    let clear = |p: Pos| 1.0 - masks.iter().map(|m| m.density.at(p).max(0.0)).sum::<f32>() / 3.0 / constants.dense;
+    let slate = |p: Pos| {
+        let all = masks.iter().flat_map(|m| m.slate.iter().map(|q| p.distance(*q + m.by)));
+        all.map(|far| (1.0 - far / constants.blur.max(1e-3)).max(0.0)).sum::<f32>()
+    };
+    let cells = |p: Pos| masks.iter().map(|m| m.density.at(p).max(0.0)).sum::<f32>() / 3.0 / constants.dense;
+    let clear = |p: Pos| 1.0 - cells(p) - slate(p);
     let (here, there) = (clear(from), clear(p));
     if there <= 0.0 || there >= here { 1.0 } else { there / here }
 }
@@ -286,7 +317,7 @@ mod tests {
                 let origin = Pos::new(r() * 2.0 - 1.0, r() * 2.0 - 1.0);
                 (origin, Field { value, slope: value, origin, ..Field::local_density([]) })
             };
-            let known = [field(&mut r), field(&mut r), field(&mut r)];
+            let known = [0, 1, 2].map(|_| field(&mut r)).map(|(way, f)| (Some(way), f));
             let from = Pos::new(r() * 3.0 - 1.5, r() * 3.0 - 1.5);
             let way = Pos::new(r() - 0.5, r() - 0.5).unit() * 0.57;
             let limit = 0.4 + r();

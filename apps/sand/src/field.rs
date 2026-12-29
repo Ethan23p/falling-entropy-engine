@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
-use v4::{Constants, Packet, Physics, Pos, Solid};
+use v4::{Constants, Packet, Physics, Pos, Solid, Universe};
 
-use crate::look::{Inks, Look, Picture};
+use crate::look::{Inks, Look, Picture, SlateMask};
 use crate::matter;
 use crate::overlay;
 use crate::scene::{self, Run, Sandbox, Scene, Start};
@@ -40,7 +40,7 @@ pub enum Brush {
     /// Pours packets of this mass.
     Matter(f32),
     Wall,
-    /// Paints slate along the touch, with smooth sides.
+    /// Paints slate along the touch: static packets, in rows that follow it, so that its sides are smooth.
     Slate,
     /// Lays one straight slab of slate from where a touch starts to where it is.
     Slab,
@@ -112,27 +112,25 @@ pub struct Settings {
     pub flow: bool,
     /// The sandbox's size and shape. It takes them on when it starts, or while it is empty.
     pub sandbox: Sandbox,
-    /// How thick a slab is laid and how wide slate is painted, in cells.
+    /// How thick a slab is laid, how wide slate is painted and how far apart its packets are, in cells.
     pub slab: f32,
     pub slate: f32,
+    pub grain: f32,
     /// How strong the light of what cells passed on is, and the share of it left a phase later.
     pub glow: f32,
     pub fades: f32,
 }
 
-/// A touch bringing slate: the straight piece it is on, and what of it is on the field.
+/// A touch bringing slate: where it started, and how far it has painted, which trails a little behind the touch so
+/// that the rows it lays follow its way, not its trembling.
 struct Laying {
     start: Pos,
-    /// Where the touch has been since it started this piece.
-    been: Vec<Pos>,
+    last: Pos,
     laid: Option<Solid>,
 }
 
-impl Laying {
-    fn at(start: Pos) -> Laying {
-        Laying { start, been: vec![start], laid: None }
-    }
-}
+/// How far that is, in cells.
+const TRAILS: f32 = 0.35;
 
 pub struct Field {
     pub source: Source,
@@ -163,6 +161,8 @@ pub struct Field {
     added: u32,
     /// Where the field sits on screen: its origin, and pixels per cell.
     place: (Vec2, f32),
+    /// Its slate as last drawn.
+    slate: SlateMask,
     /// The field as last drawn, for the GPU.
     pub picture: Picture,
 }
@@ -186,6 +186,7 @@ impl Default for Field {
             due: 1.0,
             added: 0,
             place: (Vec2::ZERO, 1.0),
+            slate: SlateMask::default(),
             picture: Picture::default(),
         }
     }
@@ -236,6 +237,7 @@ impl Field {
             physics: u.physics,
             walls: (0..u.cells.len()).filter(|&i| u.is_wall(i)).collect(),
             solids: u.solids().to_vec(),
+            slate: u.slate().collect(),
             packets: u.packets().collect(),
             sources: Vec::new(),
         })
@@ -249,6 +251,7 @@ impl Field {
                 let u = &r.universe;
                 self.sandbox != settings.sandbox
                     && (0..u.cells.len()).all(|i| u.cells[i].cached.is_empty() && !u.is_wall(i))
+                    && u.slate().next().is_none()
             });
         if self.run.is_none() || over || empty {
             let (own, run) = self.source.run(&settings.constants, settings.sandbox);
@@ -305,27 +308,46 @@ impl Field {
                 }
                 continue;
             }
-            if matches!(brush, Brush::Slate | Brush::Slab) {
-                let to = Pos::new(to.x, to.y);
-                let fresh = !self.laying.contains_key(id);
-                let laying = self.laying.entry(*id).or_insert_with(|| Laying::at(to));
-                if !fresh && from.distance(Vec2::new(to.x, to.y)) < 1e-3 {
-                    continue;
+            let to = Pos::new(to.x, to.y);
+            if brush == Brush::Slate {
+                let u = &mut run.universe;
+                let apart = settings.grain.max(0.02);
+                let wide = settings.slate.max(0.0);
+                let mut new = Vec::new();
+                let laying = self.laying.entry(*id).or_insert_with(|| {
+                    new = v4::dot(to, wide, apart);
+                    Laying { start: to, last: to, laid: None }
+                });
+                let gone = self.let_go.contains(id);
+                let end = if gone { apart } else { TRAILS };
+                while laying.last.distance(to) > end {
+                    let way = (to - laying.last).unit();
+                    let next = laying.last + way * apart;
+                    new.extend(v4::strokes(&[next, next + way * 1e-3], wide, apart));
+                    laying.last = next;
                 }
-                let packets: Vec<Pos> = run.universe.packets().map(|p| p.position).collect();
-                let mut solids = run.universe.solids().to_vec();
-                if brush == Brush::Slate {
-                    // In short steps, so that it comes right up to a packet before it stops.
-                    let steps = (from.distance(Vec2::new(to.x, to.y)) * 4.0).ceil().max(1.0) as usize;
-                    for k in 1..=steps {
-                        stroke(laying, along(k as f32 / steps as f32), settings.slate, &packets, &mut solids);
-                    }
-                } else if laying.start.distance(to) >= 0.3 {
-                    lay(laying, Solid::slab(laying.start, to, settings.slab), &packets, &mut solids);
+                if gone && laying.start.distance(laying.last) > apart {
+                    new.extend(v4::dot(laying.last, wide, apart));
                 }
-                run.universe.set_solids(solids);
+                lay_slate(u, new, apart);
                 continue;
             }
+            if brush == Brush::Slab {
+                let fresh = !self.laying.contains_key(id);
+                let laying = self.laying.entry(*id).or_insert(Laying { start: to, last: to, laid: None });
+                if !fresh && laying.last.distance(to) < 1e-3 {
+                    continue;
+                }
+                laying.last = to;
+                if laying.start.distance(to) >= 0.3 {
+                    let packets: Vec<Pos> = run.universe.packets().map(|p| p.position).collect();
+                    let mut solids = run.universe.solids().to_vec();
+                    lay(laying, Solid::slab(laying.start, to, settings.slab), &packets, &mut solids);
+                    run.universe.set_solids(solids);
+                }
+                continue;
+            }
+            let to = Vec2::new(to.x, to.y);
             let steps = ((to - from).length() * 3.0).ceil() as usize;
             let touched = (0..=steps).map(|k| along(k as f32 / steps.max(1) as f32));
             let mut cells: Vec<usize> =
@@ -339,6 +361,7 @@ impl Field {
         }
         for id in self.let_go.drain(..) {
             self.held.remove(&id);
+            self.laying.remove(&id);
         }
     }
 
@@ -377,7 +400,8 @@ impl Field {
         };
         let grain = |p: &Packet| if settings.motion { hot(p.velocity().length()) } else { p.colour };
         let inks = Inks { environment: ENVIRONMENT, lattice: DOT, edge: EDGE, solid: SLATE };
-        self.picture = Picture::of(u, &settings.look, self.place, inks, ground, ink, grain);
+        self.slate.follow(u);
+        self.picture = Picture::of((u, &self.slate), &settings.look, self.place, inks, ground, ink, grain);
         if settings.flow {
             for (i, (_, way)) in self.passed.iter().enumerate().filter(|(_, (_, way))| way.length() > 0.02) {
                 let half = way.unit() * (0.38 * way.length() / (way.length() + 0.15));
@@ -415,42 +439,38 @@ impl Field {
 }
 
 /// Puts `solid` on the field for this touch, in place of what it had there. It is never laid over a packet: then
-/// what there was stays. Returns whether it is there now.
-fn lay(laying: &mut Laying, solid: Solid, packets: &[Pos], solids: &mut Vec<Solid>) -> bool {
+/// what there was stays.
+fn lay(laying: &mut Laying, solid: Solid, packets: &[Pos], solids: &mut Vec<Solid>) {
     if packets.iter().any(|p| solid.depth(*p) > -1e-3) {
-        return false;
+        return;
     }
     solids.retain(|s| Some(s) != laying.laid.as_ref() && !solid.covers(s));
     if solids.iter().any(|s| s.covers(&solid)) {
-        // It is all slate already.
+        // It is all slab already.
         laying.laid = None;
     } else {
         solids.push(solid.clone());
         laying.laid = Some(solid);
     }
-    true
 }
 
-/// How far a painted stroke may be from where the touch went, in cells.
-const STRAY: f32 = 0.06;
-
-/// Paints slate on to `to`. As long as the touch goes straight it is one long piece; where it bends, the next one
-/// starts. So a stroke has smooth sides, and takes few pieces.
-fn stroke(laying: &mut Laying, to: Pos, wide: f32, packets: &[Pos], solids: &mut Vec<Solid>) {
-    let way = to - laying.start;
-    let off = |p: &Pos| {
-        let t = ((*p - laying.start).dot(way) / way.dot(way).max(1e-9)).clamp(0.0, 1.0);
-        p.distance(laying.start + way * t)
-    };
-    let last = laying.been[laying.been.len() - 1];
-    if laying.been.iter().any(|p| off(p) > STRAY) {
-        *laying = Laying::at(last);
+/// Lays static packets of slate, except where there already is some that near, and where their blur would reach a
+/// packet that moves.
+fn lay_slate(u: &mut Universe, new: Vec<Pos>, apart: f32) {
+    if new.is_empty() {
+        return;
     }
-    if lay(laying, Solid::stroke(laying.start, to, wide), packets, solids) {
-        laying.been.push(to);
-    } else {
-        *laying = Laying::at(to);
+    let blur = u.physics.constants.blur;
+    let mut packets: Vec<Pos> = u.packets().map(|p| p.position).collect();
+    packets.retain(|p| new.iter().any(|n| n.distance(*p) < blur));
+    let mut laid: Vec<Pos> = Vec::new();
+    for p in new {
+        let near = |q: &Pos| q.distance(p) < apart * 0.6;
+        if !laid.iter().any(near) && !u.slate_within(p, apart * 0.6) && !packets.iter().any(|q| q.distance(p) < blur) {
+            laid.push(p);
+        }
     }
+    u.lay_slate(&laid);
 }
 
 /// The config's constants, except where the source came with a value of its own: one that differs from what
@@ -466,6 +486,7 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         heavier: pick(own.heavier, usual.heavier, tuned.heavier),
         turn: pick(own.turn, usual.turn, tuned.turn),
         room: pick(own.room, usual.room, tuned.room),
+        blur: pick(own.blur, usual.blur, tuned.blur),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
         contentment: pick(own.contentment, usual.contentment, tuned.contentment),
         ..*own
@@ -506,6 +527,8 @@ mod tests {
             ("turning", |c| c.turn = 1.0),
             ("no room", |c| c.room = 0.0),
             ("roomy", |c| c.room = 1.0),
+            ("sharp", |c| c.blur = 0.0),
+            ("blurry", |c| c.blur = 1.0),
             ("content", |c| c.contentment = 0.1),
             ("no transfer", |c| c.transfer = false),
             ("wild", |c| (c.gravity, c.drag, c.friction, c.turn) = (0.5, 0.0, 0.0, 1.0)),

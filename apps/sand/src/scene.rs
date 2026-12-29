@@ -17,6 +17,8 @@ pub struct Start {
     /// The cells that are missing.
     pub walls: Vec<usize>,
     pub solids: Vec<Solid>,
+    /// Its static packets of slate.
+    pub slate: Vec<Pos>,
     pub packets: Vec<Packet>,
     pub sources: Vec<Source>,
 }
@@ -45,6 +47,8 @@ pub struct Scene {
     pub map: &'static [&'static str],
     /// What it has with straight edges.
     pub solids: fn() -> Vec<Solid>,
+    /// Its slate, static packets that the cells blur into one mask: `v4::strokes` lays them along a line.
+    pub slate: fn() -> Vec<Pos>,
     pub pours: Option<Source>,
     pub tune: fn(&mut Constants),
     /// Phases for the packets to come to rest in before the scene starts.
@@ -109,6 +113,7 @@ pub fn sandbox_of(of: Sandbox) -> Start {
         physics: physics(space.0, space.1),
         walls: Vec::new(),
         solids,
+        slate: Vec::new(),
         packets: Vec::new(),
         sources: Vec::new(),
     }
@@ -186,6 +191,9 @@ pub fn tilted_slab(columns: usize, rows: usize) -> Vec<Solid> {
 
 /// No straight edges: a scene of cells and walls alone.
 const AS_CELLS: fn() -> Vec<Solid> = Vec::new;
+const NO_SLATE: fn() -> Vec<Pos> = Vec::new;
+/// How far apart static packets of slate are laid, in cells: half as far as each is blurred.
+pub const GRAIN: f32 = 0.125;
 
 const fn pour(mass: f32, every: u32, most: u32, speed: f32) -> Option<Source> {
     Some(Source { mass, at: Pos::new(0.0, 0.0), every, after: 0, most, speed })
@@ -218,6 +226,7 @@ pub const ALL: &[Scene] = &[
             "........................",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: pour(0.0, 12, 80, 0.05),
         tune: AS_IS,
         settle: 0,
@@ -253,6 +262,7 @@ pub const ALL: &[Scene] = &[
             "111111111111",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: pour(VIOLET, 12, 40, 0.05),
         tune: AS_IS,
         settle: 240,
@@ -286,6 +296,7 @@ pub const ALL: &[Scene] = &[
             "111111111111111111111111",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -316,6 +327,7 @@ pub const ALL: &[Scene] = &[
             "........................",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -349,6 +361,7 @@ pub const ALL: &[Scene] = &[
             "........................",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -379,6 +392,7 @@ pub const ALL: &[Scene] = &[
             "..........##############",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: pour(YELLOW, 10, 120, 0.05),
         tune: AS_IS,
         settle: 0,
@@ -405,6 +419,7 @@ pub const ALL: &[Scene] = &[
             "1111111.................",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -440,6 +455,7 @@ pub const ALL: &[Scene] = &[
             "........................",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -471,6 +487,7 @@ pub const ALL: &[Scene] = &[
             "11111111111111111111111111",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: pour(VIOLET, 15, 40, 0.1),
         tune: AS_IS,
         settle: 240,
@@ -496,6 +513,7 @@ pub const ALL: &[Scene] = &[
             "................",
         ],
         solids: AS_CELLS,
+        slate: NO_SLATE,
         pours: None,
         tune: |c| (c.gravity, c.drag, c.friction, c.heavier) = (0.0, 0.0, 0.0, 0.0),
         settle: 0,
@@ -539,6 +557,7 @@ pub const ALL: &[Scene] = &[
             all.push(Solid::slab(Pos::new(4.0, 9.5), Pos::new(12.5, 12.5), 1.0));
             all
         },
+        slate: NO_SLATE,
         pours: pour(0.0, 10, 90, 0.05),
         tune: AS_IS,
         settle: 0,
@@ -548,7 +567,7 @@ pub const ALL: &[Scene] = &[
     },
     Scene {
         name: "Bowl",
-        intent: "Bowl: five masses poured into a smooth, round bowl of slate.",
+        intent: "Bowl: five masses poured into a smooth, round bowl of slate, which is static packets blurred together.",
         expect: &[
             "they roll down its sides and rock back and forth, with nothing to catch on",
             "the pile comes to rest in the middle, and nothing gets through",
@@ -575,18 +594,17 @@ pub const ALL: &[Scene] = &[
             "..........................",
             "..........................",
         ],
-        solids: || {
+        solids: || around(&straight(26, 20)),
+        slate: || {
             let round = |k: usize| {
                 let (sin, cos) = (k as f32 / 24.0 * std::f32::consts::PI).sin_cos();
                 Pos::new(12.7 + 10.0 * cos, 4.0 + 10.0 * sin)
             };
-            let mut all = around(&straight(26, 20));
             // Its sides go up to the top, so that the only way out would be through it.
             let mut through: Vec<Pos> = (0..25).map(round).collect();
             through.insert(0, Pos::new(22.7, -1.0));
             through.push(Pos::new(2.7, -1.0));
-            all.extend(Solid::strokes(&through, 1.0));
-            all
+            v4::strokes(&through, 1.0, GRAIN)
         },
         pours: pour(0.0, 8, 100, 0.05),
         tune: AS_IS,
@@ -631,6 +649,7 @@ pub const ALL: &[Scene] = &[
             "..........................",
         ],
         solids: || Sandbox { columns: 23, rows: 27, outline: BOLT }.lay_out().1,
+        slate: NO_SLATE,
         pours: pour(0.0, 6, 200, 0.05),
         tune: AS_IS,
         settle: 0,
@@ -649,6 +668,7 @@ impl Scene {
             physics,
             walls: Vec::new(),
             solids: (self.solids)(),
+            slate: (self.slate)(),
             packets: Vec::new(),
             sources: Vec::new(),
         };
@@ -731,6 +751,7 @@ impl Run {
         let mut universe = Universe::new(start.physics, &[]);
         universe.set_walls(start.walls.iter().map(|&i| (i, true)));
         universe.set_solids(start.solids.clone());
+        universe.lay_slate(&start.slate);
         let mut run = Run {
             universe,
             sources: start.sources.clone(),
@@ -757,12 +778,13 @@ impl Run {
         self.universe.pour(p);
     }
 
-    /// Takes away the packets and the walls of these cells, and cuts them out of any solid.
+    /// Takes away the packets, the walls and the slate of these cells, and cuts them out of any solid.
     pub fn erase(&mut self, cells: &[usize]) {
         let gone = cells.iter().flat_map(|&i| &self.universe.cells[i].cached);
         self.books.brought -= gone.map(|p| p.held() as f64).sum::<f64>();
         self.universe.empty(cells.iter().copied());
         self.universe.set_walls(cells.iter().map(|&i| (i, false)));
+        self.universe.clear_slate(cells.iter().copied());
         let space = self.universe.physics.space;
         let mut solids = self.universe.solids().to_vec();
         for &i in cells {
@@ -832,7 +854,10 @@ impl Run {
             let spot = u.physics.space.spot(i);
             let out = |p: &&Packet| {
                 let at = p.position + spot;
-                u.is_wall(i) || !u.physics.space.holds(i, at) || u.solids().iter().any(|s| s.depth(at) > 1e-3)
+                u.is_wall(i)
+                    || !u.physics.space.holds(i, at)
+                    || u.slate_at(at) > 1.02
+                    || u.solids().iter().any(|s| s.depth(at) > 1e-3)
             };
             u.cells[i].cached.iter().filter(out).count()
         };

@@ -3,6 +3,7 @@
 use crate::packet::Locale;
 use crate::{Constants, Field, Impact, Kind, Mask, Packet, Pos, Solid};
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 /// The steps of a cell's update, in order. Each publishes its own part of the cell, so a cell reads
 /// the same thing whether or not a neighbour is a step ahead.
@@ -38,6 +39,11 @@ pub struct Cell {
     pub fields: Vec<Field>,
     /// The solids near it, each edge one more boundary field.
     pub solids: Vec<Solid>,
+    /// The slate in its region: packets that are static, and all alike, so each is only a point.
+    pub slate: Vec<Pos>,
+    /// That and its neighbours' slate, as it last read them. Slate holds still, so it reads them only when some is
+    /// laid or taken away.
+    pub slate_near: Arc<[Pos]>,
     /// The colour with the most mass in its density field, published along with it for whoever looks from
     /// outside. No rule reads it.
     pub colour: Option<u32>,
@@ -60,8 +66,9 @@ impl Cell {
     pub fn new(open_sides: impl Iterator<Item = Pos>, constants: &Constants) -> Cell {
         let mut fields = vec![Field::local_density([]), Field::gravity(constants), Field::position()];
         fields.extend(open_sides.map(Field::boundary));
-        let (sides, solids, colour, cached, feedback, moved) = Default::default();
-        Cell { phase: 0, step: 0, sides, fields, solids, colour, cached, feedback, moved }
+        let (sides, solids, slate, slate_near, colour) = Default::default();
+        let (cached, feedback, moved) = Default::default();
+        Cell { phase: 0, step: 0, sides, fields, solids, slate, slate_near, colour, cached, feedback, moved }
     }
 
     pub fn density(&self) -> &Field {
@@ -135,6 +142,12 @@ impl Cell {
             *f = f.with(p.mass, p.position);
         }
         self.colour = most(&self.cached);
+    }
+
+    /// The cell with what it and its neighbours now have of slate.
+    pub(crate) fn with_slate_near(&self, neighbours: &[Neighbour]) -> Cell {
+        let all = self.and(neighbours).flat_map(|n| n.cell.slate.iter().map(move |p| *p + n.way));
+        Cell { slate_near: all.collect(), ..self.clone() }
     }
 
     /// Resolves each packet in the region from its feedback, and publishes its new state, wherever
@@ -261,6 +274,7 @@ impl Cell {
             sides: self.sides.clone(),
             edges: self.fields.iter().filter(|f| f.kind == Kind::Boundary).copied().collect(),
             solids: self.solids.clone(),
+            slate: if own.is_some() { self.slate_near.clone() } else { Arc::default() },
             density: met_by(packet, Pos::default(), *self.density()),
             others: others.map(|(_, p)| (p.position, p.intention)).collect(),
             overlays: gravity.map(impulse).collect(),
@@ -324,14 +338,17 @@ fn nearer(p: Pos, a: &Pos, b: &Pos) -> Ordering {
 /// Along a straight way a density field rises and falls as a hill does, never curving upward, and so do
 /// several together wherever the same ones are above 0. A tangent to such a hill never runs below it, so going
 /// to where the tangent reaches the limit never oversteps, and a few of those come to the exact place.
-pub(crate) fn first_too_dense(known: &[(Pos, Field)], leg: &Packet, limit: f32) -> Vec<Constraint> {
+///
+/// Slate is some of these fields too, from no cell in particular: static, so all of it at a point refuses as one,
+/// the way it gets denser there, and as firmly as a boundary.
+pub(crate) fn first_too_dense(known: &[(Option<Pos>, Field)], leg: &Packet, limit: f32) -> Vec<Constraint> {
     let path = leg.intention - leg.position;
     let far = path.dot(path);
     if far <= 1e-18 {
         return Vec::new();
     }
     // Each field with where along the way it is above 0: nearest its origin, and so far to either side.
-    let rises = |&(cell, f): &(Pos, Field)| {
+    let rises = |&(cell, f): &(Option<Pos>, Field)| {
         let to = f.origin - leg.position;
         let middle = to.dot(path) / far;
         let reach = if f.slope > 0.0 { f.value / f.slope } else { 0.0 };
@@ -347,7 +364,8 @@ pub(crate) fn first_too_dense(known: &[(Pos, Field)], leg: &Packet, limit: f32) 
         let end = from.get(k + 1).copied().unwrap_or(1.0);
         let between = (start + end) * 0.5;
         let here = || all.iter().filter(|(_, _, middle, half)| (between - middle).abs() < *half);
-        let mut t = start;
+        let slate = here().any(|(cell, ..)| cell.is_none());
+        let (mut t, mut limit) = (start, limit);
         for _ in 0..24 {
             let at = leg.position + path * t;
             let (mut density, mut grows) = (0.0, 0.0);
@@ -362,14 +380,24 @@ pub(crate) fn first_too_dense(known: &[(Pos, Field)], leg: &Packet, limit: f32) 
             }
             let next = t + left / grows.max(1e-9);
             if left < 0.0 || next - t < 1e-6 {
-                let refuses = |&(cell, f, ..): &(Pos, Field, f32, f32)| {
+                let refuse = |obstruction: Obstruction, there: Pos| {
                     // Right on a field's origin no way leads toward it: what is left there is rounding.
-                    let there = f.origin - at;
                     let toward = if there.length() > 1e-4 { there.unit() } else { Pos::default() };
-                    let obstruction = Obstruction::Density(cell);
                     (toward.dot(path) > 0.0).then_some(Constraint { obstruction, point: at, toward, along: t })
                 };
-                let refused: Vec<Constraint> = here().filter_map(refuses).collect();
+                let cells = here().filter_map(|&(cell, f, ..)| refuse(Obstruction::Density(cell?), f.origin - at));
+                let mut refused: Vec<Constraint> = cells.collect();
+                let towards = here().filter(|(cell, ..)| cell.is_none()).map(|(_, f, ..)| (f.origin - at).unit());
+                refused.extend(refuse(Obstruction::Boundary, towards.fold(Pos::default(), |a, b| a + b)));
+                // Slate can curve toward a packet that moves along it. A way that only grazes it there goes on, a
+                // hair deeper, up to where it does head in.
+                if slate && refused.iter().all(|c| c.toward.dot(path) < 2e-3 * far.sqrt()) {
+                    if grows <= 0.0 {
+                        break;
+                    }
+                    limit = density + 1e-3 * limit;
+                    continue;
+                }
                 if refused.is_empty() {
                     break;
                 }

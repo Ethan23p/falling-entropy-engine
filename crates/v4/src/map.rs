@@ -9,6 +9,8 @@ pub struct Map {
     pub physics: Physics,
     pub cells: Vec<Placed>,
     pub solids: Vec<Solid>,
+    /// The static packets of slate.
+    pub slate: Vec<Pos>,
 }
 
 /// A cell and all it publishes, on the play field.
@@ -56,7 +58,8 @@ impl Map {
                 ready: u.may_update(i),
             }
         };
-        Map { physics: u.physics, cells: (0..u.cells.len()).map(place).collect(), solids: u.solids().to_vec() }
+        let cells = (0..u.cells.len()).map(place).collect();
+        Map { physics: u.physics, cells, solids: u.solids().to_vec(), slate: u.slate().collect() }
     }
 
     pub fn packets(&self) -> impl Iterator<Item = &Packet> {

@@ -5,6 +5,8 @@
 //! Two passes (`look.wgsl`): each region is read once, into a picture with one texel to a region; then every
 //! pixel is drawn from that picture, or reads the fields for itself.
 
+use std::sync::Arc;
+
 use engine::glam::Vec2;
 use engine::wgpu;
 use v4::{Pos, ROW, Universe};
@@ -107,6 +109,8 @@ pub struct Picture {
     grains: Vec<u8>,
     /// The edges of the solids: what bounds the field, then those near each cell.
     edges: Vec<u8>,
+    /// How dense slate makes the field, at even steps over it.
+    slate: Arc<Vec<u8>>,
     dims: (u32, u32),
 }
 
@@ -138,6 +142,49 @@ fn put_edges(out: &mut Vec<u8>, s: &v4::Solid, spot: Pos) {
     }
 }
 
+/// How dense slate makes the field, read at even steps, for the shader to read in between. Worked out again only when
+/// the slate changes.
+#[derive(Default)]
+pub struct SlateMask {
+    of: (Vec<Pos>, f32),
+    least: Pos,
+    step: f32,
+    dims: (usize, usize),
+    values: Arc<Vec<u8>>,
+}
+
+/// The most steps over the whole field.
+const STEPS: f32 = 600_000.0;
+
+impl SlateMask {
+    pub fn follow(&mut self, u: &Universe) {
+        let of = (u.slate().collect::<Vec<_>>(), u.physics.constants.blur.max(1e-3));
+        if of == self.of {
+            return;
+        }
+        let (least, most) = u.physics.space.extent();
+        let size = most - least;
+        let blur = of.1;
+        let step = (blur / 4.0).clamp(0.02, 0.125).max((size.x * size.y / STEPS).sqrt());
+        let dims = ((size.x / step) as usize + 2, (size.y / step) as usize + 2);
+        let mut values = vec![0.0f32; if of.0.is_empty() { 0 } else { dims.0 * dims.1 }];
+        for p in &of.0 {
+            let at = *p - least;
+            let from = |v: f32| ((v - blur) / step).ceil().max(0.0) as usize;
+            let to = |v: f32, most: usize| (((v + blur) / step) as usize + 1).min(most);
+            for y in from(at.y)..to(at.y, dims.1) {
+                for x in from(at.x)..to(at.x, dims.0) {
+                    let far = at.distance(Pos::new(x as f32, y as f32) * step);
+                    values[y * dims.0 + x] += (1.0 - far / blur).max(0.0);
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        put(&mut bytes, &values);
+        *self = SlateMask { of, least, step, dims, values: Arc::new(bytes) };
+    }
+}
+
 impl Picture {
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty()
@@ -146,7 +193,7 @@ impl Picture {
     /// The field with its origin at `origin` on screen and `scale` pixels to a cell. `ground` and `ink` say how
     /// each cell shows, empty and by what it holds, and `grain` how each packet does.
     pub fn of(
-        u: &Universe,
+        (u, slate): (&Universe, &SlateMask),
         look: &Look,
         (origin, scale): (Vec2, f32),
         inks: Inks,
@@ -218,6 +265,9 @@ impl Picture {
         put(l, &[look.outline]);
         put_i(l, &[reach.ceil().clamp(1.0, RINGS) as i32]);
         put_u(l, &[bounds, inks.solid, 0]);
+        put(l, &[slate.least.x, slate.least.y, slate.step]);
+        put_u(l, &[if slate.values.is_empty() { 0 } else { slate.dims.0 as u32 }]);
+        out.slate = slate.values.clone();
         out
     }
 }
@@ -264,6 +314,7 @@ impl Painter {
                 entry(1, buffer(storage)),
                 entry(2, buffer(storage)),
                 entry(3, buffer(storage)),
+                entry(4, buffer(storage)),
             ],
         });
         let texture = wgpu::BindingType::Texture {
@@ -331,6 +382,7 @@ impl Painter {
         let cells = buffer(&picture.cells, wgpu::BufferUsages::STORAGE);
         let grains = buffer(&picture.grains, wgpu::BufferUsages::STORAGE);
         let edges = buffer(&picture.edges, wgpu::BufferUsages::STORAGE);
+        let slate = buffer(&picture.slate, wgpu::BufferUsages::STORAGE);
         let fields = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("look: fields"),
             layout: &self.fields,
@@ -339,6 +391,7 @@ impl Painter {
                 wgpu::BindGroupEntry { binding: 1, resource: cells.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: grains.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: edges.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: slate.as_entire_binding() },
             ],
         });
         let most = device.limits().max_texture_dimension_2d;
@@ -409,9 +462,9 @@ mod tests {
         for fine in [0.0, 1e-3, 0.05, 1.0, 64.0, 1e6] {
             for shape in [NONE, TRIANGLES, SQUARES, HEXAGONS] {
                 let look = Look { fine, shape, ball: 100.0, blend: 100.0, ..Look::default() };
-                let p = Picture::of(&u, &look, (Vec2::ZERO, 30.0), inks, |_| 0, |_| 0, |_| 0);
+                let p = Picture::of((&u, &SlateMask::default()), &look, (Vec2::ZERO, 30.0), inks, |_| 0, |_| 0, |_| 0);
                 assert!(p.dims.0 <= 8192 && p.dims.1 <= 8192, "{fine} {shape}: {:?}", p.dims);
-                assert_eq!(p.look.len(), 144, "as the shader's struct");
+                assert_eq!(p.look.len(), 160, "as the shader's struct");
                 assert_eq!(p.cells.len(), 40 * u.cells.len());
             }
         }

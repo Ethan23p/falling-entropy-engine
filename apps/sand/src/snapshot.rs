@@ -8,10 +8,12 @@
 //! physics columns=28 rows=24 gravity=0.0033 ...
 //! walls 12 13 14
 //! solid 0 9 0.5 0.87 ...
+//! slate 3.25 4 3.375 4 ...
 //! packet 2 10.5 3.25 0 0.12
 //! ```
 //!
-//! A solid is its edges, four numbers each: a point on it, and the way in.
+//! A solid is its edges, four numbers each: a point on it, and the way in. Slate is where each of its static
+//! packets is.
 
 use engine::tune::storage;
 use v4::{Constants, Pos, Solid};
@@ -26,7 +28,7 @@ const KEY: &str = "sand-scenes-v4";
 const SPLIT: &str = "\n=== ";
 
 /// The constants a scene keeps, by name.
-fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 7] {
+fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 8] {
     [
         ("gravity", &mut c.gravity),
         ("drag", &mut c.drag),
@@ -35,6 +37,7 @@ fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 7] {
         ("dense", &mut c.dense),
         ("turn", &mut c.turn),
         ("room", &mut c.room),
+        ("blur", &mut c.blur),
     ]
 }
 
@@ -57,6 +60,13 @@ pub fn to_text(start: &Start) -> String {
         }
         out.push('\n');
     }
+    for some in start.slate.chunks(64) {
+        out += "slate";
+        for p in some {
+            out += &format!(" {:.3} {:.3}", p.x, p.y);
+        }
+        out.push('\n');
+    }
     for p in &start.packets {
         let v = p.velocity();
         out += &format!("packet {} {} {} {} {}\n", p.mass, p.position.x, p.position.y, v.x, v.y);
@@ -72,6 +82,7 @@ pub fn from_text(text: &str) -> Option<Start> {
     }
     let mut name = String::from("Pasted");
     let (mut physics, mut walls, mut solids, mut packets) = (None, Vec::new(), Vec::new(), Vec::new());
+    let mut slate = Vec::new();
     for line in lines {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         match word {
@@ -101,6 +112,11 @@ pub fn from_text(text: &str) -> Option<Start> {
                     solids.push(Solid { edges });
                 }
             }
+            "slate" => {
+                let v: Vec<f32> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                let all = v.as_chunks::<2>().0.iter().filter(|v| v.iter().all(|v| v.is_finite()));
+                slate.extend(all.map(|v| Pos::new(v[0], v[1])));
+            }
             "packet" => {
                 let v: Vec<f32> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
                 if let [mass, x, y, vx, vy] = v[..]
@@ -115,7 +131,7 @@ pub fn from_text(text: &str) -> Option<Start> {
     }
     let physics = physics?;
     walls.retain(|&i: &usize| i < physics.space.len());
-    Some(Start { name, physics, walls, solids, packets, sources: Vec::new() })
+    Some(Start { name, physics, walls, solids, slate, packets, sources: Vec::new() })
 }
 
 /// The scenes saved on this device, oldest first.
@@ -190,6 +206,10 @@ mod tests {
         for (a, b) in edges(&slopes).iter().zip(edges(&back)) {
             assert!(a.origin == b.origin && a.rises.distance(b.rises) < 1e-6, "{a:?} {b:?}");
         }
+        let bowl = start("Bowl");
+        let back = from_text(&to_text(&bowl)).expect("a scene");
+        assert_eq!(bowl.slate.len(), back.slate.len());
+        assert!(bowl.slate.iter().zip(&back.slate).all(|(a, b)| a.distance(*b) < 1e-3));
         assert!(from_text("not a scene").is_none());
     }
 }
