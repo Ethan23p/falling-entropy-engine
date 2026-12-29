@@ -11,6 +11,7 @@
 mod field;
 #[cfg(not(target_arch = "wasm32"))]
 mod harness;
+mod look;
 mod matter;
 mod menu;
 mod overlay;
@@ -21,18 +22,18 @@ mod snapshot;
 mod view;
 mod zoo;
 
-use engine::{App, Frame, Input, Schema, Screen, Shapes, Tunable, Tuner};
+use engine::{App, Frame, Gpu, Input, Schema, Screen, Shapes, Tunable, Tuner};
 
-use crate::field::{Brush, Field, HEXAGONS, SPEEDS, SQUARES, Settings, Source};
+use crate::field::{Brush, Field, SPEEDS, Settings, Source};
+use crate::look::{EDGES, LATTICES, Look, SHAPES, SOURCES};
 use crate::menu::{Action, Menu};
 use crate::scene::Start;
 
 const SPEED_NAMES: [&str; 5] = ["0.25x", "0.5x", "1x", "2x", "4x"];
 
-/// The sizes of square, as in [`SQUARES`]: how wide one is.
-const SQUARE_NAMES: [&str; 5] = ["1/3 cell", "1/2 cell", "1 cell", "2 cells", "3 cells"];
-/// The sizes of hexagon, as in [`HEXAGONS`].
-const HEXAGON_NAMES: [&str; 4] = ["1 cell", "1/2 cell", "1/3 cell", "1/4 cell"];
+/// The config panel's views, and which one is the zoo.
+const VIEWS: &[&str] = &["Play field", "Zoo"];
+const ZOO: usize = 1;
 
 /// What the player can paint with: each mass, walls, and the eraser.
 fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
@@ -42,35 +43,38 @@ fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
 
 #[derive(Clone)]
 pub struct Config {
-    pub view: usize,
+    pub look: Look,
+    pub glow: f32,
+    pub fades: f32,
     pub constants: v4::Constants,
     pub rate: f32,
     pub brush_rate: f32,
     pub brush_spread: f32,
     pub white_at: f32,
+    pub columns: f32,
+    pub rows: f32,
     pub debug: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            view: 0,
+            look: Look::default(),
+            glow: 1.0,
+            fades: 0.92,
             constants: scene::sandbox().physics.constants,
             rate: 60.0,
             brush_rate: 30.0,
             brush_spread: 0.7,
             white_at: 0.25,
+            columns: scene::SANDBOX.0 as f32,
+            rows: scene::SANDBOX.1 as f32,
             debug: false,
         }
     }
 }
 
 impl Config {
-    /// Whether the view shows the zoo: every concept of the model, from `v4`'s own data.
-    pub fn zoo(&self) -> bool {
-        self.view == 1
-    }
-
     /// The dev-side values the play field runs with.
     pub fn settings(&self) -> Settings {
         Settings {
@@ -80,6 +84,10 @@ impl Config {
             brush_spread: self.brush_spread,
             white_at: self.white_at,
             debug: self.debug,
+            look: self.look,
+            sandbox: (self.columns.max(3.0) as usize, self.rows.max(3.0) as usize),
+            glow: self.glow,
+            fades: self.fades,
         }
     }
 }
@@ -88,29 +96,52 @@ impl Tunable for Config {
     const KEY: &'static str = "sand-v4";
 
     fn schema(s: &mut Schema<Self>) {
-        s.group("View").choice("view", "View", &["Play field", "Zoo"], |c| &mut c.view).float(
-            "white_at",
-            "Motion: speed drawn white",
-            "cells/phase",
-            0.01..=0.6,
-            0.01,
-            |c| &mut c.white_at,
-        );
-        s.group("Play field")
-            .float("rate", "Phases a second at 1×", "/s", 1.0..=240.0, 1.0, |c| &mut c.rate)
-            .float("brush_rate", "Brush: packets a second", "/s", 1.0..=240.0, 1.0, |c| &mut c.brush_rate)
-            .float("brush_spread", "Brush: how far they spread", "cells", 0.0..=5.0, 0.05, |c| &mut c.brush_spread);
+        s.views(VIEWS);
+        s.group("Regions")
+            .choice("shape", "Shape", SHAPES, |c| &mut c.look.shape)
+            .float("fine", "Regions a cell", "", 0.05..=128.0, 0.05, |c| &mut c.look.fine)
+            .toggle("offset", "Offset squares", |c| &mut c.look.offset)
+            .toggle("square", "True squares", |c| &mut c.look.square);
+        s.group("Matter and balls")
+            .choice("source", "Matter from", SOURCES, |c| &mut c.look.source)
+            .float("matter", "Matter over", "", 0.0..=5.0, 0.01, |c| &mut c.look.dense)
+            .float("shade", "Thin matter fades", "", 0.0..=1.0, 0.01, |c| &mut c.look.shade)
+            .toggle("ball_fields", "Sized by density", |c| &mut c.look.ball_fields)
+            .float("ball", "Ball size", "×", 0.01..=10.0, 0.01, |c| &mut c.look.ball)
+            .float("ball_power", "Or by mass, power", "", -3.0..=3.0, 0.05, |c| &mut c.look.ball_power)
+            .float("blend", "Flow together", "cells", 0.0..=5.0, 0.01, |c| &mut c.look.blend)
+            .toggle("blend_all", "Colours merge", |c| &mut c.look.blend_all);
+        s.group("Edges")
+            .choice("edges", "Edges", EDGES, |c| &mut c.look.edges)
+            .float("round", "Rounding", "", 0.0..=1.0, 0.01, |c| &mut c.look.round)
+            .float("soft", "Softness", "cells", 0.0..=3.0, 0.01, |c| &mut c.look.soft);
+        s.group("Lattice")
+            .choice("lattice", "Lattice", LATTICES, |c| &mut c.look.lattice)
+            .float("lattice_size", "Size", "cells", 0.001..=0.5, 0.001, |c| &mut c.look.lattice_size)
+            .float("lattice_opacity", "Opacity", "", 0.0..=1.0, 0.01, |c| &mut c.look.lattice_opacity)
+            .toggle("lattice_over", "Over the matter", |c| &mut c.look.lattice_over)
+            .float("outline", "Field outline", "cells", 0.0..=0.5, 0.005, |c| &mut c.look.outline);
+        s.group("Motion and flow")
+            .float("white_at", "Speed shown white", "cells/phase", 0.001..=2.0, 0.001, |c| &mut c.white_at)
+            .float("glow", "Flow brightness", "×", 0.0..=100.0, 0.1, |c| &mut c.glow)
+            .float("fades", "Flow lingers", "", 0.0..=1.0, 0.005, |c| &mut c.fades);
+        s.group("Sandbox size (once empty or restarted)")
+            .float("columns", "Columns", "", 3.0..=400.0, 1.0, |c| &mut c.columns)
+            .float("rows", "Rows", "", 3.0..=400.0, 1.0, |c| &mut c.rows);
+        s.group("Running")
+            .float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate)
+            .float("brush_rate", "Brush pours", "/s", 0.1..=2000.0, 0.1, |c| &mut c.brush_rate)
+            .float("brush_spread", "Brush spread", "cells", 0.0..=30.0, 0.05, |c| &mut c.brush_spread);
         s.group("Physics (a scene's own values win)")
-            .float("gravity", "Gravity: velocity granted each phase", "", 0.0..=0.03, 0.0001, |c| {
-                &mut c.constants.gravity
-            })
-            .float("drag", "Drag: what moving costs", "", 0.0..=0.05, 0.0005, |c| &mut c.constants.drag)
-            .float("friction", "Friction: what turning costs", "", 0.0..=1.0, 0.001, |c| &mut c.constants.friction)
-            .float("heavier", "Friction goes by mass to the power of", "", 0.0..=3.0, 0.1, |c| &mut c.constants.heavier)
-            .float("dense", "Too dense above", "", 0.05..=5.0, 0.05, |c| &mut c.constants.dense)
-            .float("turn", "Capacity to turn", "cells/phase", 0.0..=0.2, 0.005, |c| &mut c.constants.turn)
-            .float("room", "Too near another packet", "cells", 0.0..=0.4, 0.01, |c| &mut c.constants.room)
-            .toggle("transfer", "Fields pass momentum on to their packets", |c| &mut c.constants.transfer);
+            .float("gravity", "Gravity", "", -0.5..=0.5, 0.0001, |c| &mut c.constants.gravity)
+            .float("drag", "Drag (moving)", "", 0.0..=1.0, 0.0005, |c| &mut c.constants.drag)
+            .float("friction", "Friction (turning)", "", 0.0..=1.0, 0.001, |c| &mut c.constants.friction)
+            .float("heavier", "Heavier turning", "", -5.0..=5.0, 0.1, |c| &mut c.constants.heavier)
+            .float("dense", "Too dense over", "", 0.001..=100.0, 0.001, |c| &mut c.constants.dense)
+            .float("turn", "Capacity to turn", "cells/phase", 0.0..=1.0, 0.001, |c| &mut c.constants.turn)
+            .float("room", "Room to a packet", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.room)
+            .float("contentment", "Contentment", "", 0.0..=0.1, 0.0001, |c| &mut c.constants.contentment)
+            .toggle("transfer", "Pass momentum on", |c| &mut c.constants.transfer);
         s.group("Debug")
             .toggle("debug", "Show the readout: what's running, and where the energy went", |c| &mut c.debug);
     }
@@ -118,6 +149,8 @@ impl Tunable for Config {
 
 struct Game {
     tuner: Tuner<Config>,
+    /// Draws the play field, once the GPU is there.
+    painter: Option<look::Painter>,
     /// The zoo and where it sits.
     zoo: zoo::Zoo,
     zoo_areas: Option<zoo::Areas>,
@@ -134,6 +167,7 @@ impl Game {
     fn new(tuner: Tuner<Config>) -> Self {
         Self {
             tuner,
+            painter: None,
             zoo: zoo::Zoo::default(),
             zoo_areas: None,
             field: Field::default(),
@@ -144,9 +178,14 @@ impl Game {
         }
     }
 
+    /// Whether the view shows the zoo: every concept of the model, from `v4`'s own data.
+    fn zoo_shown(&self) -> bool {
+        self.tuner.view == ZOO
+    }
+
     fn arrange(&mut self, frame: &Frame) {
         self.screen = frame.screen();
-        if self.tuner.current.zoo() {
+        if self.zoo_shown() {
             let a = self.zoo.areas(self.screen);
             self.zoo.arrange(&a);
             self.zoo_areas = Some(a);
@@ -163,18 +202,20 @@ impl Game {
 
     fn act(&mut self, action: Action) {
         let g = &mut self.field;
+        let look = &mut self.tuner.current.look;
         match action {
             Action::Pause => g.paused = !g.paused,
             Action::Step => g.step = true,
             Action::Colours => g.motion = false,
             Action::Motion => g.motion = true,
             Action::Flow => g.flow = !g.flow,
-            Action::Shape(shape) => g.shape = shape,
-            Action::Squares => g.squares = (g.squares + 1) % SQUARES.len(),
-            Action::Offset => g.offset = !g.offset,
-            Action::Hexagons => g.hexagons = (g.hexagons + 1) % HEXAGONS.len(),
-            Action::Solid => g.solid = !g.solid,
-            Action::Fields => g.fields = !g.fields,
+            Action::Shape(shape) => look.shape = shape,
+            Action::Finer => look.fine = look::step(look.fine, true),
+            Action::Coarser => look.fine = look::step(look.fine, false),
+            Action::Offset => look.offset = !look.offset,
+            Action::Source => look.source = (look.source + 1) % SOURCES.len(),
+            Action::Edges => look.edges = (look.edges + 1) % EDGES.len(),
+            Action::Lattice => look.lattice = (look.lattice + 1) % LATTICES.len(),
             Action::Speed => g.speed = (g.speed + 1) % SPEEDS.len(),
             Action::Restart => g.restart(),
             Action::Loop => g.looping = !g.looping,
@@ -223,7 +264,7 @@ impl Game {
 
 impl App for Game {
     fn input(&mut self, input: Input, _frame: &Frame) {
-        if self.tuner.current.zoo() {
+        if self.zoo_shown() {
             let a = self.zoo_areas.unwrap_or_else(|| self.zoo.areas(self.screen));
             self.zoo.input(input, &a);
             return;
@@ -240,12 +281,11 @@ impl App for Game {
     }
 
     fn update(&mut self, dt: f32) {
-        let c = &self.tuner.current;
-        if c.zoo() {
+        if self.zoo_shown() {
             self.zoo.advance(dt);
             return;
         }
-        let settings = c.settings();
+        let settings = self.tuner.current.settings();
         self.field.advance(brushes()[self.brush].2, &settings, dt);
         self.menu.tick(dt);
     }
@@ -253,7 +293,7 @@ impl App for Game {
     fn frame(&mut self, frame: &Frame, shapes: &mut Shapes) {
         self.arrange(frame);
         let s = self.screen;
-        if self.tuner.current.zoo() {
+        if self.zoo_shown() {
             let a = self.zoo_areas.unwrap_or_else(|| self.zoo.areas(s));
             self.zoo.draw(shapes, &a, s);
             return;
@@ -273,18 +313,33 @@ impl App for Game {
             brush: self.brush,
             motion: self.field.motion,
             flow: self.field.flow,
-            shape: self.field.shape,
-            squares: SQUARE_NAMES[self.field.squares.min(SQUARE_NAMES.len() - 1)],
-            offset: self.field.offset,
-            hexagons: HEXAGON_NAMES[self.field.hexagons.min(HEXAGON_NAMES.len() - 1)],
-            solid: self.field.solid,
-            fields: self.field.fields,
+            look: &self.tuner.current.look,
             scene: &scene,
             scenes: &names,
             current,
             saved: matches!(self.field.source, Source::Saved(_)),
         };
         self.menu.draw(shapes, s, &state);
+    }
+
+    fn gpu_init(&mut self, gpu: &Gpu) {
+        self.painter = Some(look::Painter::new(gpu));
+    }
+
+    fn gpu_frame(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut engine::wgpu::CommandEncoder,
+        target: &engine::wgpu::TextureView,
+        _frame: &Frame,
+    ) -> bool {
+        match &self.painter {
+            Some(painter) if !self.zoo_shown() && !self.field.picture.is_empty() => {
+                painter.paint(gpu, encoder, target, &self.field.picture);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn config(&mut self) -> Option<&mut dyn engine::tune::Config> {
@@ -322,7 +377,7 @@ fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     let demo = std::env::args().any(|a| a == "--demo");
     if demo {
-        tuner.current.view = 1;
+        tuner.view = ZOO;
     }
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut game = Game::new(tuner);
@@ -341,22 +396,10 @@ fn main() {
     {
         game.field.load(Source::Scene(s));
     }
-    // `--draw triangles`, `--draw squares2` and `--draw hexagons1` say what packets are drawn as. The digit is the
-    // size, from 0; `aligned` after it lines up the rows of squares, and `loose` leaves packed packets apart, and `fields`
-    // colours by the density fields.
+    // `--set "fine = 8; edges = 1"` sets values of the config, by the names its Copy gives them.
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(how) = std::env::args().skip_while(|a| a != "--draw").nth(1) {
-        let field = &mut game.field;
-        let size = how.chars().find_map(|c| c.to_digit(10)).map(|n| n as usize);
-        (field.offset, field.solid) = (!how.contains("aligned"), !how.contains("loose"));
-        field.fields = how.contains("fields");
-        if how.starts_with("triangles") {
-            field.shape = field::Shape::Triangles;
-        } else if how.starts_with("squares") {
-            (field.shape, field.squares) = (field::Shape::Squares, size.unwrap_or(field.squares));
-        } else if how.starts_with("hexagons") {
-            (field.shape, field.hexagons) = (field::Shape::Hexagons, size.unwrap_or(field.hexagons));
-        }
+    if let Some(values) = std::env::args().skip_while(|a| a != "--set").nth(1) {
+        game.tuner.apply_text(&values.replace(';', "\n"));
     }
     engine::run(game);
 }
