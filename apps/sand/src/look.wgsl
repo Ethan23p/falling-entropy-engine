@@ -47,7 +47,8 @@ struct Look {
     // How many edges the solids have together, and what solids look like.
     edge_count: u32,
     solid_ink: u32,
-    pad0: u32,
+    // Whether straight edges bound the field.
+    bounded: u32,
 };
 
 struct Cell {
@@ -303,7 +304,11 @@ fn read_regions(@builtin(position) at: vec4f) -> Read {
     let own = vec2i(at.xy) + look.first;
     let p = center(own);
     let within = p + select(NUDGE, vec2f(0.0), look.shape != 2u);
-    let c = region_of(within);
+    var c = region_of(within);
+    if look.bounded != 0u {
+        // Regions go on past the cells, so that the straight edge alone says where the field ends.
+        c = clamp(c, vec2i(0), look.cells - 1);
+    }
     // Triangles are a sixth of a cell at the same width, so they stay smaller than one for longer.
     let small = look.size < select(0.999, 1.999, look.shape == 1u);
     if (small || look.size < 1.001) && !exists(c) {
