@@ -1676,7 +1676,7 @@ mod tests {
                     }
                     let crowded = seen(v.item, &dense);
                     for (n, dial) in v.dials.iter().enumerate() {
-                        let near = matches!(dial.sets, exhibits::Set::Room | exhibits::Set::Settles);
+                        let near = dial.sets == exhibits::Set::Room;
                         let plain = if near { &crowded } else { &plain };
                         let differs = |k: usize| {
                             let mut picks = if near { dense.clone() } else { opening(v.item) };

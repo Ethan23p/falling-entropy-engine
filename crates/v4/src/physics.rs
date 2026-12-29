@@ -206,16 +206,10 @@ pub struct Constants {
     /// A packet's capacity to turn: the most its velocity could change by its own choice in a phase, in
     /// cells per phase. At 0 it goes straight ahead or not at all.
     pub turn: f32,
-    /// How near another packet is too near: a cell knows exactly where its packets are and mean to be, and
-    /// refuses the way nearer than this. At 0 it doesn't look.
+    /// How near two packets are in the same spot. Their cells tell one of them to move out, this far from the other,
+    /// and it may then be in the spot of a third, which is told the next phase. At 0 they don't look.
     pub room: f32,
-    /// Whether the cells settle contention: of two packets whose ways come nearer than `room`, one goes first and
-    /// the other keeps off its way. If not, both keep off the other's.
-    pub settles: bool,
-    /// How hard an overfull cell pushes packets away from the origin of its density field: this much for a field
-    /// twice what is too dense where the packet is, less for less, none up to too dense. Off at 0.
-    pub pressure: f32,
-    /// For how many phases after it was in contention a packet goes before others that weren't.
+    /// For how many phases after it was in contention a packet stays, and others that weren't move out for it.
     pub priority: f32,
     /// How far everything that holds still is blurred, in cells. A static packet of slate makes 1 where it is, a solid
     /// or the play field's edge at its surface, and that falls to 0 this far away. It all adds up, with the packets'
@@ -245,8 +239,6 @@ impl Physics {
             heavier: 0.0,
             turn: 0.02,
             room: 0.1,
-            settles: true,
-            pressure: 0.0,
             priority: 4.0,
             blur: 0.25,
             contentment: 0.0,

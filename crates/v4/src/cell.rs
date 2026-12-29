@@ -1,6 +1,5 @@
 //! Cells, the environment: what one holds and publishes, and its update.
 
-use crate::cone::contend;
 use crate::packet::Locale;
 use crate::{Constants, Field, Impact, Kind, Mask, Packet, Pos, Solid};
 use std::cmp::Ordering;
@@ -301,30 +300,27 @@ impl Cell {
     /// of them.
     fn mask(&self, packet: &Packet, own: Option<usize>, body: Option<Body>, constants: &Constants) -> Mask {
         let others = self.cached.iter().enumerate().filter(|(k, _)| own != Some(*k)).map(|(_, p)| p);
-        let contends = |p: &Packet| constants.settles && contend(packet, p, constants.room);
-        // It keeps off the way of another, unless it goes first: then the other keeps off its way.
-        let way = |p: &Packet| {
-            let first = contends(p) && packet.goes_before(p);
-            (p.position, if first { p.position } else { p.intention })
-        };
+        // In one spot: the one that goes first stays, the other is told how far to move out of it.
+        let shares_spot = |p: &Packet| packet.position.distance(p.position) < constants.room - 1e-3;
+        let apart =
+            others.clone().filter(|p| shares_spot(p) && p.goes_before(packet)).fold(Pos::default(), |all, p| {
+                let there = packet.position - p.position;
+                let far = there.length();
+                let away = if far > 1e-4 { there.unit() } else { packet.any_way() };
+                all + away * (constants.room - far)
+            });
         let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
         let impulse = |f: &Field| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) };
         let density = met_by(packet, Pos::default(), *self.density());
-        // An overfull cell pushes away from where its mass is, but not the packet that goes first there.
-        let contended = others.clone().any(contends);
-        let stays = contended && others.clone().all(|p| !contends(p) || packet.goes_before(p));
-        let over = (density.at(packet.position) / constants.dense - 1.0).clamp(0.0, 1.0);
-        let away = (packet.position - density.origin).unit();
-        let pressed = constants.pressure > 0.0 && over > 0.0 && !stays;
-        let pressure = pressed.then(|| Impulse { kind: Kind::Density, momentum: away * (constants.pressure * over) });
         Mask {
             by: Pos::default(),
             solids: if own.is_some() { self.solids_near.clone() } else { Arc::default() },
             slate: if own.is_some() { self.slate_near.clone() } else { Arc::default() },
             density,
-            others: others.clone().map(way).collect(),
-            contended,
-            overlays: gravity.map(impulse).chain(pressure).collect(),
+            taken: others.clone().filter(|p| p.goes_before(packet)).map(|p| p.intention).collect(),
+            apart,
+            contended: others.clone().any(shares_spot),
+            overlays: gravity.map(impulse).collect(),
             body,
         }
     }

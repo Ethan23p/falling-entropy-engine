@@ -396,7 +396,7 @@ pub const ALL: &[Scene] = &[
         pours: pour(YELLOW, 10, 120, 0.05),
         tune: AS_IS,
         settle: 0,
-        times: &[0, 60, 150, 300, 600, 900, 1200, 1600],
+        times: &[0, 60, 150, 300, 600, 900, 1200, 1600, 2400],
         watch: Some(Watch { name: "in the basin", rows: 10..15, columns: 11..23 }),
         checks: &[Check::AtLeast("in the basin", 100.0)],
     },
