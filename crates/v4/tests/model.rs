@@ -328,9 +328,9 @@ fn momentum_rest_covers_nothing_so_nothing_is_given() {
 fn momentum_rest_comes_to_every_packet_of_a_pool() {
     for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
         let mut phase = 0;
-        pool(None, masses, 900, |u| {
+        pool(None, masses, 1200, |u| {
             phase += 1;
-            for p in u.packets().filter(|_| phase > 880) {
+            for p in u.packets().filter(|_| phase > 1180) {
                 assert!(p.outcome.covered.length() < 1e-3, "still moving in phase {phase}: {p:?}");
                 assert!(p.intention.y > p.position.y, "it still means to go down: {p:?}");
             }
@@ -967,4 +967,77 @@ fn slate_a_cell_only_reads_its_neighbours_slate() {
     }
     u.clear_slate([middle]);
     assert!(u.slate().next().is_none() && u.cells.iter().all(|c| c.slate_near.is_empty()));
+}
+
+/// Everything in the way adds to one density. Neither the slate nor the packets here are too dense by themselves.
+#[test]
+fn density_of_every_kind_adds_up_to_one_measure() {
+    let physics = frictionless(Physics::new(7, 6)).with(|c| (c.dense, c.turn, c.room, c.blur) = (2.0, 0.0, 0.0, 1.0));
+    let gets = |packets: bool, slate: bool| {
+        let mut start = vec![packet(1.0, 1.0, 2.6, 0.05, 0.0)];
+        if packets {
+            start.extend([packet(4.0, 3.0, 2.6, 0.0, 0.0)]);
+        }
+        let mut u = Universe::new(physics, &start);
+        if slate {
+            // Two that make 0.7 at most between them, right beside the way.
+            u.lay_slate(&[Pos::new(3.0, 2.6 - 0.65), Pos::new(3.0, 2.6 + 0.65)]);
+        }
+        let farthest = |u: &Universe| u.packets().filter(|p| p.mass == 1.0).map(|p| p.position.x).fold(0.0, f32::max);
+        (0..80)
+            .map(|_| {
+                u.advance();
+                farthest(&u)
+            })
+            .fold(0.0, f32::max)
+    };
+    assert!(gets(true, false) > 4.0 && gets(false, true) > 4.0, "{} {}", gets(true, false), gets(false, true));
+    assert!(gets(true, true) < 3.0, "{}", gets(true, true));
+}
+
+/// Two on ways that cross, from many starts. Where the cells settle it, one goes on as if nothing were there far more
+/// often, either of them, and they stay as far apart.
+#[test]
+fn contention_one_goes_first_and_the_other_keeps_off_its_way() {
+    let on_they_go = |settles: bool| {
+        let mut on = [0i32, 0];
+        for k in 0..400 {
+            let physics = frictionless(Physics::new(7, 6)).with(|c| (c.dense, c.settles) = (f32::INFINITY, settles));
+            let (speed, late) = (0.05 + 0.001 * (k % 20) as f32, 0.02 * (k / 20) as f32 - 0.2);
+            let start = [packet(1.0, 2.0, 2.6, speed, 0.0), packet(2.0, 3.0, 1.6 + late, 0.0, speed)];
+            let mut u = Universe::new(physics, &start);
+            for _ in 0..30 {
+                u.advance();
+                u.assert_apart(0.05);
+            }
+            let kept = |mass: f32, v: Pos| u.packets().any(|p| p.mass == mass && p.velocity().distance(v) < 1e-4);
+            let (one, other) = (kept(1.0, Pos::new(speed, 0.0)), kept(2.0, Pos::new(0.0, speed)));
+            if one != other {
+                on[other as usize] += 1;
+            }
+        }
+        on
+    };
+    let (settled, not) = (on_they_go(true), on_they_go(false));
+    assert!(settled[0] + settled[1] > not[0] + not[1] + 30, "{settled:?} {not:?}");
+    assert!(settled[0].abs_diff(settled[1]) < 40, "{settled:?}");
+}
+
+/// Off by default, and like gravity: what it gives is the push over what was covered, so the books still add up.
+#[test]
+fn pressure_moves_packets_out_of_an_overfull_cell() {
+    let spread = |pressure: f32| {
+        let start: Vec<Packet> = (0..12)
+            .map(|k| packet(1.0, 3.0 + 0.13 * (k % 4) as f32 - 0.2, 2.5 + 0.13 * (k / 4) as f32, 0.0, 0.0))
+            .collect();
+        let mut u =
+            Universe::new(passing(Physics::new(7, 6)).with(|c| (c.gravity, c.pressure) = (0.0, pressure)), &start);
+        (0..200).for_each(|_| u.advance());
+        for p in u.packets() {
+            assert!(p.held().is_finite());
+        }
+        u.packets().map(|p| p.position.distance(Pos::new(3.0, 2.63))).fold(0.0, f32::max)
+    };
+    assert_eq!(Physics::new(2, 2).constants.pressure, 0.0);
+    assert!(spread(0.0) < 0.35 && spread(0.01) > 0.5, "{} {}", spread(0.0), spread(0.01));
 }

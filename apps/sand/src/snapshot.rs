@@ -28,7 +28,7 @@ const KEY: &str = "sand-scenes-v4";
 const SPLIT: &str = "\n=== ";
 
 /// The constants a scene keeps, by name.
-fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 8] {
+fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 10] {
     [
         ("gravity", &mut c.gravity),
         ("drag", &mut c.drag),
@@ -38,13 +38,18 @@ fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 8] {
         ("turn", &mut c.turn),
         ("room", &mut c.room),
         ("blur", &mut c.blur),
+        ("priority", &mut c.priority),
+        ("pressure", &mut c.pressure),
     ]
 }
 
 pub fn to_text(start: &Start) -> String {
     let (space, mut c) = (start.physics.space, start.physics.constants);
     let mut out = format!("{HEADER}\nname {}\n", start.name.replace('\n', " "));
-    out += &format!("physics columns={} rows={} transfer={}", space.columns, space.rows, c.transfer as u8);
+    out += &format!(
+        "physics columns={} rows={} transfer={} settles={}",
+        space.columns, space.rows, c.transfer as u8, c.settles as u8
+    );
     for (name, v) in constants(&mut c) {
         out += &format!(" {name}={v}");
     }
@@ -98,6 +103,7 @@ pub fn from_text(text: &str) -> Option<Start> {
                 }
                 physics = Some(scene::physics(columns, rows).with(|c| {
                     c.transfer = get("transfer").map_or(c.transfer, |v| v != 0.0);
+                    c.settles = get("settles").map_or(c.settles, |v| v != 0.0);
                     for (name, v) in constants(c) {
                         *v = get(name).unwrap_or(*v);
                     }

@@ -2,7 +2,7 @@
 
 use crate::cell::{Constraint, Feedback, Impulse, Obstruction};
 use crate::cone::masks;
-use crate::{Constants, Pos};
+use crate::{Constants, Kind, Pos};
 
 /// The farthest a packet means to move in a phase, 1 / sqrt(3) cell separations: from anywhere in a
 /// region that ends in the same region or an adjacent one, whose cell can take the packet up.
@@ -45,6 +45,10 @@ pub struct Packet {
     /// How many others in its cell are the same in every way that counts: what the cell tells two such
     /// packets apart by, so that they never do the same.
     pub twin: u32,
+    /// What it drew when its way last contended with another's: the higher claim goes first. It keeps it while
+    /// `claimed`, the phases it has left of its priority.
+    pub claim: u32,
+    pub claimed: u32,
     /// For telling packets apart, nothing else.
     pub colour: u32,
 }
@@ -65,6 +69,8 @@ impl Packet {
             outcome,
             phase: 0,
             twin: 0,
+            claim: 0,
+            claimed: 0,
             colour,
         }
     }
@@ -201,15 +207,19 @@ impl Packet {
         next.outcome =
             Outcome { covered, entered, moving, arrived, pushed, passed: passed.push, exchanged, turning, dropped };
 
-        // The impulses laid over its masks, each kind once, however many cells signal it.
+        // The impulses laid over its masks: gravity once, however many cells signal it, and the pressure of each.
         next.impulse = Pos::default();
         let all: Vec<&Impulse> = masks.iter().flat_map(|m| &m.overlays).collect();
         for (n, i) in all.iter().enumerate() {
-            if !all[..n].iter().any(|o| o.kind == i.kind) {
+            if i.kind == Kind::Density || !all[..n].iter().any(|o| o.kind == i.kind) {
                 next.impulse += i.momentum;
             }
         }
         next.intention = next.cone_with(next.impulse, constants).0;
+        // In contention it keeps its claim, or draws one. After that it has it for a while longer.
+        next.claim = self.claim();
+        let contended = masks.iter().any(|m| m.contended);
+        next.claimed = if contended { 1 + constants.priority as u32 } else { self.claimed.saturating_sub(1) };
         next.phase += 1;
         next
     }

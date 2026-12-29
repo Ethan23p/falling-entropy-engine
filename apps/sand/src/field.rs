@@ -52,7 +52,7 @@ pub enum Brush {
 pub enum Source {
     Sandbox,
     Scene(&'static Scene),
-    Saved(Start),
+    Saved(Box<Start>),
 }
 
 impl Source {
@@ -73,7 +73,7 @@ impl Source {
         let (start, settle) = match self {
             Source::Sandbox => (scene::sandbox_of(sandbox), 0),
             Source::Scene(s) => (s.start(), s.settle),
-            Source::Saved(s) => (s.clone(), 0),
+            Source::Saved(s) => ((**s).clone(), 0),
         };
         let own = start.physics.constants;
         let mut run =
@@ -486,6 +486,9 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         heavier: pick(own.heavier, usual.heavier, tuned.heavier),
         turn: pick(own.turn, usual.turn, tuned.turn),
         room: pick(own.room, usual.room, tuned.room),
+        settles: if own.settles != usual.settles { own.settles } else { tuned.settles },
+        priority: pick(own.priority, usual.priority, tuned.priority),
+        pressure: pick(own.pressure, usual.pressure, tuned.pressure),
         blur: pick(own.blur, usual.blur, tuned.blur),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
         contentment: pick(own.contentment, usual.contentment, tuned.contentment),
@@ -527,6 +530,9 @@ mod tests {
             ("turning", |c| c.turn = 1.0),
             ("no room", |c| c.room = 0.0),
             ("roomy", |c| c.room = 1.0),
+            ("both keep off", |c| c.settles = false),
+            ("long priority", |c| c.priority = 1000.0),
+            ("pressure", |c| c.pressure = 1.0),
             ("sharp", |c| c.blur = 0.0),
             ("blurry", |c| c.blur = 1.0),
             ("content", |c| c.contentment = 0.1),

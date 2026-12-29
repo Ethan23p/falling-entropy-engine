@@ -2,8 +2,7 @@
 //! boundary field like those at the play field's edge, and reaches 1 where the solid starts. A place is in
 //! the solid where all of them are over 1. One edge alone is a straight surface with everything past it.
 
-use crate::cell::{Constraint, Obstruction};
-use crate::{Field, Packet, Pos};
+use crate::{Field, Pos};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Solid {
@@ -115,37 +114,6 @@ impl Solid {
     /// How deep in it `p` is: below 0 outside. Outside it is never farther than this says.
     pub fn depth(&self, p: Pos) -> f32 {
         self.edges.iter().map(|f| f.at(p) - 1.0).fold(f32::INFINITY, f32::min)
-    }
-
-    /// Where `leg` runs into it: past the last of the edges it still has to pass, if it hasn't left through
-    /// another by then.
-    pub(crate) fn stops(&self, leg: &Packet) -> Option<Constraint> {
-        let path = leg.intention - leg.position;
-        let (mut enters, mut leaves) = (None::<(f32, Pos)>, 1.0f32);
-        for f in &self.edges {
-            let (from, to) = (f.at(leg.position) - 1.0, f.at(leg.intention) - 1.0);
-            if from > ON_IT {
-                if to < 0.0 {
-                    leaves = leaves.min(from / (from - to));
-                }
-            } else if to <= 0.0 || to <= from {
-                return None;
-            } else {
-                let along = (-from / (to - from)).max(0.0);
-                if enters.is_none_or(|(least, _)| along > least) {
-                    enters = Some((along, f.rises));
-                }
-            }
-        }
-        if self.edges.iter().all(|f| f.at(leg.position) - 1.0 > ON_IT) {
-            // A hair into it, by rounding or a glancing slide: it is on the side nearest, and gets no farther in.
-            let nearest = self.edges.iter().min_by(|a, b| a.at(leg.position).total_cmp(&b.at(leg.position)))?;
-            let deeper = nearest.at(leg.intention) > nearest.at(leg.position);
-            let (point, toward) = (leg.position, nearest.rises);
-            return deeper.then_some(Constraint { obstruction: Obstruction::Boundary, point, toward, along: 0.0 });
-        }
-        let (along, toward) = enters.filter(|(along, _)| *along < leaves)?;
-        Some(Constraint { obstruction: Obstruction::Boundary, point: leg.position + path * along, toward, along })
     }
 
     /// Its sides, for whoever looks from outside: the part of each edge that borders it, between `least` and

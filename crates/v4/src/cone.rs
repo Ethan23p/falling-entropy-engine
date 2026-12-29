@@ -6,7 +6,8 @@
 
 use std::sync::Arc;
 
-use crate::cell::{Constraint, Obstruction, boundary, first_met, first_too_dense, inside};
+use crate::cell::{Constraint, Obstruction, first_met};
+use crate::density::{Share, first_saturated, saturation, shares};
 use crate::packet::FARTHEST;
 use crate::{Body, Constants, Feedback, Field, Impulse, Packet, Pos, Solid};
 
@@ -18,18 +19,17 @@ const DRAWS: u32 = 16;
 pub struct Mask {
     /// The way to the cell whose it is.
     pub by: Pos,
-    /// The ways to its neighbours, from there.
-    pub sides: Vec<Pos>,
-    /// Its boundary fields.
-    pub edges: Vec<Field>,
-    /// The solids near it.
-    pub solids: Vec<Solid>,
+    /// What is solid near a packet it caches, positioned from its center.
+    pub solids: Arc<[Solid]>,
     /// The slate in its region and its neighbours', to a packet it caches.
     pub slate: Arc<[Pos]>,
     /// Its density field, with the packet's own mass left out.
     pub density: Field,
-    /// Where each of the other packets in its region is, and where it means to be.
+    /// Where each of the other packets in its region is, and how far its way goes that this packet keeps off: to
+    /// where it means to be, or nowhere if this packet goes first.
     pub others: Vec<(Pos, Pos)>,
+    /// Whether this packet's way comes too near that of one of them.
+    pub contended: bool,
     /// The impulses its fields lay over the mask, each a plain linear gradient: a place farther along one
     /// costs less to go to, and is likelier.
     pub overlays: Vec<Impulse>,
@@ -41,20 +41,10 @@ impl Mask {
     pub(crate) fn shifted(&self, by: Pos) -> Mask {
         Mask {
             by: self.by + by,
-            edges: self.edges.iter().map(|f| f.shifted(by)).collect(),
-            solids: self.solids.iter().map(|s| s.shifted(by)).collect(),
             density: self.density.shifted(by),
             others: self.others.iter().map(|(is, will)| (*is + by, *will + by)).collect(),
             ..self.clone()
         }
-    }
-
-    /// Where `leg` meets the play field's boundary in this cell, or a solid. A side of the cell ends where its
-    /// region does: past that it is another cell's to say. A solid is one wherever the leg meets it.
-    fn ends<'a>(&'a self, leg: &'a Packet) -> impl Iterator<Item = Constraint> + 'a {
-        let mine = |c: &Constraint| inside(c.point, self.by, &self.sides, self.edges.iter());
-        let sides = self.edges.iter().filter_map(|f| boundary(f, leg)).filter(mine);
-        sides.chain(self.solids.iter().filter_map(|s| s.stops(leg)))
     }
 }
 
@@ -72,53 +62,21 @@ pub struct Path {
     pub then: Vec<Constraint>,
 }
 
-/// Where the masks end on `leg`: every hard constraint at the first point where any holds.
-fn end_of(
-    leg: &Packet,
-    masks: &[&Mask],
-    constants: &Constants,
-    holds: impl Fn(&Constraint) -> bool,
-) -> Vec<Constraint> {
-    let fields: Vec<(Option<Pos>, Field)> = masks.iter().map(|m| (Some(m.by), m.density)).collect();
-    let slate: Vec<(Option<Pos>, Field)> = slate_by(leg, masks, constants).map(|f| (None, f)).collect();
+/// Where the masks end on `leg`: every hard constraint at the first point where any holds. One that it heads into
+/// by less than `graze` of its length doesn't.
+fn end_of(leg: &Packet, masks: &[&Mask], shares: &[Share], constants: &Constants, graze: f32) -> Vec<Constraint> {
     let others = masks.iter().flat_map(|m| m.others.iter().map(|(is, will)| (m.by, *is, *will)));
-    let mut all: Vec<Constraint> = masks.iter().flat_map(|m| m.ends(leg)).collect();
-    all.extend(too_near(others, leg, constants.room));
-    all.extend(first_too_dense(&fields, leg, constants.dense));
-    all.extend(first_too_dense(&slate, leg, constants.dense));
-    first_met(all.into_iter().filter(holds))
-}
-
-/// How dense slate makes a place: 1 at each slate packet, falling to 0 a blur away from it, and added up. As the
-/// density fields count, where three of them are averaged and `Constants::dense` is too dense.
-fn blurred(p: Pos, constants: &Constants) -> Field {
-    let value = 3.0 * constants.dense;
-    Field { value, slope: value / constants.blur.max(1e-3), origin: p, ..Field::local_density([]) }
-}
-
-/// The slate whose blur `leg` could pass through.
-fn slate_by(leg: &Packet, masks: &[&Mask], constants: &Constants) -> impl Iterator<Item = Field> {
-    let path = leg.intention - leg.position;
-    let far = path.dot(path).max(1e-12);
-    let near = move |p: &Pos| {
-        let to = *p - leg.position;
-        let off = to - path * (to.dot(path) / far).clamp(0.0, 1.0);
-        off.dot(off) < constants.blur * constants.blur
-    };
-    let all = masks.iter().flat_map(|m| m.slate.iter().map(|p| *p + m.by));
-    all.filter(near).map(|p| blurred(p, constants))
+    let mut all = too_near(others, leg, constants.room);
+    all.retain(|c| c.toward.dot(leg.intention - leg.position) > graze * leg.intention.distance(leg.position));
+    all.extend(first_saturated(shares, leg, graze));
+    first_met(all.into_iter())
 }
 
 /// What the density laid over the masks leaves of the odds of going to `p`. It is one gradient: the denser,
-/// the more opaque, until it saturates to 1 at `Constants::dense`, well before the fields' origins. That is
-/// where the mask ends, so a place past it isn't less likely: the packet runs into what is there.
-fn thinned(from: Pos, p: Pos, masks: &[&Mask], constants: &Constants) -> f32 {
-    let slate = |p: Pos| {
-        let all = masks.iter().flat_map(|m| m.slate.iter().map(|q| p.distance(*q + m.by)));
-        all.map(|far| (1.0 - far / constants.blur.max(1e-3)).max(0.0)).sum::<f32>()
-    };
-    let cells = |p: Pos| masks.iter().map(|m| m.density.at(p).max(0.0)).sum::<f32>() / 3.0 / constants.dense;
-    let clear = |p: Pos| 1.0 - cells(p) - slate(p);
+/// the more opaque, until it is saturated. That is where the mask ends, so a place past it isn't less likely: the
+/// packet runs into what is there.
+fn thinned(from: Pos, p: Pos, shares: &[Share]) -> f32 {
+    let clear = |p: Pos| 1.0 - saturation(shares, p);
     let (here, there) = (clear(from), clear(p));
     if there <= 0.0 || there >= here { 1.0 } else { there / here }
 }
@@ -185,6 +143,20 @@ fn near_a_way(from: Pos, path: Pos, (a, b): (Pos, Pos), room: f32) -> Option<(f3
     ends.into_iter().chain([beside]).flatten().min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+/// Whether the ways of two packets come within `room` of each other: the same asked of either.
+pub(crate) fn contend(a: &Packet, b: &Packet, room: f32) -> bool {
+    let to_way = |p: Pos, (from, to): (Pos, Pos)| {
+        let way = to - from;
+        let along = ((p - from).dot(way) / way.dot(way).max(1e-12)).clamp(0.0, 1.0);
+        p.distance(from + way * along)
+    };
+    let (one, other) = ((a.position, a.intention), (b.position, b.intention));
+    let side = |p: Pos, (from, to): (Pos, Pos)| (to - from).x * (p - from).y - (to - from).y * (p - from).x;
+    let cross = side(one.0, other) * side(one.1, other) < 0.0 && side(other.0, one) * side(other.1, one) < 0.0;
+    let ends = [to_way(one.0, other), to_way(one.1, other), to_way(other.0, one), to_way(other.1, one)];
+    room > 0.0 && (cross || ends.into_iter().any(|d| d < room))
+}
+
 pub(crate) fn masks(feedback: &[Feedback]) -> Vec<&Mask> {
     feedback.iter().filter_map(|f| f.mask.as_ref()).collect()
 }
@@ -224,18 +196,20 @@ impl Packet {
     /// What density leaves of its chance of going to `p`, and 0 where the mask ends before it.
     pub fn leave_of(&self, p: Pos, feedback: &[Feedback], constants: &Constants) -> f32 {
         let masks = masks(feedback);
-        let open = end_of(&Packet { intention: p, ..*self }, &masks, constants, |_| true).is_empty();
-        if open { thinned(self.position, p, &masks, constants) } else { 0.0 }
+        let shares = shares(&masks, constants);
+        let open = end_of(&Packet { intention: p, ..*self }, &masks, &shares, constants, 0.0).is_empty();
+        if open { thinned(self.position, p, &shares) } else { 0.0 }
     }
 
     /// The hard constraints on the way to the likeliest place in its cone.
     pub fn stopped_by(&self, feedback: &[Feedback], constants: &Constants) -> Vec<Constraint> {
-        end_of(self, &masks(feedback), constants, |_| true)
+        let masks = masks(feedback);
+        end_of(self, &masks, &shares(&masks, constants), constants, 0.0)
     }
 
     /// Picks where to go by chance, out of its cone with everything its cells lay over it. With no
     /// capacity to turn that is the likeliest place.
-    fn pick(&self, masks: &[&Mask], constants: &Constants) -> Pos {
+    fn pick(&self, shares: &[Share], constants: &Constants) -> Pos {
         let (likeliest, reach) = self.cone_with(self.impulse, constants);
         let draw = |n: u32| {
             // Drawn as often as `chance_of` says.
@@ -245,7 +219,7 @@ impl Packet {
         };
         let goes = |n: &u32, p: Pos| {
             self.affords(p - self.position, self.impulse, constants)
-                && thinned(self.position, p, masks, constants) > self.chance(3 * n + 2)
+                && thinned(self.position, p, shares) > self.chance(3 * n + 2)
         };
         let draws = if reach > 0.0 { DRAWS } else { 0 };
         (0..draws).map(|n| (n, draw(n))).find(|(n, p)| goes(n, *p)).map_or(likeliest, |(_, p)| p)
@@ -255,9 +229,10 @@ impl Packet {
     /// and on along what stops it, until something else is in the way, if it can afford to.
     pub fn path(&self, feedback: &[Feedback], constants: &Constants) -> Path {
         let masks = masks(feedback);
-        let picked = self.pick(&masks, constants);
+        let shares = shares(&masks, constants);
+        let picked = self.pick(&shares, constants);
         let leg = Packet { intention: picked, ..*self };
-        let stopped = end_of(&leg, &masks, constants, |_| true);
+        let stopped = end_of(&leg, &masks, &shares, constants, 0.0);
         let Some(from) = stopped.first().map(|c| c.point) else {
             return Path { picked, to: picked, ..Path::default() };
         };
@@ -269,7 +244,7 @@ impl Packet {
         let along = ways.max_by(|a, b| a.length().total_cmp(&b.length())).and_then(|way| {
             let leg = Packet { position: from, intention: from + way, ..*self };
             // Only what the movement heads into can stop it, not what it is moving along.
-            let then = end_of(&leg, &masks, constants, |c| c.toward.dot(way.unit()) > 1e-3);
+            let then = end_of(&leg, &masks, &shares, constants, 1e-3);
             let to = then.first().map_or(leg.intention, |c| c.point);
             self.affords(to - self.position, self.impulse, constants).then_some((to, then))
         });
@@ -277,22 +252,43 @@ impl Packet {
         Path { picked, to, stopped, then }
     }
 
+    /// Whether it goes before `other` where their ways contend. One that was in contention lately goes before one
+    /// that wasn't, and keeps the claim it drew then; otherwise it is by chance. Every cell that asks finds the
+    /// same: it goes by nothing that depends on who reads it.
+    pub(crate) fn goes_before(&self, other: &Packet) -> bool {
+        let claim = |p: &Packet| (p.claimed > 0, p.claim());
+        let apart = self.position - other.position;
+        claim(self).cmp(&claim(other)).then(apart.y.total_cmp(&0.0)).then(apart.x.total_cmp(&0.0)).is_gt()
+    }
+
+    /// The claim it keeps while it has one, or the one it would draw now.
+    pub(crate) fn claim(&self) -> u32 {
+        let m = self.momentum;
+        let state = [self.mass.to_bits(), m.x.to_bits(), m.y.to_bits(), self.energy.to_bits(), self.phase, self.twin];
+        if self.claimed > 0 { self.claim } else { hash(state) }
+    }
+
     /// A number from 0 to 1 that nothing else about the packet tells: a hash of its state and `salt`.
     fn chance(&self, salt: u32) -> f32 {
         let (p, m) = (self.position, self.momentum);
         let state = [p.x.to_bits(), p.y.to_bits(), m.x.to_bits(), m.y.to_bits(), self.phase, self.twin, salt];
-        let mix = |h: u32, v: u32| {
-            let h = (h ^ v).wrapping_mul(0x9e37_79b1);
-            let h = (h ^ h >> 15).wrapping_mul(0x85eb_ca77);
-            h ^ h >> 13
-        };
-        (state.into_iter().fold(0x2545_f491, mix) >> 8) as f32 / (1 << 24) as f32
+        (hash(state) >> 8) as f32 / (1 << 24) as f32
     }
+}
+
+fn hash<const N: usize>(state: [u32; N]) -> u32 {
+    let mix = |h: u32, v: u32| {
+        let h = (h ^ v).wrapping_mul(0x9e37_79b1);
+        let h = (h ^ h >> 15).wrapping_mul(0x85eb_ca77);
+        h ^ h >> 13
+    };
+    state.into_iter().fold(0x2545_f491, mix)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Physics;
 
     /// Numbers from 0 to 1 by a fixed pattern.
     fn numbers(k: u32) -> impl FnMut() -> f32 {
@@ -317,7 +313,7 @@ mod tests {
                 let origin = Pos::new(r() * 2.0 - 1.0, r() * 2.0 - 1.0);
                 (origin, Field { value, slope: value, origin, ..Field::local_density([]) })
             };
-            let known = [0, 1, 2].map(|_| field(&mut r)).map(|(way, f)| (Some(way), f));
+            let known = [0, 1, 2].map(|_| field(&mut r));
             let from = Pos::new(r() * 3.0 - 1.5, r() * 3.0 - 1.5);
             let way = Pos::new(r() - 0.5, r() - 0.5).unit() * 0.57;
             let limit = 0.4 + r();
@@ -327,7 +323,9 @@ mod tests {
             }
             let leg = Packet::new(1.0, from, way, 0);
             let first = (0..=FINE).map(|n| n as f32 / FINE as f32).find(|&t| density(t) > limit + 1e-4);
-            let got = first_too_dense(&known, &leg, limit);
+            let constants = Constants { dense: limit, ..Physics::new(2, 2).constants };
+            let shares = known.map(|(way, f)| Share::of_cell(way, f, &constants));
+            let got = first_saturated(&shares, &leg, 0.0);
             match first {
                 Some(t) => {
                     met += 1;
