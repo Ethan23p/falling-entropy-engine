@@ -9,17 +9,24 @@ use engine::glam::Vec2;
 use engine::wgpu;
 use v4::{Pos, ROW, Universe};
 
-/// What makes matter, as named in the config and the menu.
-pub const SOURCES: &[&str] = &["Density fields", "A ball for each cell", "A ball for each packet"];
+/// What makes matter, as named in the config.
+pub const SOURCES: &[&str] = &["Density fields", "A ball a cell", "A ball a packet"];
 pub const FIELDS: usize = 0;
+pub const CELLS: usize = 1;
 pub const PACKETS: usize = 2;
-pub const SHAPES: &[&str] = &["None", "Triangles", "Squares", "Hexagons"];
+pub const SHAPES: &[&str] = &["Every pixel", "Triangles", "Squares", "Hexagons"];
 pub const NONE: usize = 0;
 pub const TRIANGLES: usize = 1;
 pub const SQUARES: usize = 2;
 pub const HEXAGONS: usize = 3;
 pub const EDGES: &[&str] = &["Rough", "Rounded", "The fields' own"];
+pub const ROUNDED: usize = 1;
+pub const DENSITY_EDGES: usize = 2;
 pub const LATTICES: &[&str] = &["None", "Dots at centers", "Dots at corners", "Lines", "Triangles"];
+pub const NO_LATTICE: usize = 0;
+pub const CORNERS: usize = 2;
+pub const LINES: usize = 3;
+pub const THIRDS: usize = 4;
 
 /// The choices. `Default` is what ships.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,26 +86,6 @@ impl Default for Look {
             lattice_over: false,
             outline: 0.0,
         }
-    }
-}
-
-/// The sizes the menu steps through, as regions across a cell. The config has everything between and beyond.
-pub const SIZES: [f32; 12] = [0.125, 0.25, 1.0 / 3.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0, 32.0];
-
-/// The next size finer than `fine`, or coarser.
-pub fn step(fine: f32, finer: bool) -> f32 {
-    let next =
-        if finer { SIZES.iter().find(|s| **s > fine * 1.01) } else { SIZES.iter().rev().find(|s| **s < fine * 0.99) };
-    next.copied().unwrap_or(fine)
-}
-
-/// How large a region is, in cells.
-pub fn size_name(fine: f32) -> String {
-    let short = |v: f32| format!("{}", (v * 100.0).round() / 100.0);
-    match fine {
-        _ if (fine - 1.0).abs() < 0.01 => "1 cell".into(),
-        _ if fine > 1.0 => format!("1/{} cell", short(fine)),
-        _ => format!("{} cells", short(1.0 / fine)),
     }
 }
 
@@ -384,21 +371,6 @@ impl Painter {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_menu_steps_through_every_size_both_ways() {
-        let mut fine = SIZES[0];
-        for next in &SIZES[1..] {
-            fine = step(fine, true);
-            assert_eq!(fine, *next);
-        }
-        for next in SIZES[..SIZES.len() - 1].iter().rev() {
-            fine = step(fine, false);
-            assert_eq!(fine, *next);
-        }
-        assert_eq!(size_name(3.0), "1/3 cell");
-        assert_eq!(size_name(1.0 / 3.0), "3 cells");
-    }
 
     #[test]
     fn extreme_looks_still_fit_the_gpu() {

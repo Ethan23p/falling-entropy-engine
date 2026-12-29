@@ -6,7 +6,6 @@
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
 
-use crate::look::{self, LATTICES, Look, SHAPES};
 use crate::view::Rect;
 
 const PANEL: u32 = 0x161922;
@@ -33,20 +32,6 @@ pub enum Action {
     Copy,
     Paste,
     Forget,
-    /// Draw packets in their own colours, or by their motion.
-    Colours,
-    Motion,
-    /// Draw the momentum that cells pass on.
-    Flow,
-    /// What regions the field is drawn in, and how fine: the next size, or the one before it.
-    Shape(usize),
-    Finer,
-    Coarser,
-    Offset,
-    /// The next of each: what makes matter, how edges run, and the lattice.
-    Source,
-    Edges,
-    Lattice,
 }
 
 /// What the menu shows: the game's state, as the menu needs it.
@@ -57,9 +42,6 @@ pub struct State<'a> {
     /// Each brush, and the colour of what it pours if it pours anything.
     pub brushes: &'a [(&'a str, Option<u32>)],
     pub brush: usize,
-    pub motion: bool,
-    pub flow: bool,
-    pub look: &'a Look,
     /// The scene running, and every scene the player can load (the sandbox, the scenes,
     /// the saved ones), with which of them is running.
     pub scene: &'a str,
@@ -194,43 +176,6 @@ impl Menu {
         controls.push(("Restart".into(), false, Action::Restart));
         controls.push(("Loop".into(), state.looping, Action::Loop));
         row(&mut chips, &mut y, controls, &[]);
-        section(&mut labels, &mut y, "View");
-        row(
-            &mut chips,
-            &mut y,
-            vec![
-                ("Colours".into(), !state.motion, Action::Colours),
-                ("Motion".into(), state.motion, Action::Motion),
-                ("Flow".into(), state.flow, Action::Flow),
-            ],
-            &[],
-        );
-        section(&mut labels, &mut y, "Draw as");
-        let l = state.look;
-        // The shapes that regions can have, then every pixel by itself.
-        let order = [look::SQUARES, look::HEXAGONS, look::TRIANGLES, look::NONE];
-        let shape = |k: usize| {
-            let name = if k == look::NONE { "Pixels" } else { SHAPES[k] };
-            (name.into(), l.shape == k, Action::Shape(k))
-        };
-        let mut drawn: Vec<(String, bool, Action)> = order.into_iter().map(shape).collect();
-        if l.shape != look::NONE {
-            drawn.push(("-".into(), false, Action::Coarser));
-            drawn.push((look::size_name(l.fine), false, Action::Finer));
-            drawn.push(("+".into(), false, Action::Finer));
-        }
-        if l.shape == look::SQUARES {
-            drawn.push(("Offset".into(), l.offset, Action::Offset));
-        }
-        row(&mut chips, &mut y, drawn, &[]);
-        let source = ["Density fields", "Cell balls", "Packet balls"][l.source.min(2)];
-        let mut drawn = vec![(source.into(), false, Action::Source)];
-        if l.shape != look::NONE {
-            drawn.push((["Rough edges", "Rounded edges", "Field edges"][l.edges.min(2)].into(), false, Action::Edges));
-        }
-        let lattice = LATTICES[l.lattice.min(LATTICES.len() - 1)];
-        drawn.push((format!("Lattice: {}", lattice.to_lowercase()), false, Action::Lattice));
-        row(&mut chips, &mut y, drawn, &[]);
         section(&mut labels, &mut y, "Brush");
         row(
             &mut chips,

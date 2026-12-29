@@ -15,6 +15,7 @@ mod look;
 mod matter;
 mod menu;
 mod overlay;
+mod profiles;
 // The harness, which is native only, uses more of it than the game does.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod scene;
@@ -35,6 +36,9 @@ const SPEED_NAMES: [&str; 5] = ["0.25x", "0.5x", "1x", "2x", "4x"];
 const VIEWS: &[&str] = &["Play field", "Zoo"];
 const ZOO: usize = 1;
 
+/// What the colour of matter says.
+const COLOURINGS: &[&str] = &["Mass", "Motion"];
+
 /// What the player can paint with: each mass, walls, and the eraser.
 fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
     let pours = matter::MATTER.iter().map(|&(mass, name, colour)| (name, Some(colour), Brush::Matter(mass)));
@@ -44,6 +48,9 @@ fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
 #[derive(Clone)]
 pub struct Config {
     pub look: Look,
+    /// Which of `COLOURINGS`, and whether the momentum that cells passed on lately is drawn too.
+    pub motion: usize,
+    pub flow: bool,
     pub glow: f32,
     pub fades: f32,
     pub constants: v4::Constants,
@@ -60,6 +67,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             look: Look::default(),
+            motion: 0,
+            flow: false,
             glow: 1.0,
             fades: 0.92,
             constants: scene::sandbox().physics.constants,
@@ -86,6 +95,8 @@ impl Config {
             debug: self.debug,
             look: self.look,
             sandbox: (self.columns.max(3.0) as usize, self.rows.max(3.0) as usize),
+            motion: self.motion == 1,
+            flow: self.flow,
             glow: self.glow,
             fades: self.fades,
         }
@@ -97,42 +108,38 @@ impl Tunable for Config {
 
     fn schema(s: &mut Schema<Self>) {
         s.views(VIEWS);
-        s.group("Regions")
+        s.group("Rendering: view")
+            .choice("motion", "Colour shows", COLOURINGS, |c| &mut c.motion)
+            .float("white_at", "Speed shown white", "cells/phase", 0.001..=2.0, 0.001, |c| &mut c.white_at)
+            .toggle("flow", "Show momentum flow", |c| &mut c.flow)
+            .float("glow", "Flow brightness", "×", 0.0..=100.0, 0.1, |c| &mut c.glow)
+            .float("fades", "Flow lingers", "", 0.0..=1.0, 0.005, |c| &mut c.fades);
+        s.group("Rendering: matter")
+            .choice("source", "Matter from", SOURCES, |c| &mut c.look.source)
+            .float("matter", "Matter over", "", 0.0..=5.0, 0.01, |c| &mut c.look.dense)
+            .float("shade", "Thin matter fades", "", 0.0..=1.0, 0.01, |c| &mut c.look.shade);
+        s.group("Rendering: regions")
             .choice("shape", "Shape", SHAPES, |c| &mut c.look.shape)
             .float("fine", "Regions a cell", "", 0.05..=128.0, 0.05, |c| &mut c.look.fine)
             .toggle("offset", "Offset squares", |c| &mut c.look.offset)
             .toggle("square", "True squares", |c| &mut c.look.square);
-        s.group("Matter and balls")
-            .choice("source", "Matter from", SOURCES, |c| &mut c.look.source)
-            .float("matter", "Matter over", "", 0.0..=5.0, 0.01, |c| &mut c.look.dense)
-            .float("shade", "Thin matter fades", "", 0.0..=1.0, 0.01, |c| &mut c.look.shade)
+        s.group("Rendering: edges")
+            .choice("edges", "Edges", EDGES, |c| &mut c.look.edges)
+            .float("round", "Rounding", "", 0.0..=1.0, 0.01, |c| &mut c.look.round)
+            .float("soft", "Softness", "cells", 0.0..=3.0, 0.01, |c| &mut c.look.soft);
+        s.group("Rendering: balls")
             .toggle("ball_fields", "Sized by density", |c| &mut c.look.ball_fields)
             .float("ball", "Ball size", "×", 0.01..=10.0, 0.01, |c| &mut c.look.ball)
             .float("ball_power", "Or by mass, power", "", -3.0..=3.0, 0.05, |c| &mut c.look.ball_power)
             .float("blend", "Flow together", "cells", 0.0..=5.0, 0.01, |c| &mut c.look.blend)
             .toggle("blend_all", "Colours merge", |c| &mut c.look.blend_all);
-        s.group("Edges")
-            .choice("edges", "Edges", EDGES, |c| &mut c.look.edges)
-            .float("round", "Rounding", "", 0.0..=1.0, 0.01, |c| &mut c.look.round)
-            .float("soft", "Softness", "cells", 0.0..=3.0, 0.01, |c| &mut c.look.soft);
-        s.group("Lattice")
+        s.group("Rendering: lattice")
             .choice("lattice", "Lattice", LATTICES, |c| &mut c.look.lattice)
             .float("lattice_size", "Size", "cells", 0.001..=0.5, 0.001, |c| &mut c.look.lattice_size)
             .float("lattice_opacity", "Opacity", "", 0.0..=1.0, 0.01, |c| &mut c.look.lattice_opacity)
             .toggle("lattice_over", "Over the matter", |c| &mut c.look.lattice_over)
             .float("outline", "Field outline", "cells", 0.0..=0.5, 0.005, |c| &mut c.look.outline);
-        s.group("Motion and flow")
-            .float("white_at", "Speed shown white", "cells/phase", 0.001..=2.0, 0.001, |c| &mut c.white_at)
-            .float("glow", "Flow brightness", "×", 0.0..=100.0, 0.1, |c| &mut c.glow)
-            .float("fades", "Flow lingers", "", 0.0..=1.0, 0.005, |c| &mut c.fades);
-        s.group("Sandbox size (once empty or restarted)")
-            .float("columns", "Columns", "", 3.0..=400.0, 1.0, |c| &mut c.columns)
-            .float("rows", "Rows", "", 3.0..=400.0, 1.0, |c| &mut c.rows);
-        s.group("Running")
-            .float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate)
-            .float("brush_rate", "Brush pours", "/s", 0.1..=2000.0, 0.1, |c| &mut c.brush_rate)
-            .float("brush_spread", "Brush spread", "cells", 0.0..=30.0, 0.05, |c| &mut c.brush_spread);
-        s.group("Physics (a scene's own values win)")
+        s.group("Simulation: physics")
             .float("gravity", "Gravity", "", -0.5..=0.5, 0.0001, |c| &mut c.constants.gravity)
             .float("drag", "Drag (moving)", "", 0.0..=1.0, 0.0005, |c| &mut c.constants.drag)
             .float("friction", "Friction (turning)", "", 0.0..=1.0, 0.001, |c| &mut c.constants.friction)
@@ -142,8 +149,23 @@ impl Tunable for Config {
             .float("room", "Room to a packet", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.room)
             .float("contentment", "Contentment", "", 0.0..=0.1, 0.0001, |c| &mut c.constants.contentment)
             .toggle("transfer", "Pass momentum on", |c| &mut c.constants.transfer);
-        s.group("Debug")
-            .toggle("debug", "Show the readout: what's running, and where the energy went", |c| &mut c.debug);
+        s.group("Simulation: speed").float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate);
+        s.group("Simulation: sandbox size")
+            .float("columns", "Columns", "", 3.0..=400.0, 1.0, |c| &mut c.columns)
+            .float("rows", "Rows", "", 3.0..=400.0, 1.0, |c| &mut c.rows);
+        s.group("Brush").float("brush_rate", "Brush pours", "/s", 0.1..=2000.0, 0.1, |c| &mut c.brush_rate).float(
+            "brush_spread",
+            "Brush spread",
+            "cells",
+            0.0..=30.0,
+            0.05,
+            |c| &mut c.brush_spread,
+        );
+        s.group("Debug").toggle("debug", "Readout of energy", |c| &mut c.debug);
+    }
+
+    fn presets() -> Vec<(&'static str, Self)> {
+        profiles::all()
     }
 }
 
@@ -202,20 +224,9 @@ impl Game {
 
     fn act(&mut self, action: Action) {
         let g = &mut self.field;
-        let look = &mut self.tuner.current.look;
         match action {
             Action::Pause => g.paused = !g.paused,
             Action::Step => g.step = true,
-            Action::Colours => g.motion = false,
-            Action::Motion => g.motion = true,
-            Action::Flow => g.flow = !g.flow,
-            Action::Shape(shape) => look.shape = shape,
-            Action::Finer => look.fine = look::step(look.fine, true),
-            Action::Coarser => look.fine = look::step(look.fine, false),
-            Action::Offset => look.offset = !look.offset,
-            Action::Source => look.source = (look.source + 1) % SOURCES.len(),
-            Action::Edges => look.edges = (look.edges + 1) % EDGES.len(),
-            Action::Lattice => look.lattice = (look.lattice + 1) % LATTICES.len(),
             Action::Speed => g.speed = (g.speed + 1) % SPEEDS.len(),
             Action::Restart => g.restart(),
             Action::Loop => g.looping = !g.looping,
@@ -311,9 +322,6 @@ impl App for Game {
             looping: self.field.looping,
             brushes: &brushes,
             brush: self.brush,
-            motion: self.field.motion,
-            flow: self.field.flow,
-            look: &self.tuner.current.look,
             scene: &scene,
             scenes: &names,
             current,
@@ -395,6 +403,14 @@ fn main() {
         && let Some(s) = scene::ALL.iter().find(|s| s.name.eq_ignore_ascii_case(&name))
     {
         game.field.load(Source::Scene(s));
+    }
+    // `--profile <name>` starts from the first built-in profile whose name has that in it.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(name) = std::env::args().skip_while(|a| a != "--profile").nth(1) {
+        match profiles::all().into_iter().find(|(n, _)| n.contains(&name)) {
+            Some((_, values)) => game.tuner.current = values,
+            None => eprintln!("no profile named {name}"),
+        }
     }
     // `--set "fine = 8; edges = 1"` sets values of the config, by the names its Copy gives them.
     #[cfg(not(target_arch = "wasm32"))]
