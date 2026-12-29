@@ -19,9 +19,10 @@ pub const NONE: usize = 0;
 pub const TRIANGLES: usize = 1;
 pub const SQUARES: usize = 2;
 pub const HEXAGONS: usize = 3;
-pub const EDGES: &[&str] = &["Rough", "Rounded", "The fields' own"];
+pub const EDGES: &[&str] = &["Rough", "Rounded", "The fields' own", "Sloped"];
 pub const ROUNDED: usize = 1;
 pub const DENSITY_EDGES: usize = 2;
+pub const SLOPED: usize = 3;
 pub const LATTICES: &[&str] = &["None", "Dots at centers", "Dots at corners", "Lines", "Triangles"];
 pub const NO_LATTICE: usize = 0;
 pub const CORNERS: usize = 2;
@@ -95,6 +96,7 @@ pub struct Inks {
     pub environment: u32,
     pub lattice: u32,
     pub edge: u32,
+    pub solid: u32,
 }
 
 /// One frame, as the shader reads it.
@@ -103,6 +105,8 @@ pub struct Picture {
     look: Vec<u8>,
     cells: Vec<u8>,
     grains: Vec<u8>,
+    /// Every edge of the solids, one solid after another.
+    edges: Vec<u8>,
     dims: (u32, u32),
 }
 
@@ -158,6 +162,14 @@ impl Picture {
                 widest = widest.max(radius(look, mass, mass * d.slope / d.value.max(1e-6)));
             }
         }
+        // Solids first, then what bounds the field, which has one edge: that lies over them.
+        let (shapes, bounds): (Vec<_>, Vec<_>) = u.solids().iter().partition(|s| s.edges.len() > 1);
+        for s in shapes.into_iter().chain(bounds) {
+            for (k, f) in s.edges.iter().enumerate() {
+                let last = if k + 1 < s.edges.len() { 0.0 } else { (k + 1).min(2) as f32 };
+                put(&mut out.edges, &[f.rises.x, f.rises.y, f.origin.dot(f.rises), last]);
+            }
+        }
         // No finer than the screen's pixels, and no more than fit.
         let (least, most) = space.extent();
         let long = (most.x - least.x).max(most.y - least.y);
@@ -190,7 +202,8 @@ impl Picture {
         put(l, &[look.lattice_size, look.lattice_opacity]);
         put_u(l, &[look.lattice_over as u32, inks.lattice, inks.environment, inks.edge]);
         put(l, &[look.outline]);
-        put_i(l, &[reach.ceil().clamp(1.0, RINGS) as i32, 0]);
+        put_i(l, &[reach.ceil().clamp(1.0, RINGS) as i32]);
+        put_u(l, &[(out.edges.len() / 16) as u32, inks.solid, 0]);
         out
     }
 }
@@ -236,6 +249,7 @@ impl Painter {
                 entry(0, buffer(wgpu::BufferBindingType::Uniform)),
                 entry(1, buffer(storage)),
                 entry(2, buffer(storage)),
+                entry(3, buffer(storage)),
             ],
         });
         let texture = wgpu::BindingType::Texture {
@@ -302,6 +316,7 @@ impl Painter {
         let look = buffer(&picture.look, wgpu::BufferUsages::UNIFORM);
         let cells = buffer(&picture.cells, wgpu::BufferUsages::STORAGE);
         let grains = buffer(&picture.grains, wgpu::BufferUsages::STORAGE);
+        let edges = buffer(&picture.edges, wgpu::BufferUsages::STORAGE);
         let fields = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("look: fields"),
             layout: &self.fields,
@@ -309,6 +324,7 @@ impl Painter {
                 wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: cells.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: grains.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: edges.as_entire_binding() },
             ],
         });
         let most = device.limits().max_texture_dimension_2d;
@@ -375,13 +391,13 @@ mod tests {
     #[test]
     fn extreme_looks_still_fit_the_gpu() {
         let u = crate::scene::Run::new(&crate::scene::sandbox()).universe;
-        let inks = Inks { environment: 0, lattice: 0, edge: 0 };
+        let inks = Inks { environment: 0, lattice: 0, edge: 0, solid: 0 };
         for fine in [0.0, 1e-3, 0.05, 1.0, 64.0, 1e6] {
             for shape in [NONE, TRIANGLES, SQUARES, HEXAGONS] {
                 let look = Look { fine, shape, ball: 100.0, blend: 100.0, ..Look::default() };
                 let p = Picture::of(&u, &look, (Vec2::ZERO, 30.0), inks, |_| 0, |_| 0, |_| 0);
                 assert!(p.dims.0 <= 8192 && p.dims.1 <= 8192, "{fine} {shape}: {:?}", p.dims);
-                assert_eq!(p.look.len(), 136, "as the shader's struct");
+                assert_eq!(p.look.len(), 144, "as the shader's struct");
                 assert_eq!(p.cells.len(), 32 * u.cells.len());
             }
         }

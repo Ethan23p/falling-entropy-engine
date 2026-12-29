@@ -422,16 +422,10 @@ impl Zoo {
                 overlay::line(shapes, at(middle - along), at(middle + along), k * 0.035, rgba(MUTED, 0.9));
             }
         }
-        // Any surface laid across it: every cell has the same line, so the first one's will do.
+        // Any solid laid over it.
         let (least, most) = u.physics.space.extent();
-        for f in u.cells[0].fields.iter().filter(|f| f.kind == Kind::Boundary && f.value == 1.0) {
-            let way = Pos::new(f.rises.y, -f.rises.x);
-            let reach = |edge: f32, from: f32, step: f32| if step == 0.0 { f32::NAN } else { (edge - from) / step };
-            // From where it comes onto the play field to where it leaves.
-            let (x, y) = (|e| reach(e, f.origin.x, way.x), |e| reach(e, f.origin.y, way.y));
-            let from = x(least.x).min(x(most.x)).max(y(least.y).min(y(most.y)));
-            let to = x(least.x).max(x(most.x)).min(y(least.y).max(y(most.y)));
-            overlay::line(shapes, at(f.origin + way * from), at(f.origin + way * to), k * 0.05, rgba(BLOCKED, 0.9));
+        for (from, to) in u.solids.iter().flat_map(|s| s.sides(least, most)) {
+            overlay::line(shapes, at(from), at(to), k * 0.05, rgba(BLOCKED, 0.9));
         }
         if l.cell {
             hex_outline(shapes, at(u.cells[self.stage.cell].position), k, k * 0.035, rgba(CELL, 1.0));
@@ -864,7 +858,7 @@ impl Zoo {
                     overlay::arrow(shapes, at(p.position), at(to), k * 0.04, rgba(VELOCITY, 1.0));
                 }
             }
-            Walls => self.draw_stopped(shapes, a, w),
+            Walls | Straight => self.draw_stopped(shapes, a, w),
             Passing | PassingFew => self.draw_passing(shapes, a, w),
             Cradle => {
                 for p in u.packets() {
@@ -1360,7 +1354,7 @@ impl Zoo {
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
-            Walls => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
+            Walls | Straight => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
             Pull => {
                 row(
                     "my placeholder",

@@ -19,7 +19,8 @@ struct Look {
     // How a region's rows sit: how far apart for their width, and whether every other one is shifted by half.
     tall: f32,
     offset: u32,
-    // 0 rough: regions as they are. 1 rounded: they flow into each other. 2 the fields' own outline.
+    // 0 rough: regions as they are. 1 rounded: they flow into each other. 2 the fields' own outline. 3 sloped:
+    // straight cuts from one to the next.
     edges: u32,
     round: f32,
     soft: f32,
@@ -43,6 +44,9 @@ struct Look {
     edge_width: f32,
     // How many rings of cells around a place can matter to it.
     rings: i32,
+    // How many edges the solids have together, and what solids look like.
+    edge_count: u32,
+    solid_ink: u32,
     pad0: u32,
 };
 
@@ -69,6 +73,9 @@ struct Grain {
 @group(0) @binding(0) var<uniform> look: Look;
 @group(0) @binding(1) var<storage, read> cells: array<Cell>;
 @group(0) @binding(2) var<storage, read> grains: array<Grain>;
+// Every edge of every solid: the way in, how far along that it lies, and 0, or what the solid it is the last edge
+// of is: 1 for what bounds the field, 2 for one on it.
+@group(0) @binding(3) var<storage, read> solid_edges: array<vec4f>;
 @group(1) @binding(0) var inks: texture_2d<f32>;
 @group(1) @binding(1) var grounds: texture_2d<f32>;
 
@@ -417,6 +424,151 @@ fn rounded(p: vec2f) -> vec4f {
     return vec4f(mix(next.rgb, best.rgb, mixed), some / max(all, 1e-5) - 0.5);
 }
 
+/// Regions joined by straight cuts. Between the centers of regions next to each other, how much matter there is
+/// changes evenly, a flat facet, so its outline is a straight line across each. This gives the ink with the most
+/// at `p`, how far inside matter that is, and how fast it changes there.
+struct Facet {
+    ink: vec4f,
+    slope: f32,
+};
+
+fn sloped(p: vec2f) -> Facet {
+    // The regions in a ring around a point near `p`: six triangles, four squares, or three of the others.
+    var ring = array<vec2f, 6>();
+    var n = 3;
+    if look.shape == 1u {
+        let e = look.size * TIP;
+        let a = p.x / (e * ROW);
+        let b = p.y / e - 0.5 * a;
+        var corner = vec2f(0.0);
+        var near = 1e9;
+        for (var k = 0; k < 4; k++) {
+            let at = floor(vec2f(a, b)) + vec2f(f32(k & 1), f32(k >> 1u));
+            let there = at.x * e * vec2f(ROW, 0.5) + at.y * e * vec2f(0.0, 1.0);
+            if distance(p, there) < near {
+                near = distance(p, there);
+                corner = there;
+            }
+        }
+        n = 6;
+        for (var k = 0; k < 6; k++) {
+            let side = 1.0471976 * f32(k);
+            ring[k] = corner + vec2f(cos(side), sin(side)) * e * TIP;
+        }
+    } else {
+        let s = across();
+        let r = floor(p.y / s.y);
+        if look.shape == 2u && look.offset == 0u {
+            n = 4;
+            let i = floor(p.x / s.x);
+            ring[0] = vec2f(i, r) * s;
+            ring[1] = vec2f(i + 1.0, r) * s;
+            ring[2] = vec2f(i + 1.0, r + 1.0) * s;
+            ring[3] = vec2f(i, r + 1.0) * s;
+        } else {
+            let f = p.y / s.y - r;
+            let shift = 0.5 * odd(i32(r));
+            let q = p.x / s.x - shift - 0.5 * f;
+            let i = floor(q) + shift;
+            ring[0] = vec2f(i + 1.0, r) * s;
+            ring[1] = vec2f(i + 0.5, r + 1.0) * s;
+            ring[2] = select(vec2f(i, r), vec2f(i + 1.5, r + 1.0), fract(q) + f > 1.0) * s;
+        }
+    }
+    var all = array<Texel, 6>();
+    var middle = vec2f(0.0);
+    var mean = 0.0;
+    var open = 0.0;
+    for (var k = 0; k < n; k++) {
+        middle += ring[k] / f32(n);
+        all[k] = texel(region(ring[k]));
+        if look.source != 0u {
+            // A region that holds a packet says 1, however small it is: no region counts beyond its own size.
+            all[k].ink.a = clamp(all[k].ink.a, -0.5 * look.size, 0.5 * look.size);
+        }
+        if all[k].ground.a > 0.75 {
+            mean += all[k].ink.a;
+            open += 1.0;
+        }
+    }
+    if open == 0.0 {
+        return Facet(vec4f(0.0, 0.0, 0.0, -1.0), 1.0);
+    }
+    mean /= open;
+    // Past the field or in a wall it goes on as it is here, so a body stays flush.
+    var sum = 0.0;
+    for (var k = 0; k < n; k++) {
+        if all[k].ground.a <= 0.75 {
+            all[k].ink.a = mean;
+        }
+        sum += all[k].ink.a / f32(n);
+    }
+    // The part of the ring that `p` is in: between the middle, where it is their mean, and two of them.
+    var best = 0;
+    var u = 0.0;
+    var v = 0.0;
+    var most = -1e9;
+    for (var k = 0; k < n; k++) {
+        let a = ring[k] - middle;
+        let b = ring[(k + 1) % n] - middle;
+        let d = p - middle;
+        let whole = a.x * b.y - a.y * b.x;
+        let one = (d.x * b.y - d.y * b.x) / whole;
+        let two = (a.x * d.y - a.y * d.x) / whole;
+        if min(one, two) > most {
+            most = min(one, two);
+            best = k;
+            u = one;
+            v = two;
+        }
+    }
+    let after = (best + 1) % n;
+    let a = ring[best] - middle;
+    let b = ring[after] - middle;
+    let to_a = all[best].ink.a - sum;
+    let to_b = all[after].ink.a - sum;
+    let slope = vec2f(to_a * b.y - to_b * a.y, to_b * a.x - to_a * b.x) / (a.x * b.y - a.y * b.x);
+    // The ink with the most in it at `p`.
+    var ink = vec3f(0.0);
+    var share = 0.0;
+    for (var k = 0; k < n; k++) {
+        if all[k].ink.a <= 0.0 || all[k].ground.a <= 0.75 {
+            continue;
+        }
+        var held = 0.0;
+        for (var j = 0; j < n; j++) {
+            if all[j].ink.a > 0.0 && all[j].ground.a > 0.75 && all3(all[j].ink.rgb, all[k].ink.rgb) {
+                held += (1.0 - u - v) / f32(n) + select(0.0, u, j == best) + select(0.0, v, j == after);
+            }
+        }
+        if held > share + 1e-5 {
+            share = held;
+            ink = all[k].ink.rgb;
+        }
+    }
+    return Facet(vec4f(ink, sum + u * to_a + v * to_b), length(slope));
+}
+
+/// Solids over what is drawn so far, their edges smoothed over a pixel.
+fn with_solids(color: vec3f, p: vec2f, pixel: f32, on_field: bool) -> vec3f {
+    var out = color;
+    var depth = 1e9;
+    for (var k = 0u; k < look.edge_count; k++) {
+        let edge = solid_edges[k];
+        depth = min(depth, dot(p, edge.xy) - edge.z);
+        if edge.w > 0.0 {
+            // Regions can stick out past the cells: what bounds the field covers that, a slab ends with the cells.
+            if depth > -pixel && (on_field || edge.w < 1.5) {
+                let inside = rgb(select(look.environment, look.solid_ink, edge.w > 1.5));
+                let line = clamp((look.edge_width - depth) / pixel + 0.5, 0.0, 1.0) * step(1e-6, look.edge_width);
+                out = mix(out, mix(inside, rgb(look.edge_ink), line), clamp(depth / pixel + 0.5, 0.0, 1.0));
+            }
+            depth = 1e9;
+        }
+    }
+    return out;
+}
+
 fn all3(a: vec3f, b: vec3f) -> bool {
     return all(abs(a - b) < vec3f(0.002));
 }
@@ -523,6 +675,10 @@ fn draw(@builtin(position) at: vec4f) -> @location(0) vec4f {
         let m = rounded(p);
         let sharp = max(look.size * look.scale * 0.6, 1.0) / (1.0 + soft * look.scale);
         color = mix(color, m.rgb, clamp(m.a * sharp * 2.0 + 0.5, 0.0, 1.0) * open);
+    } else if look.shape != 0u && look.edges == 3u {
+        let m = sloped(p);
+        let covered = clamp(m.ink.a / (max(m.slope, 1e-4) * pixel + soft) + 0.5, 0.0, 1.0) * open;
+        color = mix(color, over(ground, m.ink, ground), covered);
     } else {
         // The outline is the fields' own.
         var m = matter(p, vec2i(0), false);
@@ -547,5 +703,6 @@ fn draw(@builtin(position) at: vec4f) -> @location(0) vec4f {
         color = mix(color, ink, marks);
     }
     color = mix(color, rgb(look.edge_ink), outline(p, c, pixel));
+    color = with_solids(color, p, pixel, exists(c));
     return vec4f(color, 1.0);
 }

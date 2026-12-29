@@ -6,7 +6,7 @@
 
 use crate::cell::{Constraint, Obstruction, boundary, first_met, first_too_dense, inside};
 use crate::packet::FARTHEST;
-use crate::{Body, Constants, Feedback, Field, Impulse, Packet, Pos};
+use crate::{Body, Constants, Feedback, Field, Impulse, Packet, Pos, Solid};
 
 /// How many places in its cone a packet draws before it takes the likeliest.
 const DRAWS: u32 = 16;
@@ -20,6 +20,8 @@ pub struct Mask {
     pub sides: Vec<Pos>,
     /// Its boundary fields.
     pub edges: Vec<Field>,
+    /// The solids near it.
+    pub solids: Vec<Solid>,
     /// Its density field, with the packet's own mass left out.
     pub density: Field,
     /// Where each of the other packets in its region is, and where it means to be.
@@ -36,17 +38,19 @@ impl Mask {
         Mask {
             by: self.by + by,
             edges: self.edges.iter().map(|f| f.shifted(by)).collect(),
+            solids: self.solids.iter().map(|s| s.shifted(by)).collect(),
             density: self.density.shifted(by),
             others: self.others.iter().map(|(is, will)| (*is + by, *will + by)).collect(),
             ..self.clone()
         }
     }
 
-    /// Where `leg` meets the play field's boundary in this cell. A side ends where the cell's region
-    /// does: past that it is another cell's to say.
+    /// Where `leg` meets the play field's boundary in this cell, or a solid. A side of the cell ends where its
+    /// region does: past that it is another cell's to say. A solid is one wherever the leg meets it.
     fn ends<'a>(&'a self, leg: &'a Packet) -> impl Iterator<Item = Constraint> + 'a {
         let mine = |c: &Constraint| inside(c.point, self.by, &self.sides, self.edges.iter());
-        self.edges.iter().filter_map(|f| boundary(f, leg)).filter(mine)
+        let sides = self.edges.iter().filter_map(|f| boundary(f, leg)).filter(mine);
+        sides.chain(self.solids.iter().filter_map(|s| s.stops(leg)))
     }
 }
 
@@ -88,34 +92,66 @@ fn thinned(from: Pos, p: Pos, masks: &[&Mask], constants: &Constants) -> f32 {
     if there <= 0.0 || there >= here { 1.0 } else { there / here }
 }
 
-/// Where `leg` would come too near one of `others`: where that one is, where it means to be, or halfway,
-/// since something may stop it on the way. Each comes with the way to the cell whose it is. The way out is
+/// Where `leg` would come too near one of `others`: where that one is, or anywhere on its way to where it means
+/// to be, since something may stop it there. Each comes with the way to the cell whose it is. The way out is
 /// always open: a packet that is already that near one is only refused the way nearer.
 pub(crate) fn too_near(others: impl Iterator<Item = (Pos, Pos, Pos)>, leg: &Packet, room: f32) -> Vec<Constraint> {
     let path = leg.intention - leg.position;
-    let far = path.dot(path);
-    if room <= 0.0 || far <= 0.0 {
+    if room <= 0.0 || path.dot(path) <= 0.0 {
         return Vec::new();
     }
-    let meets = |cell: Pos, spot: Pos, room: f32| {
-        // Where the path comes within `room` of the spot, if it is on the way there.
-        let to = spot - leg.position;
-        let (ahead, over) = (to.dot(path), to.dot(to) - room * room);
-        let under = ahead * ahead - far * over;
-        if ahead <= 0.0 || under <= 0.0 {
-            return None;
-        }
-        let along = ((ahead - under.sqrt()) / far).max(0.0);
+    let meets = |cell: Pos, met: Option<(f32, Pos)>| {
+        let (along, near) = met?;
         let point = leg.position + path * along;
-        let toward = (spot - point).unit();
-        (along < 1.0).then_some(Constraint { obstruction: Obstruction::Density(cell), point, toward, along })
+        let toward = (near - point).unit();
+        Some(Constraint { obstruction: Obstruction::Density(cell), point, toward, along })
     };
     let each = |(cell, is, will): (Pos, Pos, Pos)| {
         // Going along with one that is already near is fine, closing in on it isn't.
         let apart = room.min(leg.position.distance(is) - 1e-4).max(0.0);
-        [meets(cell, is, room), meets(cell, (is + will) * 0.5, apart), meets(cell, will, apart)]
+        [
+            meets(cell, near_a_spot(leg.position, path, is, room)),
+            meets(cell, near_a_way(leg.position, path, (is, will), apart)),
+        ]
     };
     others.flat_map(each).flatten().collect()
+}
+
+/// How far along `path` from `from` it comes within `room` of `spot`, if it does: a ray against a circle.
+fn near_a_spot(from: Pos, path: Pos, spot: Pos, room: f32) -> Option<(f32, Pos)> {
+    let far = path.dot(path);
+    let to = spot - from;
+    let (ahead, over) = (to.dot(path), to.dot(to) - room * room);
+    let under = ahead * ahead - far * over;
+    if ahead <= 0.0 || under <= 0.0 {
+        return None;
+    }
+    let along = ((ahead - under.sqrt()) / far).max(0.0);
+    (along < 1.0).then_some((along, spot))
+}
+
+/// The same for anywhere on a straight way from one place to another, with the place on it that it comes near.
+fn near_a_way(from: Pos, path: Pos, (a, b): (Pos, Pos), room: f32) -> Option<(f32, Pos)> {
+    let way = b - a;
+    let long = way.dot(way);
+    if long < 1e-10 {
+        return near_a_spot(from, path, b, room);
+    }
+    let nearest = |p: Pos| ((p - a).dot(way) / long).clamp(0.0, 1.0);
+    let near = a + way * nearest(from);
+    if from.distance(near) <= room {
+        // Already that near: only the way nearer is refused.
+        return ((near - from).dot(path) > 0.0).then_some((0.0, near));
+    }
+    // It comes within `room` of one of the ends first, or of the way between them, which is straight.
+    let ends = [near_a_spot(from, path, a, room), near_a_spot(from, path, b, room)];
+    let out = Pos::new(-way.y, way.x).unit();
+    let out = if (from - a).dot(out) < 0.0 { out * -1.0 } else { out };
+    let (high, sinks) = ((from - a).dot(out) - room, -path.dot(out));
+    let along = high / sinks;
+    let at = (from + path * along - a).dot(way) / long;
+    let beside = (high >= 0.0 && sinks > 0.0 && along < 1.0 && at > 0.0 && at < 1.0).then_some((along, a + way * at));
+    ends.into_iter().chain([beside]).flatten().min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 pub(crate) fn masks(feedback: &[Feedback]) -> Vec<&Mask> {
@@ -220,5 +256,84 @@ impl Packet {
             h ^ h >> 13
         };
         (state.into_iter().fold(0x2545_f491, mix) >> 8) as f32 / (1 << 24) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers from 0 to 1 by a fixed pattern.
+    fn numbers(k: u32) -> impl FnMut() -> f32 {
+        let mut n = k.wrapping_mul(0x9e37_79b1) | 1;
+        move || {
+            n ^= n << 13;
+            n ^= n >> 17;
+            n ^= n << 5;
+            (n >> 8) as f32 / (1 << 24) as f32
+        }
+    }
+
+    const FINE: usize = 1000;
+
+    #[test]
+    fn evaluate_where_it_gets_too_dense_is_exact() {
+        let mut met = 0;
+        for k in 0..3000 {
+            let mut r = numbers(k);
+            let field = |r: &mut dyn FnMut() -> f32| {
+                let value = 0.5 + 6.0 * r();
+                let origin = Pos::new(r() * 2.0 - 1.0, r() * 2.0 - 1.0);
+                (origin, Field { value, slope: value, origin, ..Field::local_density([]) })
+            };
+            let known = [field(&mut r), field(&mut r), field(&mut r)];
+            let from = Pos::new(r() * 3.0 - 1.5, r() * 3.0 - 1.5);
+            let way = Pos::new(r() - 0.5, r() - 0.5).unit() * 0.57;
+            let limit = 0.4 + r();
+            let density = |t: f32| known.iter().map(|(_, f)| f.at(from + way * t).max(0.0)).sum::<f32>() / 3.0;
+            if density(0.0) > limit {
+                continue;
+            }
+            let leg = Packet::new(1.0, from, way, 0);
+            let first = (0..=FINE).map(|n| n as f32 / FINE as f32).find(|&t| density(t) > limit + 1e-4);
+            let got = first_too_dense(&known, &leg, limit);
+            match first {
+                Some(t) => {
+                    met += 1;
+                    let c = got.first().unwrap_or_else(|| panic!("{k}: missed it at {t}"));
+                    assert!(c.along <= t + 1e-3 && (density(c.along) - limit).abs() < 1e-3, "{k}: {} for {t}", c.along);
+                }
+                None => assert!(got.is_empty() || (density(got[0].along) - limit).abs() < 1e-3, "{k}: {got:?}"),
+            }
+        }
+        assert!(met > 50, "{met}");
+    }
+
+    #[test]
+    fn evaluate_room_holds_all_along_the_way_of_another() {
+        let mut met = 0;
+        for k in 0..3000 {
+            let mut r = numbers(k);
+            let mut spot = || Pos::new(r() - 0.5, r() - 0.5);
+            let (a, b, from) = (spot(), spot(), spot() * 2.0);
+            let path = spot().unit() * 0.57;
+            let room = 0.1;
+            let far = |t: f32| {
+                let p = from + path * t;
+                (0..=100).map(|n| p.distance(a + (b - a) * (n as f32 / 100.0))).fold(f32::MAX, f32::min)
+            };
+            if far(0.0) <= room {
+                continue;
+            }
+            let first = (0..=1000).map(|n| n as f32 / 1000.0).find(|&t| far(t) < room - 1e-4);
+            let got = near_a_way(from, path, (a, b), room);
+            assert!(first.is_none() || got.is_some(), "{k}: missed it at {first:?}");
+            if let Some((along, near)) = got {
+                met += 1;
+                assert!((far(along) - room).abs() < 2e-3, "{k}: {} at {along}", far(along));
+                assert!((near.distance(from + path * along) - room).abs() < 1e-3, "{k}");
+            }
+        }
+        assert!(met > 50, "{met}");
     }
 }

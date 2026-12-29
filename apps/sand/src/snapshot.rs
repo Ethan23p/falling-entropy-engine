@@ -7,11 +7,14 @@
 //! name My pile
 //! physics columns=28 rows=24 gravity=0.0033 ...
 //! walls 12 13 14
+//! solid 0 9 0.5 0.87 ...
 //! packet 2 10.5 3.25 0 0.12
 //! ```
+//!
+//! A solid is its edges, four numbers each: a point on it, and the way in.
 
 use engine::tune::storage;
-use v4::{Constants, Pos};
+use v4::{Constants, Pos, Solid};
 
 use crate::matter;
 use crate::scene::{self, Start};
@@ -47,6 +50,13 @@ pub fn to_text(start: &Start) -> String {
         out += &format!(" {i}");
     }
     out.push('\n');
+    for s in &start.solids {
+        out += "solid";
+        for f in &s.edges {
+            out += &format!(" {} {} {} {}", f.origin.x, f.origin.y, f.rises.x, f.rises.y);
+        }
+        out.push('\n');
+    }
     for p in &start.packets {
         let v = p.velocity();
         out += &format!("packet {} {} {} {} {}\n", p.mass, p.position.x, p.position.y, v.x, v.y);
@@ -61,7 +71,7 @@ pub fn from_text(text: &str) -> Option<Start> {
         return None;
     }
     let mut name = String::from("Pasted");
-    let (mut physics, mut walls, mut packets) = (None, Vec::new(), Vec::new());
+    let (mut physics, mut walls, mut solids, mut packets) = (None, Vec::new(), Vec::new(), Vec::new());
     for line in lines {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         match word {
@@ -83,6 +93,14 @@ pub fn from_text(text: &str) -> Option<Start> {
                 }));
             }
             "walls" => walls = rest.split_whitespace().filter_map(|i| i.parse().ok()).collect(),
+            "solid" => {
+                let v: Vec<f32> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                let edge = |v: &[f32; 4]| Solid::past(Pos::new(v[0], v[1]), Pos::new(v[2], v[3])).edges;
+                let edges: Vec<_> = v.as_chunks::<4>().0.iter().flat_map(edge).collect();
+                if !edges.is_empty() && v.iter().all(|v| v.is_finite()) {
+                    solids.push(Solid { edges });
+                }
+            }
             "packet" => {
                 let v: Vec<f32> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
                 if let [mass, x, y, vx, vy] = v[..]
@@ -97,7 +115,7 @@ pub fn from_text(text: &str) -> Option<Start> {
     }
     let physics = physics?;
     walls.retain(|&i: &usize| i < physics.space.len());
-    Some(Start { name, physics, walls, packets, sources: Vec::new() })
+    Some(Start { name, physics, walls, solids, packets, sources: Vec::new() })
 }
 
 /// The scenes saved on this device, oldest first.
@@ -162,8 +180,16 @@ mod tests {
 
     #[test]
     fn a_scene_reads_back_as_written() {
-        let silo = scene::ALL.iter().find(|s| s.name == "Silo").expect("a silo").start();
+        let start = |name| scene::ALL.iter().find(|s| s.name == name).expect(name).start();
+        let silo = start("Silo");
         assert_eq!(from_text(&to_text(&silo)), Some(silo));
+        let slopes = start("Slopes");
+        let back = from_text(&to_text(&slopes)).expect("a scene");
+        let edges = |s: &Start| s.solids.iter().flat_map(|s| s.edges.clone()).collect::<Vec<_>>();
+        assert_eq!(slopes.solids.len(), back.solids.len());
+        for (a, b) in edges(&slopes).iter().zip(edges(&back)) {
+            assert!(a.origin == b.origin && a.rises.distance(b.rises) < 1e-6, "{a:?} {b:?}");
+        }
         assert!(from_text("not a scene").is_none());
     }
 }

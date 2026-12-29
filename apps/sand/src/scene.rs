@@ -2,7 +2,7 @@
 //! drawn as a map, a character for each cell, with what it is for and what good looks like. [`Run`] runs
 //! one, and keeps the books on where its energy went.
 
-use v4::{Constants, Packet, Physics, Pos, Universe, overlaps};
+use v4::{Constants, Packet, Physics, Pos, Solid, Universe, overlaps};
 
 use crate::matter::{self, VIOLET, YELLOW};
 
@@ -16,6 +16,7 @@ pub struct Start {
     pub physics: Physics,
     /// The cells that are missing.
     pub walls: Vec<usize>,
+    pub solids: Vec<Solid>,
     pub packets: Vec<Packet>,
     pub sources: Vec<Source>,
 }
@@ -42,6 +43,8 @@ pub struct Scene {
     pub expect: &'static [&'static str],
     /// `#` is a wall, a digit is packets of that mass (two to a cell of the light ones), `v` is a source.
     pub map: &'static [&'static str],
+    /// What it has with straight edges.
+    pub solids: fn() -> Vec<Solid>,
     pub pours: Option<Source>,
     pub tune: fn(&mut Constants),
     /// Phases for the packets to come to rest in before the scene starts.
@@ -75,23 +78,114 @@ pub fn physics(columns: usize, rows: usize) -> Physics {
     })
 }
 
-/// The sandbox: an empty field, 4:3.
-pub const SANDBOX: (usize, usize) = (28, 24);
+/// The sandbox: an empty field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sandbox {
+    pub columns: usize,
+    pub rows: usize,
+    /// Which of [`OUTLINES`].
+    pub outline: usize,
+}
+
+pub const SANDBOX: Sandbox = Sandbox { columns: 28, rows: 24, outline: RECTANGLE };
+
+/// The shapes a sandbox can have. The first two are as large as its columns and rows, the others have as much
+/// room in all.
+pub const OUTLINES: &[&str] =
+    &["Along the cells", "Rectangle", "Landscape, 4:3", "Portrait, 3:4", "Square", "Hexagon", "Bolt"];
+const RECTANGLE: usize = 1;
+const SQUARE: usize = 4;
+const HEXAGON: usize = 5;
+pub const BOLT: usize = 6;
 
 pub fn sandbox() -> Start {
     sandbox_of(SANDBOX)
 }
 
-/// A sandbox of this many columns and rows of cells.
-pub fn sandbox_of((columns, rows): (usize, usize)) -> Start {
+pub fn sandbox_of(of: Sandbox) -> Start {
+    let (space, solids) = of.lay_out();
     Start {
         name: "Sandbox".into(),
-        physics: physics(columns, rows),
+        physics: physics(space.0, space.1),
         walls: Vec::new(),
+        solids,
         packets: Vec::new(),
         sources: Vec::new(),
     }
 }
+
+/// Everything outside the convex shape with these corners.
+fn around(corners: &[Pos]) -> Vec<Solid> {
+    let past = |f: &v4::Field| Solid::past(f.origin, f.rises * -1.0);
+    Solid::with_corners(corners).edges.iter().map(past).collect()
+}
+
+/// The corners of a rectangle this wide and high.
+fn rectangle(middle: Pos, wide: f32, high: f32) -> [Pos; 4] {
+    let corner = |x: f32, y: f32| middle + Pos::new(x * wide * 0.5, y * high * 0.5);
+    [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)]
+}
+
+/// The largest rectangle that has cells all over it.
+fn straight(columns: usize, rows: usize) -> [Pos; 4] {
+    // Where the zigzag of the rows of cells is farthest in.
+    let tip = 0.5 / 3f32.sqrt();
+    let (wide, high) = (columns as f32 - 0.5, (rows - 1) as f32 * v4::ROW);
+    rectangle(Pos::new(wide * 0.5, high * 0.5), wide, high + 2.0 * tip)
+}
+
+impl Sandbox {
+    /// Its columns and rows of cells, and the straight edges over them.
+    fn lay_out(&self) -> ((usize, usize), Vec<Solid>) {
+        let own = (self.columns, self.rows);
+        if self.outline == 0 {
+            return (own, Vec::new());
+        }
+        if self.outline == RECTANGLE {
+            return (own, around(&straight(own.0, own.1)));
+        }
+        // As wide for its height as its shape is, with as much room as the columns and rows have.
+        let hexagon = self.outline >= HEXAGON;
+        let ratio = match self.outline {
+            SQUARE => 1.0,
+            2 => 4.0 / 3.0,
+            3 => 0.75,
+            _ => 2.0 / 3f32.sqrt(),
+        };
+        let wide = (own.0 as f32 * own.1 as f32 * v4::ROW * ratio).sqrt().max(3.0);
+        let high = wide / ratio;
+        let cells = |long: f32| (long.ceil() as usize + 1).clamp(3, 400);
+        let (columns, rows) = (cells(wide), cells(high / v4::ROW));
+        let all = straight(columns, rows);
+        let middle = (all[0] + all[2]) * 0.5;
+        let solids = if hexagon {
+            let corner = |k: usize| {
+                let (sin, cos) = (k as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+                middle + Pos::new(cos, sin) * (wide * 0.5)
+            };
+            let mut all = around(&std::array::from_fn::<_, 6, _>(corner));
+            if self.outline == BOLT {
+                all.push(Solid::with_corners(&rectangle(middle, wide * 0.3, wide * 0.3)));
+            }
+            all
+        } else {
+            around(&rectangle(middle, wide, high))
+        };
+        ((columns, rows), solids)
+    }
+}
+
+/// A field with straight sides and a slab at a slant in its middle, for the zoo.
+pub fn tilted_slab(columns: usize, rows: usize) -> Vec<Solid> {
+    let all = straight(columns, rows);
+    let (middle, way) = ((all[0] + all[2]) * 0.5, Pos::new(1.3, 0.75));
+    let mut solids = around(&all);
+    solids.push(Solid::slab(middle - way, middle + way, 1.0));
+    solids
+}
+
+/// No straight edges: a scene of cells and walls alone.
+const AS_CELLS: fn() -> Vec<Solid> = Vec::new;
 
 const fn pour(mass: f32, every: u32, most: u32, speed: f32) -> Option<Source> {
     Some(Source { mass, at: Pos::new(0.0, 0.0), every, after: 0, most, speed })
@@ -123,6 +217,7 @@ pub const ALL: &[Scene] = &[
             "........................",
             "........................",
         ],
+        solids: AS_CELLS,
         pours: pour(0.0, 12, 80, 0.05),
         tune: AS_IS,
         settle: 0,
@@ -157,6 +252,7 @@ pub const ALL: &[Scene] = &[
             "111111111111",
             "111111111111",
         ],
+        solids: AS_CELLS,
         pours: pour(VIOLET, 12, 40, 0.05),
         tune: AS_IS,
         settle: 240,
@@ -189,6 +285,7 @@ pub const ALL: &[Scene] = &[
             "111111111111111111111111",
             "111111111111111111111111",
         ],
+        solids: AS_CELLS,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -218,6 +315,7 @@ pub const ALL: &[Scene] = &[
             "........................",
             "........................",
         ],
+        solids: AS_CELLS,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -250,6 +348,7 @@ pub const ALL: &[Scene] = &[
             "........................",
             "........................",
         ],
+        solids: AS_CELLS,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -279,6 +378,7 @@ pub const ALL: &[Scene] = &[
             "..........#............#",
             "..........##############",
         ],
+        solids: AS_CELLS,
         pours: pour(YELLOW, 10, 120, 0.05),
         tune: AS_IS,
         settle: 0,
@@ -304,6 +404,7 @@ pub const ALL: &[Scene] = &[
             "1111111.................",
             "1111111.................",
         ],
+        solids: AS_CELLS,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -338,6 +439,7 @@ pub const ALL: &[Scene] = &[
             "........................",
             "........................",
         ],
+        solids: AS_CELLS,
         pours: None,
         tune: AS_IS,
         settle: 0,
@@ -368,6 +470,7 @@ pub const ALL: &[Scene] = &[
             "11111111111111111111111111",
             "11111111111111111111111111",
         ],
+        solids: AS_CELLS,
         pours: pour(VIOLET, 15, 40, 0.1),
         tune: AS_IS,
         settle: 240,
@@ -392,6 +495,7 @@ pub const ALL: &[Scene] = &[
             ".*..*..*..*..*..",
             "................",
         ],
+        solids: AS_CELLS,
         pours: None,
         tune: |c| (c.gravity, c.drag, c.friction, c.heavier) = (0.0, 0.0, 0.0, 0.0),
         settle: 0,
@@ -399,14 +503,106 @@ pub const ALL: &[Scene] = &[
         watch: None,
         checks: &[],
     },
+    Scene {
+        name: "Slopes",
+        intent: "Slopes: five masses poured onto straight slabs of slate at three slants, over a flat floor.",
+        expect: &[
+            "they slide down each slab in a straight line, faster the steeper it is",
+            "nothing gets into a slab, and what rests on the floor lies level",
+        ],
+        map: &[
+            "..........................",
+            ".....v....................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+        ],
+        solids: || {
+            let mut all = around(&straight(26, 20));
+            all.push(Solid::slab(Pos::new(2.0, 3.5), Pos::new(12.0, 7.0), 1.0));
+            all.push(Solid::slab(Pos::new(23.5, 6.0), Pos::new(14.5, 11.5), 1.0));
+            all.push(Solid::slab(Pos::new(4.0, 9.5), Pos::new(12.5, 12.5), 1.0));
+            all
+        },
+        pours: pour(0.0, 10, 90, 0.05),
+        tune: AS_IS,
+        settle: 0,
+        times: &[0, 60, 150, 300, 600, 900, 1200, 1500],
+        watch: Some(Watch { name: "on the floor", rows: 16..20, columns: 0..26 }),
+        checks: &[Check::AtLeast("on the floor", 60.0)],
+    },
+    Scene {
+        name: "Bolt",
+        intent: "Bolt: a play field with a hexagon around it and a square in its middle, both with straight sides.",
+        expect: &[
+            "what lands on the square spills over both of its edges",
+            "it runs down the slanted sides and comes to rest on the flat one",
+        ],
+        map: &[
+            "..........................",
+            "............v.............",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+        ],
+        solids: || Sandbox { columns: 23, rows: 27, outline: BOLT }.lay_out().1,
+        pours: pour(0.0, 6, 200, 0.05),
+        tune: AS_IS,
+        settle: 0,
+        times: &[0, 60, 150, 300, 600, 900, 1200, 1500],
+        watch: Some(Watch { name: "below the square", rows: 18..26, columns: 0..26 }),
+        checks: &[Check::AtLeast("below the square", 80.0)],
+    },
 ];
 
 impl Scene {
     pub fn start(&self) -> Start {
         let (columns, rows) = (self.map[0].len(), self.map.len());
         let physics = physics(columns, rows).with(self.tune);
-        let mut start =
-            Start { name: self.name.into(), physics, walls: Vec::new(), packets: Vec::new(), sources: Vec::new() };
+        let mut start = Start {
+            name: self.name.into(),
+            physics,
+            walls: Vec::new(),
+            solids: (self.solids)(),
+            packets: Vec::new(),
+            sources: Vec::new(),
+        };
         for (i, c) in self.map.iter().flat_map(|row| row.bytes()).enumerate() {
             let at = physics.space.spot(i);
             match c {
@@ -485,6 +681,7 @@ impl Run {
     pub fn new(start: &Start) -> Run {
         let mut universe = Universe::new(start.physics, &[]);
         universe.set_walls(start.walls.iter().map(|&i| (i, true)));
+        universe.set_solids(start.solids.clone());
         let mut run = Run {
             universe,
             sources: start.sources.clone(),
@@ -523,7 +720,10 @@ impl Run {
     pub fn room(&self, at: Pos) -> bool {
         let u = &self.universe;
         let i = u.physics.space.region(at);
-        !u.is_wall(i) && u.physics.space.holds(i, at) && u.local_density(at) <= u.physics.constants.dense
+        !u.is_wall(i)
+            && !u.is_solid(at)
+            && u.physics.space.holds(i, at)
+            && u.local_density(at) <= u.physics.constants.dense
     }
 
     pub fn advance(&mut self) {
@@ -568,7 +768,10 @@ impl Run {
         let fastest = all.iter().map(|p| p.velocity().length()).fold(0.0, f32::max);
         let outside = |i: usize| {
             let spot = u.physics.space.spot(i);
-            let out = |p: &&Packet| u.is_wall(i) || !u.physics.space.holds(i, p.position + spot);
+            let out = |p: &&Packet| {
+                let at = p.position + spot;
+                u.is_wall(i) || !u.physics.space.holds(i, at) || u.solids().iter().any(|s| s.depth(at) > 1e-3)
+            };
             u.cells[i].cached.iter().filter(out).count()
         };
         let mut out = vec![
@@ -629,10 +832,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_outline_has_cells_all_over_it() {
+        for (outline, name) in OUTLINES.iter().enumerate() {
+            for (columns, rows) in [(28, 24), (3, 3), (9, 40)] {
+                let run = Run::new(&sandbox_of(Sandbox { columns, rows, outline }));
+                let space = run.universe.physics.space;
+                let (least, most) = space.extent();
+                let mut open = 0;
+                for k in 0..4000 {
+                    let (x, y) = ((k as f32 * 0.618_034).fract(), (k as f32 * 0.754_877_7).fract());
+                    let far = most - least + Pos::new(2.0, 2.0);
+                    let p = least - Pos::new(1.0, 1.0) + Pos::new(far.x * x, far.y * y);
+                    if outline > 0 && !run.universe.is_solid(p) {
+                        assert!(space.holds(space.region(p), p), "{} {columns} {rows}: {p:?}", name);
+                        open += 1;
+                    }
+                }
+                assert!(outline == 0 || open > 400, "{} {columns} {rows}: {open}", name);
+            }
+        }
+    }
+
+    #[test]
     fn scenes_run_and_their_energy_adds_up() {
         for scene in ALL {
             assert!(scene.map.iter().all(|row| row.len() == scene.map[0].len()), "{}", scene.name);
             let mut run = scene.run(|_| {});
+            if scene.name == "Bolt" {
+                let ((columns, rows), _) = Sandbox { columns: 23, rows: 27, outline: BOLT }.lay_out();
+                assert_eq!((scene.map[0].len(), scene.map.len()), (columns, rows), "its map and its outline");
+            }
             for _ in 0..120 {
                 run.advance();
             }

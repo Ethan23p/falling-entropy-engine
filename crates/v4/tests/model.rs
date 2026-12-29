@@ -791,3 +791,84 @@ fn a_cell_publishes_the_colour_with_the_most_mass_in_it() {
         u.advance();
     }
 }
+
+/// A play field with four straight sides, a tilted slab and a five-sided solid on it, and packets flying about.
+fn with_solids(physics: Physics, speed: f32) -> Universe {
+    let mut u = Universe::new(physics, &[]);
+    let (wide, high) = (physics.space.columns as f32 - 0.5, (physics.space.rows - 1) as f32 * ROW);
+    let five: Vec<Pos> = (0..5)
+        .map(|k| Pos::new(8.0, 6.0) + Pos::new((k as f32 * 1.2566).cos(), (k as f32 * 1.2566).sin()) * 1.3)
+        .collect();
+    u.set_solids(vec![
+        Solid::past(Pos::new(0.0, 0.0), Pos::new(-1.0, 0.0)),
+        Solid::past(Pos::new(wide, 0.0), Pos::new(1.0, 0.0)),
+        Solid::past(Pos::new(0.0, -0.28), Pos::new(0.0, -1.0)),
+        Solid::past(Pos::new(0.0, high + 0.28), Pos::new(0.0, 1.0)),
+        Solid::slab(Pos::new(2.0, 2.0), Pos::new(6.5, 4.6), 0.4),
+        Solid::with_corners(&five),
+    ]);
+    for (i, p) in crowd(&physics, 70).into_iter().enumerate() {
+        let way = Pos::new((i as f32 * 2.4).cos(), (i as f32 * 2.4).sin()) * speed;
+        if u.solids().iter().all(|s| s.depth(p.position) < -0.01) {
+            u.pour(&packet(p.mass, p.position.x, p.position.y, way.x, way.y));
+        }
+    }
+    u
+}
+
+#[test]
+fn solids_let_nothing_in_however_fast_and_at_any_angle() {
+    for speed in [0.1, 0.57] {
+        for (transfer, gravity) in [(false, 0.0), (true, 0.0033)] {
+            let physics = Physics::new(12, 11)
+                .with(|c| (c.transfer, c.friction, c.drag, c.gravity, c.dense) = (transfer, 0.0, 0.0, gravity, 1.0));
+            let mut u = with_solids(physics, speed);
+            let n = u.packets().count();
+            assert!(n > 40, "{n}");
+            for phase in 0..600 {
+                u.advance();
+                assert_eq!(u.packets().count(), n);
+                for p in u.packets() {
+                    let deepest = u.solids().iter().map(|s| s.depth(p.position)).fold(f32::MIN, f32::max);
+                    assert!(deepest < 1e-3, "{deepest} into one in phase {phase}: {p:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn solids_a_packet_meets_the_side_it_comes_to_and_passes_the_corner() {
+    let physics = frictionless(Physics::new(9, 8));
+    let slab = Solid::with_corners(&[Pos::new(3.0, 3.0), Pos::new(5.0, 3.0), Pos::new(5.0, 4.0), Pos::new(3.0, 4.0)]);
+    // Onto its left side, onto its top, and just past its upper right corner.
+    let cases = [
+        ((2.0, 3.5), (0.2, 0.0), (-0.2, 0.0)),
+        ((4.0, 2.0), (0.05, 0.2), (0.05, -0.2)),
+        ((4.6, 2.0), (0.2, 0.4), (0.2, 0.4)),
+    ];
+    for ((x, y), (vx, vy), (wx, wy)) in cases {
+        let mut u = Universe::new(physics, &[packet(1.0, x, y, vx, vy)]);
+        u.set_solids(vec![slab.clone()]);
+        (0..8).for_each(|_| u.advance());
+        let p = u.packets().next().unwrap();
+        assert!(p.velocity().distance(Pos::new(wx, wy)) < 1e-4, "from {x}, {y}: {p:?}");
+    }
+}
+
+#[test]
+fn update_any_order_gives_the_same_universe_with_solids() {
+    let physics = passing(Physics::new(12, 11));
+    let mut swept = with_solids(physics, 0.3);
+    let mut shuffled = swept.clone();
+    (0..20).for_each(|_| swept.advance());
+    let mut seed = 7u64;
+    while shuffled.cells.iter().any(|c| c.phase < 20) {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let i = (seed >> 33) as usize % shuffled.cells.len();
+        if shuffled.cells[i].phase < 20 {
+            shuffled.update(i);
+        }
+    }
+    assert_eq!(swept, shuffled);
+}

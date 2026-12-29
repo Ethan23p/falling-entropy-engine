@@ -36,8 +36,9 @@ pub struct Packet {
     pub locale: Locale,
     /// Free-flowing, like heat: what it has spent on turning.
     pub energy: f32,
-    /// What it bounced off in its last update, for the cells whose fields those are.
-    pub bounces: [Bounce; 6],
+    /// What it bounced off in its last update, for the cells whose fields those are: one for each cell of its
+    /// locale, with everything it left there.
+    pub bounces: [Bounce; 3],
     /// What its last update came to.
     pub outcome: Outcome,
     pub phase: u32,
@@ -152,7 +153,8 @@ impl Packet {
             Obstruction::Boundary => None,
         };
         let mut pushed = Pos::default();
-        let mut left = Vec::new();
+        let mut left: [Bounce; 3] =
+            std::array::from_fn(|n| Bounce { off: self.locale.0[n].unwrap_or_default(), left: Impact::default() });
         for stopped in [&path.stopped, &path.then] {
             // Its own field with nothing else in it has nobody to exchange with.
             let stopped: Vec<&Constraint> =
@@ -178,14 +180,15 @@ impl Packet {
             for (c, share) in stopped.iter().zip(&shares) {
                 if let (Obstruction::Density(off), Some(_), true) = (c.obstruction, body(c), *share > 0.0) {
                     let energy = -given * share / fields;
-                    left.push(Bounce { off, left: Impact { push: push * (-share / all), energy } });
+                    let bounce = left.iter_mut().find(|b| b.off == off).expect("only its locale answers a packet");
+                    bounce.left = bounce.left + Impact { push: push * (-share / all), energy };
                 }
             }
             exchanged += given;
             turning += cost;
             pushed += push;
         }
-        next.bounces = std::array::from_fn(|n| left.get(n).copied().unwrap_or_default());
+        next.bounces = left;
 
         // Contentment: in the dead zone, the magnitude reverts to zero.
         let mut dropped = 0.0;

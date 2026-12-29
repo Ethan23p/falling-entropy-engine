@@ -42,7 +42,7 @@ const COLOURINGS: &[&str] = &["Mass", "Motion"];
 /// What the player can paint with: each mass, walls, and the eraser.
 fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
     let pours = matter::MATTER.iter().map(|&(mass, name, colour)| (name, Some(colour), Brush::Matter(mass)));
-    pours.chain([("Wall", None, Brush::Wall), ("Erase", None, Brush::Erase)]).collect()
+    pours.chain([("Wall", None, Brush::Wall), ("Slate", None, Brush::Slate), ("Erase", None, Brush::Erase)]).collect()
 }
 
 #[derive(Clone)]
@@ -58,8 +58,10 @@ pub struct Config {
     pub brush_rate: f32,
     pub brush_spread: f32,
     pub white_at: f32,
+    pub outline: usize,
     pub columns: f32,
     pub rows: f32,
+    pub slab: f32,
     pub debug: bool,
 }
 
@@ -76,8 +78,10 @@ impl Default for Config {
             brush_rate: 30.0,
             brush_spread: 0.7,
             white_at: 0.25,
-            columns: scene::SANDBOX.0 as f32,
-            rows: scene::SANDBOX.1 as f32,
+            outline: scene::SANDBOX.outline,
+            columns: scene::SANDBOX.columns as f32,
+            rows: scene::SANDBOX.rows as f32,
+            slab: 1.0,
             debug: false,
         }
     }
@@ -94,7 +98,12 @@ impl Config {
             white_at: self.white_at,
             debug: self.debug,
             look: self.look,
-            sandbox: (self.columns.max(3.0) as usize, self.rows.max(3.0) as usize),
+            sandbox: scene::Sandbox {
+                columns: self.columns.max(3.0) as usize,
+                rows: self.rows.max(3.0) as usize,
+                outline: self.outline,
+            },
+            slab: self.slab,
             motion: self.motion == 1,
             flow: self.flow,
             glow: self.glow,
@@ -137,7 +146,7 @@ impl Tunable for Config {
                 "Squares only: as tall as they are wide. Off, they are a little lower, in line with the rows of cells.",
             );
         s.group("Rendering: edges").about("How the border of matter is drawn.")
-            .choice("edges", "Edges", EDGES, |c| &mut c.look.edges).about("Rough shows the tiles. Rounded lets them flow together. The fields' own cuts them along the true outline.")
+            .choice("edges", "Edges", EDGES, |c| &mut c.look.edges).about("Rough shows the tiles. Rounded lets them flow together. Sloped cuts straight lines between them, like paper. The fields' own follows the true outline.")
             .float("round", "Rounding", "", 0.0..=1.0, 0.01, |c| &mut c.look.round).about("Rounded edges only: how much neighbouring tiles flow together.")
             .float("soft", "Softness", "cells", 0.0..=3.0, 0.01, |c| &mut c.look.soft).about("How far an edge fades out. No effect on rough edges.");
         s.group("Rendering: balls")
@@ -175,8 +184,10 @@ impl Tunable for Config {
             .float("contentment", "Contentment", "", 0.0..=0.1, 0.0001, |c| &mut c.constants.contentment).about("Slower than this, a packet comes to rest. Off at 0, as it is for now.")
             .toggle("transfer", "Pass momentum on", |c| &mut c.constants.transfer).about("What bounces off a density field pushes the packets that make it. Off, fields stand as firm as a wall.");
         s.group("Simulation: speed").about("How fast time goes. The physics stays the same.").float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate).about("How often the whole field updates at 1x. Very high rates may be more than your device can keep up with.");
-        s.group("Simulation: sandbox size")
-            .about("Taken on when the sandbox is empty or restarts. Scenes have their own size.")
+        s.group("Simulation: sandbox")
+            .about("Its shape and size, taken on when it is empty or restarts. Scenes have their own.")
+            .choice("play_field", "Shape", scene::OUTLINES, |c| &mut c.outline)
+            .about("Straight sides at any angle, or along the cells. Bolt is a hexagon with a square in the middle. The last five have the room of your columns and rows in a shape of their own.")
             .float("columns", "Columns", "", 3.0..=400.0, 1.0, |c| &mut c.columns)
             .about("Cells across. More cells take more work each phase.")
             .float("rows", "Rows", "", 3.0..=400.0, 1.0, |c| &mut c.rows)
@@ -186,7 +197,9 @@ impl Tunable for Config {
             .float("brush_rate", "Brush pours", "/s", 0.1..=2000.0, 0.1, |c| &mut c.brush_rate)
             .about("How many packets a second you pour while holding.")
             .float("brush_spread", "Brush spread", "cells", 0.0..=30.0, 0.05, |c| &mut c.brush_spread)
-            .about("How far from your finger they can land.");
+            .about("How far from your finger they can land.")
+            .float("slab", "Slate thickness", "cells", 0.05..=10.0, 0.05, |c| &mut c.slab)
+            .about("How thick the Slate brush lays a slab. Through one thinner than a cell, packets feel the density on the other side.");
         s.group("Debug")
             .about("For looking into what is going on.")
             .toggle("debug", "Readout of energy", |c| &mut c.debug)

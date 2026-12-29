@@ -6,6 +6,7 @@ use v4::{Packet, Physics, Pos, STEPS, Space, Universe};
 
 use crate::matter;
 pub use crate::matter::{CYAN, GREEN, PINK, VIOLET, YELLOW};
+use crate::scene;
 use Item::*;
 
 /// The subject's colour is its mass's with this bit set. Packets have no identity, so the zoo
@@ -36,6 +37,7 @@ pub enum Item {
     Local,
     Pull,
     Walls,
+    Straight,
     Dense,
     Together,
     Cone,
@@ -444,6 +446,16 @@ pub const MENU: &[Exhibit] = &[
     ),
     e(
         FIELDS,
+        "Straight edges",
+        &[v(
+            Straight,
+            "",
+            "A straight edge at any angle is one more linear gradient in each cell near it, and reaches 1 where the solid starts. The field's four sides are one edge each. The slab is four: a place is in it where all of them are over 1. Packets bounce off at the slant the edge has, whatever the cells do.",
+            &[d(Set::Drag, "drag", DRAG.options, 0), d(Set::Friction, "friction", FRICTION.options, 0)],
+        )],
+    ),
+    e(
+        FIELDS,
         "Too dense",
         &[v(
             Dense,
@@ -699,7 +711,12 @@ fn mark(p: Packet) -> Packet {
 
 /// The universe over `n` phases.
 fn run(physics: Physics, packets: &[Packet], n: usize) -> Vec<Universe> {
-    let mut frames = vec![Universe::new(physics, packets)];
+    follow(Universe::new(physics, packets), n)
+}
+
+/// `u` and its next phases, `n` in all.
+fn follow(u: Universe, n: usize) -> Vec<Universe> {
+    let mut frames = vec![u];
     for _ in 1..n {
         let mut next = frames.last().expect("a frame").clone();
         next.advance();
@@ -1003,6 +1020,19 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         Intend => {
             let p = still(5, 4);
             play(p, &[mark(thrown(CYAN, 0.5, 2.8, 0.016, -0.055))])
+        }
+        Straight => {
+            let physics = still(8, 7);
+            let start = |k: usize| {
+                let (sin, cos) = (0.5 + k as f32 * 1.7).sin_cos();
+                let x = if k.is_multiple_of(2) { 1.0 } else { 6.2 };
+                thrown(CYAN, x, 0.8 + 0.8 * k as f32, 0.04 * cos, 0.04 * sin)
+            };
+            let mut u = Universe::new(physics, &(0..5).map(start).collect::<Vec<_>>());
+            u.set_solids(scene::tilted_slab(8, 7));
+            let mut s = play(physics, &[]);
+            s.panes[0].frames = follow(u, PLAYED);
+            s
         }
         Walls => play(still(4, 4), &[mark(thrown(CYAN, 1.0, 1.2, 0.045, 0.03))]),
         Dense => {
