@@ -297,10 +297,12 @@ fn read_regions(@builtin(position) at: vec4f) -> Read {
     let p = center(own);
     let within = p + select(NUDGE, vec2f(0.0), look.shape != 2u);
     let c = region_of(within);
-    if look.size < 1.001 && !exists(c) {
+    // Triangles are a sixth of a cell at the same width, so they stay smaller than one for longer.
+    let small = look.size < select(0.999, 1.999, look.shape == 1u);
+    if (small || look.size < 1.001) && !exists(c) {
         return Read(vec4f(0.0), vec4f(rgb(look.environment), 0.0));
     }
-    if look.size < 0.999 {
+    if small {
         let k = cell(c);
         if is_wall(c) {
             return Read(vec4f(0.0), vec4f(rgb(k.ground), 0.5));

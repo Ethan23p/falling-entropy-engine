@@ -366,6 +366,7 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         turn: pick(own.turn, usual.turn, tuned.turn),
         room: pick(own.room, usual.room, tuned.room),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
+        contentment: pick(own.contentment, usual.contentment, tuned.contentment),
         ..*own
     }
 }
@@ -418,6 +419,7 @@ mod tests {
                     let (own, mut run) = scene.run(&scene::sandbox().physics.constants, scene::SANDBOX);
                     let before: usize = run.universe.cells.iter().map(|c| c.cached.len()).sum();
                     run.universe.tune(chosen(&own, &tuned));
+                    assert_eq!(run.universe.physics.constants, tuned, "{name}: the config's value has to arrive");
                     for _ in 0..60 {
                         run.advance();
                     }
