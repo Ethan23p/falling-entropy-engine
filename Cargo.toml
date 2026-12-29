@@ -10,7 +10,7 @@ publish = false
 [workspace.dependencies]
 v4 = { path = "crates/v4" }
 # The shared platform layer, pinned. For local co-development, see AGENTS.md.
-engine = { git = "https://github.com/Ethan23p/contra-ethos-games", rev = "9f553c0b488478fca2d084e0dfb8a8ec95dc78f8" }
+engine = { git = "https://github.com/Ethan23p/contra-ethos-games", rev = "334f29f009d40a3a255e2b6b89221042f872fd72" }
 
 [profile.release]
 opt-level = "s"

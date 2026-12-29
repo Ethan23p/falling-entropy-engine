@@ -6,7 +6,7 @@
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
 
-use crate::field::Shape;
+use crate::look::{self, LATTICES, Look, SHAPES};
 use crate::view::Rect;
 
 const PANEL: u32 = 0x161922;
@@ -38,15 +38,15 @@ pub enum Action {
     Motion,
     /// Draw the momentum that cells pass on.
     Flow,
-    /// What packets are drawn as, how large the squares are, and whether their rows are offset.
-    Shape(Shape),
-    Squares,
+    /// What regions the field is drawn in, and how fine: the next size, or the one before it.
+    Shape(usize),
+    Finer,
+    Coarser,
     Offset,
-    /// How large the small hexagons are, and whether packed packets are drawn as one body.
-    Hexagons,
-    Solid,
-    /// Whether regions are coloured by the cells' density fields.
-    Fields,
+    /// The next of each: what makes matter, how edges run, and the lattice.
+    Source,
+    Edges,
+    Lattice,
 }
 
 /// What the menu shows: the game's state, as the menu needs it.
@@ -59,12 +59,7 @@ pub struct State<'a> {
     pub brush: usize,
     pub motion: bool,
     pub flow: bool,
-    pub shape: Shape,
-    pub squares: &'a str,
-    pub offset: bool,
-    pub hexagons: &'a str,
-    pub solid: bool,
-    pub fields: bool,
+    pub look: &'a Look,
     /// The scene running, and every scene the player can load (the sandbox, the scenes,
     /// the saved ones), with which of them is running.
     pub scene: &'a str,
@@ -211,26 +206,30 @@ impl Menu {
             &[],
         );
         section(&mut labels, &mut y, "Draw as");
-        let shape = |name: &str, shape| (name.into(), state.shape == shape, Action::Shape(shape));
-        let mut drawn = vec![
-            shape("Balls", Shape::Balls),
-            shape("Triangles", Shape::Triangles),
-            shape("Squares", Shape::Squares),
-            shape("Hexagons", Shape::Hexagons),
-        ];
-        if state.shape == Shape::Squares {
-            drawn.push((state.squares.into(), false, Action::Squares));
-            drawn.push(("Offset".into(), state.offset, Action::Offset));
+        let l = state.look;
+        // The shapes that regions can have, then every pixel by itself.
+        let order = [look::SQUARES, look::HEXAGONS, look::TRIANGLES, look::NONE];
+        let shape = |k: usize| {
+            let name = if k == look::NONE { "Pixels" } else { SHAPES[k] };
+            (name.into(), l.shape == k, Action::Shape(k))
+        };
+        let mut drawn: Vec<(String, bool, Action)> = order.into_iter().map(shape).collect();
+        if l.shape != look::NONE {
+            drawn.push(("-".into(), false, Action::Coarser));
+            drawn.push((look::size_name(l.fine), false, Action::Finer));
+            drawn.push(("+".into(), false, Action::Finer));
         }
-        if state.shape == Shape::Hexagons {
-            drawn.push((state.hexagons.into(), false, Action::Hexagons));
+        if l.shape == look::SQUARES {
+            drawn.push(("Offset".into(), l.offset, Action::Offset));
         }
-        if state.shape != Shape::Balls {
-            drawn.push(("Density fields".into(), state.fields, Action::Fields));
+        row(&mut chips, &mut y, drawn, &[]);
+        let source = ["Density fields", "Cell balls", "Packet balls"][l.source.min(2)];
+        let mut drawn = vec![(source.into(), false, Action::Source)];
+        if l.shape != look::NONE {
+            drawn.push((["Rough edges", "Rounded edges", "Field edges"][l.edges.min(2)].into(), false, Action::Edges));
         }
-        if state.shape != Shape::Balls && !state.fields {
-            drawn.push(("Solid".into(), state.solid, Action::Solid));
-        }
+        let lattice = LATTICES[l.lattice.min(LATTICES.len() - 1)];
+        drawn.push((format!("Lattice: {}", lattice.to_lowercase()), false, Action::Lattice));
         row(&mut chips, &mut y, drawn, &[]);
         section(&mut labels, &mut y, "Brush");
         row(

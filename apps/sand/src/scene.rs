@@ -79,7 +79,11 @@ pub fn physics(columns: usize, rows: usize) -> Physics {
 pub const SANDBOX: (usize, usize) = (28, 24);
 
 pub fn sandbox() -> Start {
-    let (columns, rows) = SANDBOX;
+    sandbox_of(SANDBOX)
+}
+
+/// A sandbox of this many columns and rows of cells.
+pub fn sandbox_of((columns, rows): (usize, usize)) -> Start {
     Start {
         name: "Sandbox".into(),
         physics: physics(columns, rows),
