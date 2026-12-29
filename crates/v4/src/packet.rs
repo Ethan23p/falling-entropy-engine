@@ -1,8 +1,8 @@
 //! Packets, the physics bodies: matter with a position of its own, moving between fields.
 
 use crate::cell::{Constraint, Feedback, Impulse, Obstruction};
-use crate::cone::masks;
-use crate::{Constants, Kind, Pos};
+use crate::cone::{eased, masks};
+use crate::{Constants, Pos};
 
 /// The farthest a packet means to move in a phase, 1 / sqrt(3) cell separations: from anywhere in a
 /// region that ends in the same region or an adjacent one, whose cell can take the packet up.
@@ -45,7 +45,7 @@ pub struct Packet {
     /// How many others in its cell are the same in every way that counts: what the cell tells two such
     /// packets apart by, so that they never do the same.
     pub twin: u32,
-    /// What it drew when its way last contended with another's: the higher claim goes first. It keeps it while
+    /// What it drew when it last contended for a spot: the higher claim stays. It keeps it while
     /// `claimed`, the phases it has left of its priority.
     pub claim: u32,
     pub claimed: u32,
@@ -90,6 +90,12 @@ impl Packet {
     /// What it left with the field of the cell that way.
     pub(crate) fn left_with(&self, way: Pos) -> Impact {
         self.bounces.iter().filter(|b| b.off == way).fold(Impact::default(), |a, b| a + b.left)
+    }
+
+    /// A way of its own to go, by chance, out of one in the very same place.
+    pub(crate) fn any_way(&self) -> Pos {
+        let (sin, cos) = (self.claim() as f32 / u32::MAX as f32 * std::f32::consts::TAU).sin_cos();
+        Pos::new(cos, sin)
     }
 
     /// Its momentum as an amount: what there is to convert into movement and changes in velocity.
@@ -204,14 +210,24 @@ impl Packet {
         }
 
         next.energy += turning + dropped;
-        next.outcome =
-            Outcome { covered, entered, moving, arrived, pushed, passed: passed.push, exchanged, turning, dropped };
+        next.outcome = Outcome {
+            covered,
+            entered,
+            moving,
+            arrived,
+            pushed,
+            passed: passed.push,
+            exchanged,
+            turning,
+            eased: 0.0,
+            dropped,
+        };
 
-        // The impulses laid over its masks: gravity once, however many cells signal it, and the pressure of each.
+        // The impulses laid over its masks, each kind once, however many cells signal it.
         next.impulse = Pos::default();
         let all: Vec<&Impulse> = masks.iter().flat_map(|m| &m.overlays).collect();
         for (n, i) in all.iter().enumerate() {
-            if i.kind == Kind::Density || !all[..n].iter().any(|o| o.kind == i.kind) {
+            if !all[..n].iter().any(|o| o.kind == i.kind) {
                 next.impulse += i.momentum;
             }
         }
@@ -221,6 +237,22 @@ impl Packet {
         let contended = masks.iter().any(|m| m.contended);
         next.claimed = if contended { 1 + constants.priority as u32 } else { self.claimed.saturating_sub(1) };
         next.phase += 1;
+        // Out of a spot it shares: on top of its own movement, and no momentum of its own.
+        let apart = masks
+            .iter()
+            .fold(Pos::default(), |all, m| all + m.apart)
+            .at_most(constants.room.min(FARTHEST - covered.length()).max(0.0));
+        if apart != Pos::default() {
+            let by = eased(next.position, apart, &masks, constants);
+            // With no way out it stays, and the other is the one to move from now on.
+            if by.dot(apart.unit()) < 0.5 * apart.length() {
+                next.claim = u32::MAX;
+            }
+            next.position += by;
+            next.intention += by;
+            next.outcome.covered += by;
+            next.outcome.eased = -self.impulse.dot(by);
+        }
         next
     }
 }
@@ -275,6 +307,8 @@ pub struct Outcome {
     pub exchanged: f32,
     /// The energy spent on turning: every change of its velocity, whether it traveled or not.
     pub turning: f32,
+    /// What getting out of a spot it shared took: the height it gained by that, as energy.
+    pub eased: f32,
     /// The energy burned by contentment.
     pub dropped: f32,
 }

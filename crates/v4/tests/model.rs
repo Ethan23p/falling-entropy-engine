@@ -263,11 +263,11 @@ fn every_packets_books_add_up(physics: Physics) {
             assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0, "{b:?} to {a:?}");
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
-            // An impulse gives by how far the packet went, and nothing else.
-            assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+            // An impulse gives by how far the packet went, but for what getting out of another's spot took.
+            assert!((o.entered - o.eased - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             // Whichever way it turned.
             let farthest = b.velocity().length() + 0.5 * b.impulse.length() / b.mass + physics.constants.turn;
-            assert!(o.covered.length() <= farthest + 1e-5, "{b:?} to {a:?}");
+            assert!(o.covered.length() <= farthest + physics.constants.room + 1e-5, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
         }
@@ -540,17 +540,19 @@ fn cone_ten_packets_alike_in_one_spot_come_apart() {
     assert!(overlaps(u.packets(), 0.05).is_empty(), "{:?}", overlaps(u.packets(), 0.05));
 }
 
-/// However much mass a cell may hold, no two packets end up in one spot.
+/// However much mass a cell may hold, no two packets stay in one spot: they pass, or one of them moves out.
 #[test]
-fn cone_keeps_packets_out_of_one_spot_however_dense() {
+fn cone_keeps_packets_from_settling_in_one_spot_however_dense() {
     for dense in [0.2, 1.0, 3.0] {
         let mut u = Universe::new(passing(Physics::new(9, 9)).with(|c| c.dense = dense), &[]);
+        let mut shared = 0;
         for t in 0..600 {
             if t % 8 == 0 && t < 480 {
                 u.pour(&packet([4.0, 1.0, 5.0, 2.0, 3.0][t / 8 % 5], 4.5 + 0.1 * (t / 8 % 3) as f32, -0.3, 0.0, 0.1));
             }
             u.advance();
-            u.assert_apart(0.02);
+            shared = if overlaps(u.packets(), 0.05).is_empty() { 0 } else { shared + 1 };
+            assert!(shared < 6, "for {shared} phases, at {dense}");
         }
     }
 }
@@ -574,9 +576,9 @@ fn cone_with_gravity_laid_over_it_is_likeliest_where_gravity_would_push() {
     }
 }
 
-/// Density is one gradient: the odds fall to nothing just where it is too dense and the mask ends.
+/// Somewhere dense is as likely as anywhere, up to where it is too dense and the mask ends.
 #[test]
-fn density_thins_the_odds_to_nothing_where_the_mask_ends() {
+fn density_leaves_the_odds_alone_up_to_where_it_is_too_dense() {
     let physics = Physics::new(7, 5);
     let c = physics.space.spot(physics.space.at(2, 4).unwrap());
     let u = Universe::new(physics, &[packet(1.0, c.x, c.y, 0.0, 0.0), packet(1.0, c.x - 0.9, c.y, 0.3, 0.0)]);
@@ -586,7 +588,7 @@ fn density_thins_the_odds_to_nothing_where_the_mask_ends() {
         .map(|k| p.leave_of(p.position + Pos::new(0.01 * k as f32, 0.0), &feedback, &physics.constants))
         .collect();
     let end = odds.iter().position(|o| *o == 0.0).expect("it gets too dense");
-    assert!(odds.windows(2).all(|w| w[1] <= w[0]) && odds[end - 1] < 0.1, "{odds:?}");
+    assert!(end > 5 && odds[..end].iter().all(|o| *o == 1.0) && odds[end..].iter().all(|o| *o == 0.0), "{odds:?}");
 }
 
 /// With nothing in the way a packet goes very nearly straight, and no way it picks leaves the hexagons.
@@ -995,49 +997,74 @@ fn density_of_every_kind_adds_up_to_one_measure() {
     assert!(gets(true, true) < 3.0, "{}", gets(true, true));
 }
 
-/// Two on ways that cross, from many starts. Where the cells settle it, one goes on as if nothing were there far more
-/// often, either of them, and they stay as far apart.
+/// Ways may cross: that is no contention, and neither packet takes any notice.
 #[test]
-fn contention_one_goes_first_and_the_other_keeps_off_its_way() {
-    let on_they_go = |settles: bool| {
-        let mut on = [0i32, 0];
-        for k in 0..400 {
-            let physics = frictionless(Physics::new(7, 6)).with(|c| (c.dense, c.settles) = (f32::INFINITY, settles));
-            let (speed, late) = (0.05 + 0.001 * (k % 20) as f32, 0.02 * (k / 20) as f32 - 0.2);
-            let start = [packet(1.0, 2.0, 2.6, speed, 0.0), packet(2.0, 3.0, 1.6 + late, 0.0, speed)];
-            let mut u = Universe::new(physics, &start);
-            for _ in 0..30 {
-                u.advance();
-                u.assert_apart(0.05);
-            }
-            let kept = |mass: f32, v: Pos| u.packets().any(|p| p.mass == mass && p.velocity().distance(v) < 1e-4);
-            let (one, other) = (kept(1.0, Pos::new(speed, 0.0)), kept(2.0, Pos::new(0.0, speed)));
-            if one != other {
-                on[other as usize] += 1;
-            }
+fn contention_is_not_two_ways_crossing() {
+    for k in 0..20 {
+        let physics = frictionless(Physics::new(7, 6)).with(|c| c.dense = f32::INFINITY);
+        // Past each other's middle a moment apart, each in the other's track.
+        let speed = 0.2 + 0.01 * k as f32;
+        let start = [packet(1.0, 1.5, 2.6, speed, 0.0), packet(2.0, 2.4, 1.7, 0.0, speed)];
+        let mut u = Universe::new(physics, &start);
+        (0..6).for_each(|_| u.advance());
+        for p in u.packets() {
+            let on = if p.mass == 1.0 { Pos::new(speed, 0.0) } else { Pos::new(0.0, speed) };
+            assert!(p.velocity().distance(on) < 1e-4, "{k}: {p:?}");
         }
-        on
-    };
-    let (settled, not) = (on_they_go(true), on_they_go(false));
-    assert!(settled[0] + settled[1] > not[0] + not[1] + 30, "{settled:?} {not:?}");
-    assert!(settled[0].abs_diff(settled[1]) < 40, "{settled:?}");
+    }
 }
 
-/// Off by default, and like gravity: what it gives is the push over what was covered, so the books still add up.
+/// One packet put right on top of another that is buried under a pile, where nothing could move before: the cell
+/// tells one of them to move out, and then whoever that crowds.
 #[test]
-fn pressure_moves_packets_out_of_an_overfull_cell() {
-    let spread = |pressure: f32| {
-        let start: Vec<Packet> = (0..12)
-            .map(|k| packet(1.0, 3.0 + 0.13 * (k % 4) as f32 - 0.2, 2.5 + 0.13 * (k / 4) as f32, 0.0, 0.0))
+fn contention_a_buried_pair_comes_apart() {
+    for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
+        let start: Vec<Packet> = (0..60)
+            .map(|k| packet(masses[k * 3 % 5], 0.5 + 0.6 * (k % 10) as f32, 1.0 + 0.6 * (k / 10) as f32, 0.0, 0.0))
             .collect();
-        let mut u =
-            Universe::new(passing(Physics::new(7, 6)).with(|c| (c.gravity, c.pressure) = (0.0, pressure)), &start);
-        (0..200).for_each(|_| u.advance());
-        for p in u.packets() {
-            assert!(p.held().is_finite());
+        let mut u = Universe::new(loose(7, 7), &start);
+        (0..1500).for_each(|_| u.advance());
+        let mut all: Vec<Packet> = u.packets().collect();
+        all.sort_by(|a, b| b.position.y.total_cmp(&a.position.y));
+        for k in [4, 14, 24] {
+            u.pour(&packet(all[k].mass, all[k].position.x + 0.01, all[k].position.y, 0.0, 0.0));
         }
-        u.packets().map(|p| p.position.distance(Pos::new(3.0, 2.63))).fold(0.0, f32::max)
+        (0..60).for_each(|_| u.advance());
+        u.assert_apart(0.09);
+    }
+}
+
+/// A whole crowd in one spot spreads out from it, whoever moves out making the next one move, and then it stops.
+#[test]
+fn contention_a_push_travels_outward_and_ends() {
+    let physics = frictionless(Physics::new(9, 8)).with(|c| c.dense = 1.0);
+    let start: Vec<Packet> =
+        (0..30).map(|k| packet(1.0, 4.0 + 0.01 * (k % 6) as f32, 3.5 + 0.01 * (k / 6) as f32, 0.0, 0.0)).collect();
+    let mut u = Universe::new(physics, &start);
+    (0..60).for_each(|_| u.advance());
+    u.assert_apart(0.09);
+    let then: Vec<Pos> = u.packets().map(|p| p.position).collect();
+    (0..60).for_each(|_| u.advance());
+    assert!(u.packets().zip(then).all(|(p, was)| p.position.distance(was) < 1e-4));
+}
+
+/// Getting out of a spot never leads into anything that holds still.
+#[test]
+fn contention_never_moves_a_packet_into_slate() {
+    let mut u = Universe::new(loose(9, 8).with(|c| c.friction = 0.0), &[]);
+    let ring = |k: usize| {
+        let (sin, cos) = (k as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
+        Pos::new(4.2, 3.4) + Pos::new(cos, sin) * 2.2
     };
-    assert_eq!(Physics::new(2, 2).constants.pressure, 0.0);
-    assert!(spread(0.0) < 0.35 && spread(0.01) > 0.5, "{} {}", spread(0.0), spread(0.01));
+    u.lay_slate(&v4::strokes(&(0..26).map(ring).collect::<Vec<_>>(), 0.8, 0.125));
+    for k in 0..60 {
+        let (x, y) = (3.4 + 0.02 * (k % 8) as f32, 3.0 + 0.02 * (k / 8) as f32);
+        u.pour(&packet(1.0 + (k % 5) as f32, x, y, 0.4 * (k as f32).cos(), 0.4 * (k as f32).sin()));
+    }
+    for phase in 0..600 {
+        u.advance();
+        for p in u.packets() {
+            assert!(u.slate_at(p.position) < 1.01, "{} in phase {phase}: {p:?}", u.slate_at(p.position));
+        }
+    }
 }

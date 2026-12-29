@@ -94,9 +94,6 @@ pub enum Set {
     Heavier,
     Dense,
     Transfer,
-    /// Whether one of two packets in contention goes first, and how hard an overfull cell pushes.
-    Settles,
-    Pressure,
     /// A packet's capacity to turn, and how near another is too near.
     Turn,
     Room,
@@ -139,15 +136,13 @@ const TURN: Dial = d(
     &[("0, straight ahead", 0.0), ("0.01", 0.01), ("0.02", 0.02), ("0.04", 0.04)],
     2,
 );
-const ROOM: Dial = d(Set::Room, "too near another", &[("not checked", 0.0), ("0.1 cells", 0.1), ("0.2 cells", 0.2)], 1);
+const ROOM: Dial =
+    d(Set::Room, "in one spot, nearer than", &[("not checked", 0.0), ("0.1 cells", 0.1), ("0.2 cells", 0.2)], 1);
 /// For the scenes with a cone, where packets stay apart however dense it may get.
 const DENSER: Dial =
     d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("2", 2.0), ("3", 3.0)], 0);
 const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
 const FIRM: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 1);
-const SETTLES: Dial = d(Set::Settles, "in contention", &[("one goes first", 1.0), ("both keep off", 0.0)], 0);
-const PRESSURE: Dial =
-    d(Set::Pressure, "pressure", &[("off", 0.0), ("0.003", 0.003), ("0.01", 0.01), ("0.03", 0.03)], 0);
 const MASSES: &[(&str, f32)] = &[("1", YELLOW), ("2", CYAN), ("3", GREEN), ("4", PINK), ("5", VIOLET)];
 const fn mass(opens: usize) -> Dial {
     d(Set::Mass, "mass of the outlined packet", MASSES, opens)
@@ -211,8 +206,6 @@ impl Picked<'_> {
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
             set(&mut c.room, Set::Room);
-            set(&mut c.pressure, Set::Pressure);
-            c.settles = self.find(Set::Settles).map_or(c.settles, |on| on != 0.0);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
         })
     }
@@ -249,8 +242,6 @@ pub const MENU: &[Exhibit] = &[
                 DRAG,
                 FRICTION,
                 heavier(0),
-                SETTLES,
-                PRESSURE,
             ],
         )],
     ),
@@ -280,8 +271,6 @@ pub const MENU: &[Exhibit] = &[
                     DRAG,
                     FRICTION,
                     heavier(0),
-                    SETTLES,
-                    PRESSURE,
                 ],
             ),
             v(
@@ -505,7 +494,6 @@ pub const MENU: &[Exhibit] = &[
                     d(Set::Blur, "blur, in cells", &[("0.125", 0.125), ("0.25", 0.25), ("0.5", 0.5), ("1", 1.0)], 2),
                     others(3),
                     TURN,
-                    PRESSURE,
                 ],
             ),
         ],
@@ -516,8 +504,13 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             Contention,
             "",
-            "Two packets on ways that cross (the ring marks them while they contend). Above, both keep off the other's way, so both turn back. Below, the cells let one go first, by chance, and only the other gives way. A packet that was in contention a moment ago goes before one that wasn't.",
-            &[ROOM],
+            "One packet starts in the spot of another, in the middle of a crowd (the ring marks who is in contention). The cell lets one stay and tells the other to move out. That puts it in a third one's spot, which is told the next phase, and so on: the push travels outward until all have room. Shown at a tenth of the speed.",
+            &[d(
+                Set::Room,
+                "in one spot, nearer than",
+                &[("not checked", 0.0), ("0.1 cells", 0.1), ("0.2 cells", 0.2), ("0.3 cells", 0.3)],
+                2,
+            )],
         )],
     ),
     e(
@@ -545,7 +538,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Mask,
                 "the cells' mask",
-                "What the three nearest cells tell the outlined packet about every point near it. Red is past where the mask ends: right by another packet, farther into somewhere too dense, and whatever lies behind those or a wall. A packet that picks a place there runs into what is in the way. Over the rest lies their density: the fainter the green, the less likely it is to go there, until it saturates and turns red.",
+                "What the three nearest cells tell the outlined packet about every point near it. Red is past where the mask ends: farther into somewhere too dense, and whatever lies behind that or a wall. A packet that picks a place there runs into what is in the way. Everywhere green is open to it, however dense.",
                 CONES,
             ),
         ],
@@ -1132,12 +1125,19 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             s
         }
         Contention => {
-            let p = still(5, 4).with(|c| (c.dense, c.turn) = (f32::INFINITY, 0.0));
-            let start = [thrown(YELLOW, 0.8, 1.6, 0.0245, 0.0), thrown(PINK, 1.8, 0.5, 0.0, 0.0245)];
-            slowly(both(
-                ("both keep off", p.with(|c| c.settles = false), &start),
-                ("one goes first", p.with(|c| c.settles = true), &start),
-            ))
+            let p = still(3, 3).with(|c| (c.dense, c.turn) = (f32::INFINITY, 0.0));
+            let c = p.space.spot(middle(&p, 1, 1));
+            let place = |k: usize| {
+                let (row, column) = ((k / 7) as f32 - 3.0, (k % 7) as f32 - 3.0);
+                packet(CYAN, c.x + 0.21 * column + 0.105 * (row.abs() % 2.0), c.y + 0.19 * row)
+            };
+            let mut packets: Vec<Packet> = (0..49).map(place).collect();
+            packets.push(mark(packet(PINK, c.x + 0.02, c.y + 0.01)));
+            let frames = run(p, &packets, 48);
+            let mut s = stage(p, &[], 0);
+            s.notches = vec![""; frames.len()];
+            s.panes[0].frames = frames;
+            Stage { live: true, opens: 0, rate: RATE / 10.0, ..s }
         }
         Together | Cone | Mask => {
             // All in one cell, each on its way somewhere, on a field small enough that they keep meeting.
