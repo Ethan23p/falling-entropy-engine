@@ -913,6 +913,12 @@ impl Zoo {
                     ring(shapes, at(q.position), k * 0.24, rgba(lit, 1.0), k * 0.03);
                 }
             }
+            Overfull => {
+                let said = u.cells.iter().flat_map(|c| &c.feedback);
+                for f in said.filter(|f| f.mask.as_ref().is_some_and(|m| m.spare)) {
+                    ring(shapes, at(f.packet.position), k * 0.24, rgba(lit, 1.0), k * 0.03);
+                }
+            }
             Passing | PassingFew => self.draw_passing(shapes, a, w),
             Cradle => {
                 for p in u.packets() {
@@ -1408,7 +1414,7 @@ impl Zoo {
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
-            Walls | Straight | Slate | Contention => {
+            Walls | Straight | Slate | Contention | Overfull => {
                 each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE)))
             }
             Pull => {

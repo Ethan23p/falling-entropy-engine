@@ -144,6 +144,16 @@ const ALL: &[(&str, &str, Change)] = &[
     }),
     ("Sim: Roomy spots (v4.39)", "Packets make three times as much room for each other.", |c| c.constants.room = 0.3),
     ("Sim: Shared spots (v4.39)", "Packets may settle in one spot. Good to compare with.", |c| c.constants.room = 0.0),
+    (
+        "Sim: Flowing, deep cells (v4.40)",
+        "Cells hold three times as much, and packets flow around each other inside them.",
+        |c| (c.constants.dense, c.constants.full, c.constants.veer) = (3.0, 0.33, 45.0),
+    ),
+    (
+        "Sim: Only collisions (v4.40)",
+        "Packets never turn out of a full cell by themselves. Good to compare with.",
+        |c| c.constants.veer = 0.0,
+    ),
     ("Sim: Crowded cells (v4.33)", "Far more mass fits in a cell, so piles are low.", |c| c.constants.dense = 3.0),
     ("Sim: Airy piles (v4.33)", "Less mass fits in a cell, so piles are tall.", |c| c.constants.dense = 0.4),
     ("Sim: Exact test constants (v4.33)", "What the exact tests of the model run on: high costs, firm fields.", |c| {

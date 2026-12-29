@@ -35,6 +35,8 @@ pub struct Mask {
     pub contended: bool,
     /// How far this packet is to move out of the ones that stay where they are.
     pub apart: Pos,
+    /// Whether its cell is overfull, and this is the one to go somewhere less dense, by the movement it has.
+    pub spare: bool,
     /// The impulses its fields lay over the mask, each a plain linear gradient: a place farther along one
     /// costs less to go to, and is likelier.
     pub overlays: Vec<Impulse>,
@@ -59,6 +61,8 @@ impl Mask {
 pub struct Path {
     /// Where it picked to go.
     pub picked: Pos,
+    /// Whether that was to get out of an overfull cell: then the way it picked is the way it goes on in.
+    pub veered: bool,
     /// Where it gets to.
     pub to: Pos,
     /// What stops it on the way there.
@@ -144,7 +148,7 @@ impl Packet {
 
     /// Picks where to go by chance, out of its cone with everything its cells lay over it. With no
     /// capacity to turn that is the likeliest place.
-    fn pick(&self, masks: &[&Mask], shares: &[Share], constants: &Constants) -> Pos {
+    fn pick(&self, masks: &[&Mask], shares: &[Share], constants: &Constants) -> (Pos, bool) {
         let (likeliest, reach) = self.cone_with(self.impulse, constants);
         let draw = |n: u32| {
             // Drawn as often as `chance_of` says.
@@ -160,8 +164,32 @@ impl Packet {
             self.affords(p - self.position, self.impulse, constants)
                 && thinned(self.position, p, shares) * taken(p) > self.chance(3 * n + 2)
         };
+        if let Some(p) = self.veer(likeliest - self.position, masks, shares, constants).filter(|p| taken(*p) > 0.5) {
+            return (p, true);
+        }
         let draws = if reach > 0.0 { DRAWS } else { 0 };
-        (0..draws).map(|n| (n, draw(n))).find(|(n, p)| goes(n, *p)).map_or(likeliest, |(_, p)| p)
+        let picked = (0..draws).map(|n| (n, draw(n))).find(|(n, p)| goes(n, *p)).map_or(likeliest, |(_, p)| p);
+        (picked, false)
+    }
+
+    /// Out of an overfull cell: the same movement, `way`, turned to where it is less dense, if it is the one that
+    /// cell picked. It adds no movement: it only chooses, by chance, the less dense the likelier, out of the ways
+    /// no farther off its heading than `Constants::veer`.
+    fn veer(&self, way: Pos, masks: &[&Mask], shares: &[Share], constants: &Constants) -> Option<Pos> {
+        if !masks.iter().any(|m| m.spare) {
+            return None;
+        }
+        let turned = |n: u32| {
+            let (sin, cos) = ((self.chance(3 * n + 1) * 2.0 - 1.0) * constants.veer.to_radians()).sin_cos();
+            let by = Pos::new(way.x * cos - way.y * sin, way.x * sin + way.y * cos);
+            let p = self.position + by;
+            self.affords(by, self.impulse, constants).then(|| (n, p, saturation(shares, p)))
+        };
+        let places: Vec<(u32, Pos, f32)> = (0..DRAWS).filter_map(turned).collect();
+        let most = places.iter().map(|(_, _, s)| *s).fold(f32::MIN, f32::max);
+        let least = places.iter().map(|(_, _, s)| *s).fold(f32::MAX, f32::min);
+        let odds = |s: f32| (most - s) / (most - least).max(1e-9);
+        places.iter().find(|(n, _, s)| odds(*s) > self.chance(3 * n + 2)).map(|(_, p, _)| *p)
     }
 
     /// Where it goes this phase. What it picks may be past where the masks end: it goes as far as they do,
@@ -169,11 +197,11 @@ impl Packet {
     pub fn path(&self, feedback: &[Feedback], constants: &Constants) -> Path {
         let masks = masks(feedback);
         let shares = shares(&masks, constants);
-        let picked = self.pick(&masks, &shares, constants);
+        let (picked, veered) = self.pick(&masks, &shares, constants);
         let leg = Packet { intention: picked, ..*self };
         let stopped = end_of(&leg, &shares, 0.0);
         let Some(from) = stopped.first().map(|c| c.point) else {
-            return Path { picked, to: picked, ..Path::default() };
+            return Path { picked, veered, to: picked, ..Path::default() };
         };
         let rest = picked - from;
         // Along one of them, where that doesn't head into another: between two there may be no way on.
@@ -188,7 +216,7 @@ impl Packet {
             self.affords(to - self.position, self.impulse, constants).then_some((to, then))
         });
         let (to, then) = along.unwrap_or((from, Vec::new()));
-        Path { picked, to, stopped, then }
+        Path { picked, veered, to, stopped, then }
     }
 
     /// Whether it goes before `other` where they contend for a spot. One that was in contention lately goes before one

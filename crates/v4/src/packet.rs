@@ -137,13 +137,22 @@ impl Packet {
         next.position = path.to;
         let covered = next.position - self.position;
 
+        // Where it veered, the way it picked is the way it now goes: a change of velocity that gives it nothing,
+        // at the usual cost of turning.
+        let mut veering = 0.0;
+        if path.veered {
+            let way = (path.picked - self.position) * self.mass - self.impulse * 0.5;
+            veering = next.turn(way.unit() * next.momentum.length() - next.momentum, 0.0, constants);
+        }
+
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
         // against that. Where it covered nothing they still turn it, but give nothing: at rest what it
         // has left goes into turning, less each phase.
         let entered = self.impulse.dot(covered).max(-next.held());
         let against = covered * -(constants.drag * self.mass);
-        let (given, mut turning) = next.push(self.impulse + against, covered, constants);
+        let (given, turning) = next.push(self.impulse + against, covered, constants);
         let moving = entered - given;
+        let mut turning = turning + veering;
         let arrived = next.momentum;
 
         // Whatever bounced off the field it was part of, a phase ago, as that field's cell shared it.

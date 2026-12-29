@@ -209,6 +209,11 @@ pub struct Constants {
     /// How near two packets are in the same spot. Their cells tell one of them to move out, this far from the other,
     /// and it may then be in the spot of a third, which is told the next phase. At 0 they don't look.
     pub room: f32,
+    /// How dense a cell is content to be, as a share of `dense`. Where it is over this it has one too many, and one of
+    /// its packets spends its movement on getting somewhere less dense.
+    pub full: f32,
+    /// How far that packet may veer to either side of where it was heading, in degrees. At 0 none does.
+    pub veer: f32,
     /// For how many phases after it was in contention a packet stays, and others that weren't move out for it.
     pub priority: f32,
     /// How far everything that holds still is blurred, in cells. A static packet of slate makes 1 where it is, a solid
@@ -239,6 +244,8 @@ impl Physics {
             heavier: 0.0,
             turn: 0.02,
             room: 0.1,
+            full: 0.5,
+            veer: 0.0,
             priority: 4.0,
             blur: 0.25,
             contentment: 0.0,
