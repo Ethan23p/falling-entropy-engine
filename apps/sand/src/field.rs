@@ -101,6 +101,9 @@ pub struct Settings {
     pub white_at: f32,
     pub debug: bool,
     pub look: Look,
+    /// Draw packets by how fast they are, and the momentum that cells passed on lately.
+    pub motion: bool,
+    pub flow: bool,
     /// The columns and rows of cells of the sandbox. It takes them on when it starts, or while it is empty.
     pub sandbox: (usize, usize),
     /// How strong the light of what cells passed on is, and the share of it left a phase later.
@@ -119,9 +122,7 @@ pub struct Field {
     pub step: bool,
     pub looping: bool,
     /// How packets are drawn: their own colours, or their speed as heat.
-    pub motion: bool,
     /// Whether the momentum that cells pass on is drawn.
-    pub flow: bool,
     /// What each cell passed on lately: how much, and which way.
     passed: Vec<(f32, Pos)>,
     /// Index into [`SPEEDS`].
@@ -147,8 +148,6 @@ impl Default for Field {
             paused: false,
             step: false,
             looping: false,
-            motion: false,
-            flow: false,
             passed: Vec::new(),
             speed: 2,
             held: HashMap::new(),
@@ -302,22 +301,22 @@ impl Field {
         let space = u.physics.space;
         let hot = |speed: f32| heat(speed / settings.white_at.max(1e-4));
         let ground = |i: usize| {
-            let passed = if self.flow { self.passed[i].0 * settings.glow } else { 0.0 };
+            let passed = if settings.flow { self.passed[i].0 * settings.glow } else { 0.0 };
             if u.is_wall(i) { WALL } else { overlay::mix(CELL, PASSED, 0.7 * passed / (passed + 3.0)) }
         };
         // A cell shows the colour it publishes, or as hot as its packets are together.
         let ink = |i: usize| {
             let all = &u.cells[i].cached;
-            if !self.motion || all.is_empty() {
+            if !settings.motion || all.is_empty() {
                 return u.cells[i].colour.unwrap_or(CELL);
             }
             let mass: f32 = all.iter().map(|p| p.mass).sum();
             hot(all.iter().map(|p| p.velocity().length() * p.mass).sum::<f32>() / mass)
         };
-        let grain = |p: &Packet| if self.motion { hot(p.velocity().length()) } else { p.colour };
+        let grain = |p: &Packet| if settings.motion { hot(p.velocity().length()) } else { p.colour };
         let inks = Inks { environment: ENVIRONMENT, lattice: DOT, edge: EDGE };
         self.picture = Picture::of(u, &settings.look, self.place, inks, ground, ink, grain);
-        if self.flow {
+        if settings.flow {
             for (i, (_, way)) in self.passed.iter().enumerate().filter(|(_, (_, way))| way.length() > 0.02) {
                 let half = way.unit() * (0.38 * way.length() / (way.length() + 0.15));
                 let (from, to) = (px(space.spot(i) - half), px(space.spot(i) + half));
@@ -367,6 +366,7 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         turn: pick(own.turn, usual.turn, tuned.turn),
         room: pick(own.room, usual.room, tuned.room),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
+        contentment: pick(own.contentment, usual.contentment, tuned.contentment),
         ..*own
     }
 }
@@ -419,6 +419,7 @@ mod tests {
                     let (own, mut run) = scene.run(&scene::sandbox().physics.constants, scene::SANDBOX);
                     let before: usize = run.universe.cells.iter().map(|c| c.cached.len()).sum();
                     run.universe.tune(chosen(&own, &tuned));
+                    assert_eq!(run.universe.physics.constants, tuned, "{name}: the config's value has to arrive");
                     for _ in 0..60 {
                         run.advance();
                     }
