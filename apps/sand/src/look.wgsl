@@ -44,11 +44,10 @@ struct Look {
     edge_width: f32,
     // How many rings of cells around a place can matter to it.
     rings: i32,
-    // How many edges the solids have together, and what solids look like.
-    edge_count: u32,
+    // How many straight edges bound the field, and what solids look like.
+    bounds: u32,
     solid_ink: u32,
-    // Whether straight edges bound the field.
-    bounded: u32,
+    pad0: u32,
 };
 
 struct Cell {
@@ -61,6 +60,9 @@ struct Cell {
     // Its packets, and whether it is a wall.
     first: u32,
     count: u32,
+    // The edges of the solids that reach into it: from which one, and up to which.
+    edges_from: u32,
+    edges_to: u32,
 };
 
 const WALL = 0x80000000u;
@@ -74,8 +76,8 @@ struct Grain {
 @group(0) @binding(0) var<uniform> look: Look;
 @group(0) @binding(1) var<storage, read> cells: array<Cell>;
 @group(0) @binding(2) var<storage, read> grains: array<Grain>;
-// Every edge of every solid: the way in, how far along that it lies, and 0, or what the solid it is the last edge
-// of is: 1 for what bounds the field, 2 for one on it.
+// Edges of solids: the way in, how far along that each lies, and 1 for the last one of a solid. Those that bound
+// the field come first, one to a solid, and then each cell's.
 @group(0) @binding(3) var<storage, read> solid_edges: array<vec4f>;
 @group(1) @binding(0) var inks: texture_2d<f32>;
 @group(1) @binding(1) var grounds: texture_2d<f32>;
@@ -305,7 +307,7 @@ fn read_regions(@builtin(position) at: vec4f) -> Read {
     let p = center(own);
     let within = p + select(NUDGE, vec2f(0.0), look.shape != 2u);
     var c = region_of(within);
-    if look.bounded != 0u {
+    if look.bounds != 0u {
         // Regions go on past the cells, so that the straight edge alone says where the field ends.
         c = clamp(c, vec2i(0), look.cells - 1);
     }
@@ -554,24 +556,37 @@ fn sloped(p: vec2f) -> Facet {
     return Facet(vec4f(ink, sum + u * to_a + v * to_b), length(slope));
 }
 
-/// Solids over what is drawn so far, their edges smoothed over a pixel.
-fn with_solids(color: vec3f, p: vec2f, pixel: f32, on_field: bool) -> vec3f {
+/// Solids over what is drawn so far, their edges smoothed over a pixel: those of the cell at `c`, and what bounds
+/// the field over all of it.
+fn with_solids(color: vec3f, p: vec2f, c: vec2i, pixel: f32) -> vec3f {
     var out = color;
-    var depth = 1e9;
-    for (var k = 0u; k < look.edge_count; k++) {
-        let edge = solid_edges[k];
-        depth = min(depth, dot(p, edge.xy) - edge.z);
-        if edge.w > 0.0 {
-            // Regions can stick out past the cells: what bounds the field covers that, a slab ends with the cells.
-            if depth > -pixel && (on_field || edge.w < 1.5) {
-                let inside = rgb(select(look.environment, look.solid_ink, edge.w > 1.5));
-                let line = clamp((look.edge_width - depth) / pixel + 0.5, 0.0, 1.0) * step(1e-6, look.edge_width);
-                out = mix(out, mix(inside, rgb(look.edge_ink), line), clamp(depth / pixel + 0.5, 0.0, 1.0));
+    if exists(c) {
+        // Solids that reach into each other are one: what counts is how deep in the deepest `p` is.
+        let k = cell(c);
+        var deepest = -1e9;
+        var depth = 1e9;
+        for (var e = k.edges_from; e < k.edges_to; e++) {
+            let edge = solid_edges[e];
+            depth = min(depth, dot(p, edge.xy) - edge.z);
+            if edge.w > 0.0 {
+                deepest = max(deepest, depth);
+                depth = 1e9;
             }
-            depth = 1e9;
         }
+        // Half a pixel wider, so that pieces that meet are drawn without a line between them.
+        out = solid_over(out, look.solid_ink, deepest + 0.5 * pixel, pixel);
     }
-    return out;
+    var past = -1e9;
+    for (var e = 0u; e < look.bounds; e++) {
+        let edge = solid_edges[e];
+        past = max(past, dot(p, edge.xy) - edge.z);
+    }
+    return solid_over(out, look.environment, past, pixel);
+}
+
+fn solid_over(color: vec3f, ink: u32, depth: f32, pixel: f32) -> vec3f {
+    let line = clamp((look.edge_width - depth) / pixel + 0.5, 0.0, 1.0) * step(1e-6, look.edge_width);
+    return mix(color, mix(rgb(ink), rgb(look.edge_ink), line), clamp(depth / pixel + 0.5, 0.0, 1.0));
 }
 
 fn all3(a: vec3f, b: vec3f) -> bool {
@@ -708,6 +723,6 @@ fn draw(@builtin(position) at: vec4f) -> @location(0) vec4f {
         color = mix(color, ink, marks);
     }
     color = mix(color, rgb(look.edge_ink), outline(p, c, pixel));
-    color = with_solids(color, p, pixel, exists(c));
+    color = with_solids(color, p, c, pixel);
     return vec4f(color, 1.0);
 }

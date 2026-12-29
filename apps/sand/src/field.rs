@@ -20,6 +20,8 @@ const ENVIRONMENT: u32 = 0x12151c;
 const CELL: u32 = 0x1e212b;
 const DOT: u32 = 0x363b49;
 const WALL: u32 = 0x5b6472;
+/// Slate, dense and static, a shade off the walls.
+pub const SLATE: u32 = 0x6b7a8f;
 const EDGE: u32 = 0x7a8296;
 const TEXT: u32 = 0xb8bcc8;
 /// Momentum that cells passed on.
@@ -38,8 +40,10 @@ pub enum Brush {
     /// Pours packets of this mass.
     Matter(f32),
     Wall,
-    /// Lays a straight slab from where a touch starts to where it is.
+    /// Paints slate along the touch, with smooth sides.
     Slate,
+    /// Lays one straight slab of slate from where a touch starts to where it is.
+    Slab,
     Erase,
 }
 
@@ -108,11 +112,26 @@ pub struct Settings {
     pub flow: bool,
     /// The sandbox's size and shape. It takes them on when it starts, or while it is empty.
     pub sandbox: Sandbox,
-    /// How thick the brush lays slate, in cells.
+    /// How thick a slab is laid and how wide slate is painted, in cells.
     pub slab: f32,
+    pub slate: f32,
     /// How strong the light of what cells passed on is, and the share of it left a phase later.
     pub glow: f32,
     pub fades: f32,
+}
+
+/// A touch bringing slate: the straight piece it is on, and what of it is on the field.
+struct Laying {
+    start: Pos,
+    /// Where the touch has been since it started this piece.
+    been: Vec<Pos>,
+    laid: Option<Solid>,
+}
+
+impl Laying {
+    fn at(start: Pos) -> Laying {
+        Laying { start, been: vec![start], laid: None }
+    }
 }
 
 pub struct Field {
@@ -135,8 +154,8 @@ pub struct Field {
     held: HashMap<u64, (Vec2, Vec2)>,
     /// Touches let go since the brush last worked: it still takes them where they ended, however quick a tap.
     let_go: Vec<u64>,
-    /// For each touch that lays slate: where it started, and the slab as it is so far.
-    laying: HashMap<u64, (Pos, Option<Solid>)>,
+    /// What each touch that brings slate is on.
+    laying: HashMap<u64, Laying>,
     /// The sandbox as last laid out.
     sandbox: Sandbox,
     /// How much of the brush's next packet is due, and how many there have been.
@@ -286,33 +305,32 @@ impl Field {
                 }
                 continue;
             }
-            if brush == Brush::Slate {
+            if matches!(brush, Brush::Slate | Brush::Slab) {
                 let to = Pos::new(to.x, to.y);
-                let (start, laid) = self.laying.entry(*id).or_insert((to, None));
-                if start.distance(to) < 0.3 {
+                let fresh = !self.laying.contains_key(id);
+                let laying = self.laying.entry(*id).or_insert_with(|| Laying::at(to));
+                if !fresh && from.distance(Vec2::new(to.x, to.y)) < 1e-3 {
                     continue;
                 }
-                // It follows the touch wherever that covers no packet, and stays as it was where it would.
-                let slab = Solid::slab(*start, to, settings.slab);
-                if laid.as_ref() != Some(&slab) && run.universe.packets().all(|p| slab.depth(p.position) < 0.0) {
-                    let mut solids = run.universe.solids().to_vec();
-                    solids.retain(|s| Some(s) != laid.as_ref());
-                    solids.push(slab.clone());
-                    run.universe.set_solids(solids);
-                    *laid = Some(slab);
+                let packets: Vec<Pos> = run.universe.packets().map(|p| p.position).collect();
+                let mut solids = run.universe.solids().to_vec();
+                if brush == Brush::Slate {
+                    // In short steps, so that it comes right up to a packet before it stops.
+                    let steps = (from.distance(Vec2::new(to.x, to.y)) * 4.0).ceil().max(1.0) as usize;
+                    for k in 1..=steps {
+                        stroke(laying, along(k as f32 / steps as f32), settings.slate, &packets, &mut solids);
+                    }
+                } else if laying.start.distance(to) >= 0.3 {
+                    lay(laying, Solid::slab(laying.start, to, settings.slab), &packets, &mut solids);
                 }
+                run.universe.set_solids(solids);
                 continue;
             }
             let steps = ((to - from).length() * 3.0).ceil() as usize;
             let touched = (0..=steps).map(|k| along(k as f32 / steps.max(1) as f32));
-            if brush == Brush::Erase {
-                // A slab goes as one. What bounds the field has one edge, and stays.
-                let hit = |s: &Solid| s.edges.len() > 1 && touched.clone().any(|p| s.depth(p) > 0.0);
-                let left = run.universe.solids().iter().filter(|s| !hit(s)).cloned().collect();
-                run.universe.set_solids(left);
-            }
-            let cells: Vec<usize> =
+            let mut cells: Vec<usize> =
                 touched.map(|p| (space.region(p), p)).filter(|&(i, p)| space.holds(i, p)).map(|(i, _)| i).collect();
+            cells.dedup();
             if brush == Brush::Wall {
                 run.universe.set_walls(cells.into_iter().map(|i| (i, true)));
             } else {
@@ -358,7 +376,7 @@ impl Field {
             hot(all.iter().map(|p| p.velocity().length() * p.mass).sum::<f32>() / mass)
         };
         let grain = |p: &Packet| if settings.motion { hot(p.velocity().length()) } else { p.colour };
-        let inks = Inks { environment: ENVIRONMENT, lattice: DOT, edge: EDGE, solid: WALL };
+        let inks = Inks { environment: ENVIRONMENT, lattice: DOT, edge: EDGE, solid: SLATE };
         self.picture = Picture::of(u, &settings.look, self.place, inks, ground, ink, grain);
         if settings.flow {
             for (i, (_, way)) in self.passed.iter().enumerate().filter(|(_, (_, way))| way.length() > 0.02) {
@@ -393,6 +411,45 @@ impl Field {
                 shapes.text(Vec2::new(left, s.em(0.5 + 0.75 * row as f32)), size, text, rgba(TEXT, 0.9));
             }
         }
+    }
+}
+
+/// Puts `solid` on the field for this touch, in place of what it had there. It is never laid over a packet: then
+/// what there was stays. Returns whether it is there now.
+fn lay(laying: &mut Laying, solid: Solid, packets: &[Pos], solids: &mut Vec<Solid>) -> bool {
+    if packets.iter().any(|p| solid.depth(*p) > -1e-3) {
+        return false;
+    }
+    solids.retain(|s| Some(s) != laying.laid.as_ref() && !solid.covers(s));
+    if solids.iter().any(|s| s.covers(&solid)) {
+        // It is all slate already.
+        laying.laid = None;
+    } else {
+        solids.push(solid.clone());
+        laying.laid = Some(solid);
+    }
+    true
+}
+
+/// How far a painted stroke may be from where the touch went, in cells.
+const STRAY: f32 = 0.06;
+
+/// Paints slate on to `to`. As long as the touch goes straight it is one long piece; where it bends, the next one
+/// starts. So a stroke has smooth sides, and takes few pieces.
+fn stroke(laying: &mut Laying, to: Pos, wide: f32, packets: &[Pos], solids: &mut Vec<Solid>) {
+    let way = to - laying.start;
+    let off = |p: &Pos| {
+        let t = ((*p - laying.start).dot(way) / way.dot(way).max(1e-9)).clamp(0.0, 1.0);
+        p.distance(laying.start + way * t)
+    };
+    let last = laying.been[laying.been.len() - 1];
+    if laying.been.iter().any(|p| off(p) > STRAY) {
+        *laying = Laying::at(last);
+    }
+    if lay(laying, Solid::stroke(laying.start, to, wide), packets, solids) {
+        laying.been.push(to);
+    } else {
+        *laying = Laying::at(to);
     }
 }
 
