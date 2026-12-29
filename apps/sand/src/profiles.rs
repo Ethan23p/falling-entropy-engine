@@ -142,6 +142,12 @@ const ALL: &[(&str, &str, Change)] = &[
     ("Sim: Fields stand firm (v4.33)", "No momentum is passed on. Heavy packets stay on top of a pool.", |c| {
         c.constants.transfer = false
     }),
+    ("Sim: Gentle pressure (v4.38)", "Overfull cells push their packets apart a little.", |c| {
+        c.constants.pressure = 0.003
+    }),
+    ("Sim: Strong pressure (v4.38)", "Overfull cells push hard, so piles keep simmering.", |c| {
+        c.constants.pressure = 0.03
+    }),
     ("Sim: Crowded cells (v4.33)", "Far more mass fits in a cell, so piles are low.", |c| c.constants.dense = 3.0),
     ("Sim: Airy piles (v4.33)", "Less mass fits in a cell, so piles are tall.", |c| c.constants.dense = 0.4),
     ("Sim: Exact test constants (v4.33)", "What the exact tests of the model run on: high costs, firm fields.", |c| {

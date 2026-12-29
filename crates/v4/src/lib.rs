@@ -23,6 +23,7 @@
 
 mod cell;
 mod cone;
+mod density;
 mod field;
 mod map;
 mod overlap;

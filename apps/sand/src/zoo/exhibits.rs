@@ -40,6 +40,8 @@ pub enum Item {
     Straight,
     Slate,
     Dense,
+    Everything,
+    Contention,
     Together,
     Cone,
     Overlay,
@@ -92,6 +94,9 @@ pub enum Set {
     Heavier,
     Dense,
     Transfer,
+    /// Whether one of two packets in contention goes first, and how hard an overfull cell pushes.
+    Settles,
+    Pressure,
     /// A packet's capacity to turn, and how near another is too near.
     Turn,
     Room,
@@ -140,6 +145,9 @@ const DENSER: Dial =
     d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("2", 2.0), ("3", 3.0)], 0);
 const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
 const FIRM: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 1);
+const SETTLES: Dial = d(Set::Settles, "in contention", &[("one goes first", 1.0), ("both keep off", 0.0)], 0);
+const PRESSURE: Dial =
+    d(Set::Pressure, "pressure", &[("off", 0.0), ("0.003", 0.003), ("0.01", 0.01), ("0.03", 0.03)], 0);
 const MASSES: &[(&str, f32)] = &[("1", YELLOW), ("2", CYAN), ("3", GREEN), ("4", PINK), ("5", VIOLET)];
 const fn mass(opens: usize) -> Dial {
     d(Set::Mass, "mass of the outlined packet", MASSES, opens)
@@ -203,6 +211,8 @@ impl Picked<'_> {
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
             set(&mut c.room, Set::Room);
+            set(&mut c.pressure, Set::Pressure);
+            c.settles = self.find(Set::Settles).map_or(c.settles, |on| on != 0.0);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
         })
     }
@@ -239,6 +249,8 @@ pub const MENU: &[Exhibit] = &[
                 DRAG,
                 FRICTION,
                 heavier(0),
+                SETTLES,
+                PRESSURE,
             ],
         )],
     ),
@@ -268,6 +280,8 @@ pub const MENU: &[Exhibit] = &[
                     DRAG,
                     FRICTION,
                     heavier(0),
+                    SETTLES,
+                    PRESSURE,
                 ],
             ),
             v(
@@ -465,7 +479,7 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             Slate,
             "",
-            "Slate is packets that nothing moves (the small dots). Each makes its place fully dense, and that is blurred: it fades to nothing a little way off. What they make adds up, and packets bounce off where it is fully dense (shaded). Set the spacing as wide as the blur and the slate gets holes.",
+            "Slate is packets that nothing moves (the small dots). Each makes its place fully dense, and that is blurred: it fades to nothing a little way off. What they make adds up, and packets bounce off where it is fully dense (shaded). It adds to the density of the packets, too. Set the spacing as wide as the blur and the slate gets holes.",
             &[
                 d(Set::Blur, "blur, in cells", &[("0.125", 0.125), ("0.25", 0.25), ("0.5", 0.5), ("1", 1.0)], 1),
                 d(Set::Spacing, "spacing, in cells", &[("0.125", 0.125), ("0.25", 0.25), ("0.5", 0.5), ("1", 1.0)], 0),
@@ -475,11 +489,35 @@ pub const MENU: &[Exhibit] = &[
     e(
         FIELDS,
         "Too dense",
+        &[
+            v(
+                Dense,
+                "of packets",
+                "Yellow meets the field that four pink packets make. Where that is too dense (hatched), it can't go farther in and turns away; the way out is always open. A packet's own mass is left out of the density it meets. How dense is too dense is the same for every packet, whatever its mass.",
+                &[TURN, DENSE, mass(0), others(3), FIRM],
+            ),
+            v(
+                Everything,
+                "of everything",
+                "One density decides every collision. The edges, the slab, the slate and the packets each add to it, fading out over a little way (green). Packets run into where it all comes to 1 (red), whatever it is made of: near the pink ones, slate or an edge reaches a little farther.",
+                &[
+                    d(Set::Dense, "too dense above", DENSER.options, 4),
+                    d(Set::Blur, "blur, in cells", &[("0.125", 0.125), ("0.25", 0.25), ("0.5", 0.5), ("1", 1.0)], 2),
+                    others(3),
+                    TURN,
+                    PRESSURE,
+                ],
+            ),
+        ],
+    ),
+    e(
+        FIELDS,
+        "Contention",
         &[v(
-            Dense,
+            Contention,
             "",
-            "Yellow meets the field that four pink packets make. Where that is too dense (hatched), it can't go farther in and turns away; the way out is always open. A packet's own mass is left out of the density it meets. How dense is too dense is the same for every packet, whatever its mass.",
-            &[TURN, DENSE, mass(0), others(3), FIRM],
+            "Two packets on ways that cross (the ring marks them while they contend). Above, both keep off the other's way, so both turn back. Below, the cells let one go first, by chance, and only the other gives way. A packet that was in contention a moment ago goes before one that wasn't.",
+            &[ROOM],
         )],
     ),
     e(
@@ -1068,6 +1106,38 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let mut packets = cluster(&p, middle(&p, 2, 2), on.get(Set::Others));
             packets.push(mark(thrown(on.get(Set::Mass), 0.5, 0.2, 0.026, 0.017)));
             play(p, &packets)
+        }
+        Everything => {
+            let mut packets = Vec::new();
+            for (x, y) in [(2.0, 1.75), (4.5, 2.6)] {
+                let o = |(a, b): &(f32, f32)| packet(on.get(Set::Others), x + a, y + b);
+                packets.extend([(0.2, 0.0), (-0.2, 0.0), (0.0, 0.2), (0.0, -0.2)].iter().map(o));
+            }
+            let start = |k: usize| {
+                let (sin, cos) = (0.5 + k as f32 * 1.7).sin_cos();
+                let x = if k.is_multiple_of(2) { 0.6 } else { 6.4 };
+                mark(thrown(YELLOW, x, 0.6 + 0.8 * k as f32, 0.03 * cos, 0.03 * sin))
+            };
+            packets.extend((0..5).map(start));
+            let mut u = Universe::new(still(8, 6), &packets);
+            u.set_solids(vec![v4::Solid::with_corners(&[
+                Pos::new(5.3, 1.0),
+                Pos::new(5.9, 1.2),
+                Pos::new(5.4, 2.6),
+                Pos::new(4.9, 2.4),
+            ])]);
+            u.lay_slate(&v4::strokes(&[Pos::new(1.0, 2.5), Pos::new(2.6, 2.7), Pos::new(3.4, 3.4)], 0.4, 0.125));
+            let mut s = play(u.physics, &[]);
+            s.panes[0].frames = follow(u, PLAYED);
+            s
+        }
+        Contention => {
+            let p = still(5, 4).with(|c| (c.dense, c.turn) = (f32::INFINITY, 0.0));
+            let start = [thrown(YELLOW, 0.8, 1.6, 0.0245, 0.0), thrown(PINK, 1.8, 0.5, 0.0, 0.0245)];
+            slowly(both(
+                ("both keep off", p.with(|c| c.settles = false), &start),
+                ("one goes first", p.with(|c| c.settles = true), &start),
+            ))
         }
         Together | Cone | Mask => {
             // All in one cell, each on its way somewhere, on a field small enough that they keep meeting.

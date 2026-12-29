@@ -53,6 +53,7 @@ fn layers(item: Item) -> Layers {
         CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
+        Everything | Contention => PLAIN,
         Regions | IntoPool | Momentum | Floorless | Slant | Together | Cone | Overlay | Mask => {
             Layers { held: true, ..PLAIN }
         }
@@ -527,6 +528,22 @@ impl Zoo {
         }
     }
 
+    /// How saturated every place is, by everything together: red from where no packet gets farther in.
+    fn draw_saturation(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        const STEP: f32 = 0.06;
+        let u = &self.stage.panes[0].frames[self.notch];
+        let (least, most) = u.physics.space.extent();
+        let count = |d: f32| (d / STEP) as i32;
+        for (x, y) in (0..count(most.y - least.y)).flat_map(|y| (0..count(most.x - least.x)).map(move |x| (x, y))) {
+            let q = least + Pos::new(x as f32 + 0.5, y as f32 + 0.5) * STEP;
+            let full = u.saturation(q);
+            if full > 0.0 {
+                let ink = if full >= 1.0 { rgba(BLOCKED, 0.6) } else { rgba(DENSITY, 0.6 * full) };
+                shapes.rect(a.px(q + w.offset), Vec2::splat(a.scale * STEP), ink);
+            }
+        }
+    }
+
     /// Everywhere the subject has been.
     fn draw_path(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let Some(pane) = self.stage.panes.iter().find(|p| p.offset == w.offset) else { return };
@@ -885,6 +902,17 @@ impl Zoo {
                 }
             }
             Walls | Straight | Slate => self.draw_stopped(shapes, a, w),
+            Everything => {
+                self.draw_saturation(shapes, a, w);
+                for q in u.packets() {
+                    self.draw_packet(shapes, a, w.offset, q, 1.0);
+                }
+            }
+            Contention => {
+                for q in u.packets().filter(|q| q.claimed > 0) {
+                    ring(shapes, at(q.position), k * 0.24, rgba(lit, 1.0), k * 0.03);
+                }
+            }
             Passing | PassingFew => self.draw_passing(shapes, a, w),
             Cradle => {
                 for p in u.packets() {
@@ -1380,7 +1408,9 @@ impl Zoo {
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
-            Walls | Straight | Slate => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
+            Walls | Straight | Slate | Contention => {
+                each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE)))
+            }
             Pull => {
                 row(
                     "my placeholder",
@@ -1418,7 +1448,7 @@ impl Zoo {
                     );
                 }
             }
-            Regions | Density | Modes => {}
+            Regions | Density | Modes | Everything => {}
             CheckPhases => {
                 row("this cell", format!("phase {}, step {}", cell.phase, cell.step));
                 let mine = (cell.phase, cell.step);
@@ -1646,7 +1676,7 @@ mod tests {
                     }
                     let crowded = seen(v.item, &dense);
                     for (n, dial) in v.dials.iter().enumerate() {
-                        let near = dial.sets == exhibits::Set::Room;
+                        let near = matches!(dial.sets, exhibits::Set::Room | exhibits::Set::Settles);
                         let plain = if near { &crowded } else { &plain };
                         let differs = |k: usize| {
                             let mut picks = if near { dense.clone() } else { opening(v.item) };

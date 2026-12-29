@@ -32,7 +32,7 @@ usage:
                         like fastest<0.01, out>=20 (metrics: those in the captions)
       --until PHASES    run at most this long (default: the last --at, or 1000 with --when)
       --set NAME=VALUE  constants for this run (repeatable): gravity, drag, friction, heavier, dense,
-                        turn, room, transfer
+                        turn, room, blur, settles, priority, pressure, transfer
       --cell PX         pixels per cell (default 20)
       --tag NAME        written as <scene>-<tag>.png, to keep runs side by side
       --out DIR         where strips go (default target/strips)
@@ -158,6 +158,10 @@ fn tune(c: &mut Constants, set: &[(String, f32)]) -> Result<(), String> {
             "dense" => c.dense = *v,
             "turn" => c.turn = *v,
             "room" => c.room = *v,
+            "blur" => c.blur = *v,
+            "settles" => c.settles = *v != 0.0,
+            "priority" => c.priority = *v,
+            "pressure" => c.pressure = *v,
             "transfer" => c.transfer = *v != 0.0,
             other => return Err(format!("no constant `{other}`")),
         }

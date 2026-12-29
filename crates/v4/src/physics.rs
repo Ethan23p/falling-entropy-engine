@@ -209,8 +209,17 @@ pub struct Constants {
     /// How near another packet is too near: a cell knows exactly where its packets are and mean to be, and
     /// refuses the way nearer than this. At 0 it doesn't look.
     pub room: f32,
-    /// How far slate is blurred, in cells: a static packet of slate makes 1 where it is, and that falls to 0 this far
-    /// away. What several make adds up.
+    /// Whether the cells settle contention: of two packets whose ways come nearer than `room`, one goes first and
+    /// the other keeps off its way. If not, both keep off the other's.
+    pub settles: bool,
+    /// How hard an overfull cell pushes packets away from the origin of its density field: this much for a field
+    /// twice what is too dense where the packet is, less for less, none up to too dense. Off at 0.
+    pub pressure: f32,
+    /// For how many phases after it was in contention a packet goes before others that weren't.
+    pub priority: f32,
+    /// How far everything that holds still is blurred, in cells. A static packet of slate makes 1 where it is, a solid
+    /// or the play field's edge at its surface, and that falls to 0 this far away. It all adds up, with the packets'
+    /// density over `dense`: where that comes to 1, no packet gets any farther in.
     pub blur: f32,
     /// The dead zone, per unit of mass: a packet slower than this comes to rest. Off for now, at 0.
     pub contentment: f32,
@@ -236,6 +245,9 @@ impl Physics {
             heavier: 0.0,
             turn: 0.02,
             room: 0.1,
+            settles: true,
+            pressure: 0.0,
+            priority: 4.0,
             blur: 0.25,
             contentment: 0.0,
             transfer: false,

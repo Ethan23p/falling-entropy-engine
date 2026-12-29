@@ -185,10 +185,13 @@ impl Tunable for Config {
             .float("drag", "Drag (moving)", "", 0.0..=1.0, 0.0005, |c| &mut c.constants.drag).about("The share of its momentum that moving costs a packet. At 0 moving is free.")
             .float("friction", "Friction (turning)", "", 0.0..=1.0, 0.001, |c| &mut c.constants.friction).about("What changing its velocity costs a packet. Low keeps things lively, high makes landings thud.")
             .float("heavier", "Heavier turning", "", -5.0..=5.0, 0.1, |c| &mut c.constants.heavier).about("How much mass adds to friction. At 0 all pay the same share; above it, light packets carry momentum on and heavy ones eat it.")
-            .float("dense", "Too dense over", "", 0.001..=100.0, 0.001, |c| &mut c.constants.dense).about("How dense a place gets before no packet can go farther in. Low piles up airy, high packs tight.")
+            .float("dense", "Too dense over", "", 0.001..=100.0, 0.001, |c| &mut c.constants.dense).about("How dense packets make a place before no other can go farther in. Slate and edges add to it. Low piles up airy, high packs tight.")
             .float("turn", "Capacity to turn", "cells/phase", 0.0..=1.0, 0.001, |c| &mut c.constants.turn).about("How far a packet may stray from straight ahead by chance each phase. At 0 there is no chance.")
             .float("room", "Room to a packet", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.room).about("How near a packet may get to where another one is or means to be. At 0 cells don't look.")
-            .float("blur", "Slate blur", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.blur).about("How far each static packet of slate is blurred. It is fully dense at the packet and fades to nothing this far away.")
+            .toggle("settles", "One goes first", |c| &mut c.constants.settles).about("When the ways of two packets cross, one goes on and the other gives way. Off, both keep off the other's way.")
+            .float("priority", "Priority after", "phases", 0.0..=1000.0, 1.0, |c| &mut c.constants.priority).about("A packet that was just in contention goes before others for this long. No effect with One goes first off.")
+            .float("pressure", "Pressure", "", 0.0..=1.0, 0.001, |c| &mut c.constants.pressure).about("How hard an overfull cell pushes its packets apart. Off at 0. Try 0.003: crowds spread out more. Much higher and piles simmer.")
+            .float("blur", "Blur of solids", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.blur).about("How far slate, slabs and edges fade out. Up to there they add to the density of the packets, and a place is solid where it all comes to 1.")
             .float("contentment", "Contentment", "", 0.0..=0.1, 0.0001, |c| &mut c.constants.contentment).about("Slower than this, a packet comes to rest. Off at 0, as it is for now.")
             .toggle("transfer", "Pass momentum on", |c| &mut c.constants.transfer).about("What bounces off a density field pushes the packets that make it. Off, fields stand as firm as a wall.");
         s.group("Simulation: speed").about("How fast time goes. The physics stays the same.").float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate).about("How often the whole field updates at 1x. Very high rates may be more than your device can keep up with.");
@@ -280,7 +283,7 @@ impl Game {
     fn sources(&self) -> Vec<Source> {
         let mut out = vec![Source::Sandbox];
         out.extend(scene::ALL.iter().map(Source::Scene));
-        out.extend(self.saved.iter().cloned().map(Source::Saved));
+        out.extend(self.saved.iter().cloned().map(|s| Source::Saved(s.into())));
         out
     }
 
@@ -305,7 +308,7 @@ impl Game {
                     let name = snapshot::save(s);
                     self.saved = snapshot::saved();
                     if let Some(s) = self.saved.iter().find(|s| s.name == name) {
-                        self.field.source = Source::Saved(s.clone());
+                        self.field.source = Source::Saved(s.clone().into());
                     }
                     self.menu.note = Some((format!("Saved as {name}"), 2.0));
                 }
@@ -319,7 +322,7 @@ impl Game {
             Action::Paste => match snapshot::paste().as_deref().and_then(snapshot::from_text) {
                 Some(s) => {
                     self.menu.note = Some((format!("Loaded {}", s.name), 2.0));
-                    self.field.load(Source::Saved(s));
+                    self.field.load(Source::Saved(s.into()));
                 }
                 None => self.menu.note = Some(("That isn't a scene".into(), 2.0)),
             },

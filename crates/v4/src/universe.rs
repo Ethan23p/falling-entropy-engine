@@ -2,11 +2,12 @@
 //! rules are in `cell`. Where a cell sits is known here, never there.
 
 use crate::cell::{Cell, Feedback, Neighbour, STEPS};
+use crate::density::{Share, saturation, still};
 use crate::{Constants, Field, Map, Packet, Physics, Pos, Solid};
 
 /// The farthest from its center that a packet a cell caches can get to in a phase, and a little: a cell has the
 /// solids that near.
-const NEAR: f32 = 1.5;
+const NEAR: f32 = 2.2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Universe {
@@ -36,7 +37,7 @@ impl Universe {
             u.cells[i].cached.push(p);
         }
         u.cells = (0..u.cells.len()).map(|i| u.cells[i].settle_in(&u.neighbours(i))).collect();
-        u.answer_again();
+        u.read_static((0..u.cells.len()).collect());
         u
     }
 
@@ -73,7 +74,7 @@ impl Universe {
         for &i in around.iter().filter(|&&i| self.walls[i]) {
             self.cells[i].slate.clear();
         }
-        self.read_slate(around);
+        self.read_static(around);
     }
 
     /// Takes away every packet that these cells cache, between two phases.
@@ -145,7 +146,7 @@ impl Universe {
             self.cells[i].solids = near.map(|s| s.shifted(spot * -1.0)).collect();
         }
         self.solids = solids;
-        self.answer_again();
+        self.read_static((0..self.cells.len()).collect());
     }
 
     /// Whether `p` is in one of the solids, or in slate.
@@ -164,7 +165,7 @@ impl Universe {
                 changed.push(i);
             }
         }
-        self.read_slate(changed);
+        self.read_static(changed);
     }
 
     /// Takes away the slate in these cells, between two phases.
@@ -174,11 +175,11 @@ impl Universe {
         for &i in &changed {
             self.cells[i].slate.clear();
         }
-        self.read_slate(changed);
+        self.read_static(changed);
     }
 
-    /// The cells around these read their neighbours' slate again.
-    fn read_slate(&mut self, changed: Vec<usize>) {
+    /// The cells around these read what is static around them again.
+    fn read_static(&mut self, changed: Vec<usize>) {
         if changed.is_empty() {
             return;
         }
@@ -187,7 +188,7 @@ impl Universe {
         around.sort_unstable();
         around.dedup();
         for i in around {
-            self.cells[i] = self.cells[i].with_slate_near(&self.neighbours(i));
+            self.cells[i] = self.cells[i].with_static(&self.neighbours(i));
         }
         self.answer_again();
     }
@@ -278,6 +279,20 @@ impl Universe {
         let space = &self.physics.space;
         let at = |i: usize| self.cells[i].density().at(p - space.spot(i)).max(0.0);
         space.locale(p).into_iter().map(at).sum::<f32>() / 3.0
+    }
+
+    /// How saturated `p` is, by every field that meets there: no packet gets farther in where this is over 1. A packet
+    /// meets a little less, since its own mass doesn't count.
+    pub fn saturation(&self, p: Pos) -> f32 {
+        let space = &self.physics.space;
+        let i = space.region(p);
+        let constants = &self.physics.constants;
+        let cells = space.locale(p).into_iter();
+        let mut all: Vec<Share> = cells
+            .map(|c| Share::of_cell(space.spot(c) - p, self.cells[c].density().shifted(space.spot(c) - p), constants))
+            .collect();
+        all.extend(still(&self.cells[i].solids_near, &self.cells[i].slate_near, space.spot(i) - p, constants));
+        saturation(&all, Pos::default())
     }
 
     /// The feedback cell `i` reads for its packet `n`, nearest cell first.
