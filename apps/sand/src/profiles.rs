@@ -6,7 +6,8 @@
 
 use crate::Config;
 use crate::look::{CELLS, CORNERS, LINES, NO_LATTICE, THIRDS};
-use crate::look::{DENSITY_EDGES, HEXAGONS, NONE, PACKETS, ROUNDED, SQUARES, TRIANGLES};
+use crate::look::{DENSITY_EDGES, HEXAGONS, NONE, PACKETS, ROUNDED, SLOPED, SQUARES, TRIANGLES};
+use crate::scene::BOLT;
 
 /// The groups of the config panel that a Look covers, and those that a Sim does.
 const RENDERING: &[&str] = &[
@@ -17,7 +18,7 @@ const RENDERING: &[&str] = &[
     "Rendering: balls",
     "Rendering: lattice",
 ];
-const SIMULATION: &[&str] = &["Simulation: physics", "Simulation: speed", "Simulation: sandbox size", "Brush", "Debug"];
+const SIMULATION: &[&str] = &["Simulation: physics", "Simulation: speed", "Simulation: sandbox", "Brush", "Debug"];
 
 type Change = fn(&mut Config);
 
@@ -60,6 +61,12 @@ const ALL: &[(&str, &str, Change)] = &[
     }),
     // The same regions with their edges drawn otherwise.
     ("Look: Rounded pixels (v4.33)", "The shipped squares with rounded edges.", |c| c.look.edges = ROUNDED),
+    ("Look: Cut paper (v4.35)", "The shipped squares, with straight cuts from one to the next.", |c| {
+        c.look.edges = SLOPED
+    }),
+    ("Look: Facets (v4.35)", "One hexagon a cell, joined by straight cuts at any angle.", |c| {
+        (c.look.shape, c.look.fine, c.look.edges) = (HEXAGONS, 1.0, SLOPED)
+    }),
     ("Look: Melted cells (v4.33)", "Rounded edges on whole cells, for one flowing body.", |c| {
         (c.look.fine, c.look.edges) = (1.0, ROUNDED)
     }),
@@ -159,6 +166,7 @@ const ALL: &[(&str, &str, Change)] = &[
     ("Sim: Large sandbox (v4.33)", "Nine times the cells and a wide brush. Heavy work for a phone.", |c| {
         (c.columns, c.rows, c.brush_rate, c.brush_spread) = (84.0, 72.0, 200.0, 3.0)
     }),
+    ("Sim: Bolt (v4.35)", "A sandbox with a hexagon around it and a square in its middle.", |c| c.outline = BOLT),
     ("Sim: Tiny sandbox (v4.33)", "Ten by nine cells, to watch each one closely.", |c| {
         (c.columns, c.rows, c.brush_rate) = (10.0, 9.0, 10.0)
     }),

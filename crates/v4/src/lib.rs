@@ -6,6 +6,7 @@
 //!
 //! - `physics`: the controller. Space (the lattice, the play field's shape) and the constants.
 //! - `field`: the terrain. A value, a slope and an origin, read by its mode.
+//! - `solid`: what no packet gets into, out of straight edges at any angle.
 //! - `packet`: the physics bodies, and how one resolves its cells' feedback into its next place.
 //! - `cell`: the environment, and its update, worked out from itself and its neighbours alone.
 //! - `universe`: every cell, and which ones are neighbours.
@@ -28,6 +29,7 @@ mod overlap;
 mod packet;
 mod physics;
 mod pos;
+mod solid;
 mod universe;
 
 pub use cell::{Body, Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Step};
@@ -38,4 +40,5 @@ pub use overlap::{Overlap, overlaps};
 pub use packet::{Bounce, Impact, Locale, Outcome, Packet};
 pub use physics::{Constants, Lattice, Physics, ROW, Space};
 pub use pos::Pos;
+pub use solid::Solid;
 pub use universe::Universe;

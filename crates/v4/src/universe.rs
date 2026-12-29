@@ -2,7 +2,11 @@
 //! rules are in `cell`. Where a cell sits is known here, never there.
 
 use crate::cell::{Cell, Feedback, Neighbour, STEPS};
-use crate::{Constants, Field, Map, Packet, Physics, Pos};
+use crate::{Constants, Field, Map, Packet, Physics, Pos, Solid};
+
+/// The farthest from its center that a packet a cell caches can get to in a phase, and a little: a cell has the
+/// solids that near.
+const NEAR: f32 = 1.5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Universe {
@@ -10,6 +14,8 @@ pub struct Universe {
     pub cells: Vec<Cell>,
     /// Where there is no cell: a wall. The cells around it have a boundary there, as at the edge of the play field.
     walls: Vec<bool>,
+    /// The solids, positioned on the play field. Each cell has those near it.
+    solids: Vec<Solid>,
 }
 
 impl Universe {
@@ -25,7 +31,7 @@ impl Universe {
     pub fn holding(physics: Physics, packets: impl IntoIterator<Item = (usize, Packet)>) -> Universe {
         let cell = |i| Cell::new(physics.space.open_sides(i), &physics.constants);
         let (cells, walls) = ((0..physics.space.len()).map(cell).collect(), vec![false; physics.space.len()]);
-        let mut u = Universe { physics, cells, walls };
+        let mut u = Universe { physics, cells, walls, solids: Vec::new() };
         for (i, p) in packets {
             u.cells[i].cached.push(p);
         }
@@ -107,22 +113,40 @@ impl Universe {
         }
     }
 
-    /// Lays a straight surface across the play field through `point`, with `out` the way into it. It is
-    /// a boundary field like those of the edge, and each cell gets its own, from where it sits.
+    /// Lays a straight surface across the play field through `point`, with `out` the way into it.
     pub fn lay(&mut self, point: Pos, out: Pos) {
-        for i in 0..self.cells.len() {
-            let origin = point - self.physics.space.spot(i);
-            self.cells[i].fields.push(Field { value: 1.0, origin, ..Field::boundary(out.unit()) });
+        self.set_solids([self.solids.clone(), vec![Solid::past(point, out)]].concat());
+    }
+
+    /// Takes away the solid laid last.
+    pub fn lift(&mut self) {
+        let mut solids = self.solids.clone();
+        solids.pop();
+        self.set_solids(solids);
+    }
+
+    pub fn solids(&self) -> &[Solid] {
+        &self.solids
+    }
+
+    /// Puts these solids on the play field in place of the ones it has, between two phases. Each cell gets the
+    /// gradients of those near it, from where it sits.
+    pub fn set_solids(&mut self, solids: Vec<Solid>) {
+        if solids == self.solids {
+            return;
         }
+        for i in 0..self.cells.len() {
+            let spot = self.physics.space.spot(i);
+            let near = solids.iter().filter(|s| s.depth(spot) > -NEAR);
+            self.cells[i].solids = near.map(|s| s.shifted(spot * -1.0)).collect();
+        }
+        self.solids = solids;
         self.answer_again();
     }
 
-    /// Takes away the surface laid last.
-    pub fn lift(&mut self) {
-        for cell in &mut self.cells {
-            cell.fields.pop();
-        }
-        self.answer_again();
+    /// Whether `p` is in one of the solids.
+    pub fn is_solid(&self, p: Pos) -> bool {
+        self.solids.iter().any(|s| s.depth(p) > 0.0)
     }
 
     /// Every cell answers its packets again, by the fields it has now.

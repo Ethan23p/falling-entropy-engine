@@ -2,12 +2,13 @@
 //! is for drawing and for tests. Nothing in it goes back into a cell.
 
 use crate::cell::{Constraint, Feedback};
-use crate::{Field, Kind, Packet, Physics, Pos, Universe};
+use crate::{Field, Kind, Packet, Physics, Pos, Solid, Universe};
 
 #[derive(Clone, Debug)]
 pub struct Map {
     pub physics: Physics,
     pub cells: Vec<Placed>,
+    pub solids: Vec<Solid>,
 }
 
 /// A cell and all it publishes, on the play field.
@@ -55,7 +56,7 @@ impl Map {
                 ready: u.may_update(i),
             }
         };
-        Map { physics: u.physics, cells: (0..u.cells.len()).map(place).collect() }
+        Map { physics: u.physics, cells: (0..u.cells.len()).map(place).collect(), solids: u.solids().to_vec() }
     }
 
     pub fn packets(&self) -> impl Iterator<Item = &Packet> {

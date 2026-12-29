@@ -1,7 +1,7 @@
 //! Cells, the environment: what one holds and publishes, and its update.
 
 use crate::packet::Locale;
-use crate::{Constants, Field, Impact, Kind, Mask, Packet, Pos};
+use crate::{Constants, Field, Impact, Kind, Mask, Packet, Pos, Solid};
 use std::cmp::Ordering;
 
 /// The steps of a cell's update, in order. Each publishes its own part of the cell, so a cell reads
@@ -36,6 +36,8 @@ pub struct Cell {
     /// The ways to its neighbours. Constant.
     pub sides: Vec<Pos>,
     pub fields: Vec<Field>,
+    /// The solids near it, each edge one more boundary field.
+    pub solids: Vec<Solid>,
     /// The colour with the most mass in its density field, published along with it for whoever looks from
     /// outside. No rule reads it.
     pub colour: Option<u32>,
@@ -48,9 +50,6 @@ pub struct Cell {
     pub moved: Vec<Packet>,
 }
 
-/// How many places along a trajectory a cell checks for an obstruction.
-const LOOKS: usize = 12;
-
 /// Nearer than this, two packets are in the same spot.
 const SAME_SPOT: f32 = 0.02;
 
@@ -61,8 +60,8 @@ impl Cell {
     pub fn new(open_sides: impl Iterator<Item = Pos>, constants: &Constants) -> Cell {
         let mut fields = vec![Field::local_density([]), Field::gravity(constants), Field::position()];
         fields.extend(open_sides.map(Field::boundary));
-        let (sides, colour, cached, feedback, moved) = Default::default();
-        Cell { phase: 0, step: 0, sides, fields, colour, cached, feedback, moved }
+        let (sides, solids, colour, cached, feedback, moved) = Default::default();
+        Cell { phase: 0, step: 0, sides, fields, solids, colour, cached, feedback, moved }
     }
 
     pub fn density(&self) -> &Field {
@@ -261,6 +260,7 @@ impl Cell {
             by: Pos::default(),
             sides: self.sides.clone(),
             edges: self.fields.iter().filter(|f| f.kind == Kind::Boundary).copied().collect(),
+            solids: self.solids.clone(),
             density: met_by(packet, Pos::default(), *self.density()),
             others: others.map(|(_, p)| (p.position, p.intention)).collect(),
             overlays: gravity.map(impulse).collect(),
@@ -320,34 +320,65 @@ fn nearer(p: Pos, a: &Pos, b: &Pos) -> Ordering {
 
 /// Where `leg` would first enter, or go deeper into, somewhere too dense, by these fields. Each that is
 /// part of it there refuses the way toward its own origin.
+///
+/// Along a straight way a density field rises and falls as a hill does, never curving upward, and so do
+/// several together wherever the same ones are above 0. A tangent to such a hill never runs below it, so going
+/// to where the tangent reaches the limit never oversteps, and a few of those come to the exact place.
 pub(crate) fn first_too_dense(known: &[(Pos, Field)], leg: &Packet, limit: f32) -> Vec<Constraint> {
     let path = leg.intention - leg.position;
-    let density = |t: f32| {
-        let at = leg.position + path * t;
-        known.iter().map(|(_, field)| field.at(at).max(0.0)).sum::<f32>() / 3.0
+    let far = path.dot(path);
+    if far <= 1e-18 {
+        return Vec::new();
+    }
+    // Each field with where along the way it is above 0: nearest its origin, and so far to either side.
+    let rises = |&(cell, f): &(Pos, Field)| {
+        let to = f.origin - leg.position;
+        let middle = to.dot(path) / far;
+        let reach = if f.slope > 0.0 { f.value / f.slope } else { 0.0 };
+        let half = ((reach * reach - to.dot(to)) / far + middle * middle).max(0.0).sqrt();
+        (half > 0.0 && middle + half > 0.0 && middle - half < 1.0).then_some((cell, f, middle, half))
     };
-    let looks = (0..=LOOKS).map(|k| k as f32 / LOOKS as f32);
-    for (before, here) in looks.clone().zip(looks.skip(1)) {
-        if density(here) <= limit {
-            continue;
-        }
-        // Where it starts being too dense, or right away if it already is.
-        let (mut clear, mut blocked) = (before, here);
-        for _ in 0..if density(before) <= limit { 12 } else { 0 } {
-            let mid = (clear + blocked) * 0.5;
-            if density(mid) > limit { blocked = mid } else { clear = mid }
-        }
-        let point = leg.position + path * clear;
-        let refuses = |&(cell, field): &(Pos, Field)| {
-            // Right on a field's origin no way leads toward it: what is left there is rounding.
-            let there = field.origin - point;
-            let toward = if there.length() > 1e-4 { there.unit() } else { Pos::default() };
-            let ahead = field.at(point + path * (blocked - clear)) > 0.0 && toward.dot(path) > 0.0;
-            ahead.then_some(Constraint { obstruction: Obstruction::Density(cell), point, toward, along: clear })
-        };
-        let all: Vec<Constraint> = known.iter().filter_map(refuses).collect();
-        if !all.is_empty() {
-            return all;
+    let all: Vec<_> = known.iter().filter_map(rises).collect();
+    let mut from: Vec<f32> = all.iter().flat_map(|(_, _, middle, half)| [middle - half, middle + half]).collect();
+    from.retain(|t| *t > 0.0 && *t < 1.0);
+    from.push(0.0);
+    from.sort_by(f32::total_cmp);
+    for (k, &start) in from.iter().enumerate() {
+        let end = from.get(k + 1).copied().unwrap_or(1.0);
+        let between = (start + end) * 0.5;
+        let here = || all.iter().filter(|(_, _, middle, half)| (between - middle).abs() < *half);
+        let mut t = start;
+        for _ in 0..24 {
+            let at = leg.position + path * t;
+            let (mut density, mut grows) = (0.0, 0.0);
+            for (_, f, ..) in here() {
+                let to = f.origin - at;
+                density += f.at(at) / 3.0;
+                grows += f.slope * to.dot(path) / to.length().max(1e-6) / 3.0;
+            }
+            let left = limit - density;
+            if left >= 0.0 && grows <= 0.0 {
+                break;
+            }
+            let next = t + left / grows.max(1e-9);
+            if left < 0.0 || next - t < 1e-6 {
+                let refuses = |&(cell, f, ..): &(Pos, Field, f32, f32)| {
+                    // Right on a field's origin no way leads toward it: what is left there is rounding.
+                    let there = f.origin - at;
+                    let toward = if there.length() > 1e-4 { there.unit() } else { Pos::default() };
+                    let obstruction = Obstruction::Density(cell);
+                    (toward.dot(path) > 0.0).then_some(Constraint { obstruction, point: at, toward, along: t })
+                };
+                let refused: Vec<Constraint> = here().filter_map(refuses).collect();
+                if refused.is_empty() {
+                    break;
+                }
+                return refused;
+            }
+            if next >= end {
+                break;
+            }
+            t = next;
         }
     }
     Vec::new()

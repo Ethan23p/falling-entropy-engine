@@ -7,12 +7,12 @@ use std::collections::HashMap;
 
 use engine::glam::Vec2;
 use engine::{Phase, Pointer, Screen, Shapes, rgba};
-use v4::{Constants, Packet, Physics, Pos};
+use v4::{Constants, Packet, Physics, Pos, Solid};
 
 use crate::look::{Inks, Look, Picture};
 use crate::matter;
 use crate::overlay;
-use crate::scene::{self, Run, Scene, Start};
+use crate::scene::{self, Run, Sandbox, Scene, Start};
 use crate::view::Rect;
 
 /// The environment around the field, its cells, their centers, the walls, and the field's edge.
@@ -38,6 +38,8 @@ pub enum Brush {
     /// Pours packets of this mass.
     Matter(f32),
     Wall,
+    /// Lays a straight slab from where a touch starts to where it is.
+    Slate,
     Erase,
 }
 
@@ -63,7 +65,7 @@ impl Source {
     }
 
     /// The constants it sets itself, and it at its start.
-    fn run(&self, tuned: &Constants, sandbox: (usize, usize)) -> (Constants, Run) {
+    fn run(&self, tuned: &Constants, sandbox: Sandbox) -> (Constants, Run) {
         let (start, settle) = match self {
             Source::Sandbox => (scene::sandbox_of(sandbox), 0),
             Source::Scene(s) => (s.start(), s.settle),
@@ -104,8 +106,10 @@ pub struct Settings {
     /// Draw packets by how fast they are, and the momentum that cells passed on lately.
     pub motion: bool,
     pub flow: bool,
-    /// The columns and rows of cells of the sandbox. It takes them on when it starts, or while it is empty.
-    pub sandbox: (usize, usize),
+    /// The sandbox's size and shape. It takes them on when it starts, or while it is empty.
+    pub sandbox: Sandbox,
+    /// How thick the brush lays slate, in cells.
+    pub slab: f32,
     /// How strong the light of what cells passed on is, and the share of it left a phase later.
     pub glow: f32,
     pub fades: f32,
@@ -129,6 +133,12 @@ pub struct Field {
     pub speed: usize,
     /// Touches held down, by pointer id: where they are on screen, and where the brush last was.
     held: HashMap<u64, (Vec2, Vec2)>,
+    /// Touches let go since the brush last worked: it still takes them where they ended, however quick a tap.
+    let_go: Vec<u64>,
+    /// For each touch that lays slate: where it started, and the slab as it is so far.
+    laying: HashMap<u64, (Pos, Option<Solid>)>,
+    /// The sandbox as last laid out.
+    sandbox: Sandbox,
     /// How much of the brush's next packet is due, and how many there have been.
     due: f32,
     added: u32,
@@ -151,6 +161,9 @@ impl Default for Field {
             passed: Vec::new(),
             speed: 2,
             held: HashMap::new(),
+            let_go: Vec::new(),
+            laying: HashMap::new(),
+            sandbox: scene::SANDBOX,
             due: 1.0,
             added: 0,
             place: (Vec2::ZERO, 1.0),
@@ -164,6 +177,8 @@ impl Field {
         match p.phase {
             Phase::Down => {
                 self.held.insert(p.id, (p.pos, p.pos));
+                self.laying.remove(&p.id);
+                self.let_go.retain(|id| *id != p.id);
                 self.due = 1.0;
             }
             Phase::Move => {
@@ -171,7 +186,8 @@ impl Field {
                     *at = p.pos;
                 }
             }
-            Phase::Up | Phase::Cancel => {
+            Phase::Up => self.let_go.push(p.id),
+            Phase::Cancel => {
                 self.held.remove(&p.id);
             }
         }
@@ -200,6 +216,7 @@ impl Field {
             name: self.source.name().into(),
             physics: u.physics,
             walls: (0..u.cells.len()).filter(|&i| u.is_wall(i)).collect(),
+            solids: u.solids().to_vec(),
             packets: u.packets().collect(),
             sources: Vec::new(),
         })
@@ -211,13 +228,14 @@ impl Field {
         let empty = matches!(self.source, Source::Sandbox)
             && self.run.as_ref().is_some_and(|r| {
                 let u = &r.universe;
-                let space = u.physics.space;
-                (space.columns, space.rows) != settings.sandbox
+                self.sandbox != settings.sandbox
                     && (0..u.cells.len()).all(|i| u.cells[i].cached.is_empty() && !u.is_wall(i))
             });
         if self.run.is_none() || over || empty {
             let (own, run) = self.source.run(&settings.constants, settings.sandbox);
             self.passed = vec![Default::default(); run.universe.cells.len()];
+            self.sandbox = settings.sandbox;
+            self.laying.clear();
             (self.own, self.run) = (own, Some(run));
         }
         self.paint(brush, settings, dt);
@@ -251,7 +269,7 @@ impl Field {
         self.due = (self.due + dt * settings.brush_rate).min(4.0);
         let pours = if self.held.is_empty() { 0 } else { self.due as u32 };
         self.due -= pours as f32;
-        for (at, last) in self.held.values_mut() {
+        for (id, (at, last)) in &mut self.held {
             let (from, to) = (on_field(*last), on_field(*at));
             *last = *at;
             let along = |t: f32| Pos::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
@@ -268,8 +286,31 @@ impl Field {
                 }
                 continue;
             }
+            if brush == Brush::Slate {
+                let to = Pos::new(to.x, to.y);
+                let (start, laid) = self.laying.entry(*id).or_insert((to, None));
+                if start.distance(to) < 0.3 {
+                    continue;
+                }
+                // It follows the touch wherever that covers no packet, and stays as it was where it would.
+                let slab = Solid::slab(*start, to, settings.slab);
+                if laid.as_ref() != Some(&slab) && run.universe.packets().all(|p| slab.depth(p.position) < 0.0) {
+                    let mut solids = run.universe.solids().to_vec();
+                    solids.retain(|s| Some(s) != laid.as_ref());
+                    solids.push(slab.clone());
+                    run.universe.set_solids(solids);
+                    *laid = Some(slab);
+                }
+                continue;
+            }
             let steps = ((to - from).length() * 3.0).ceil() as usize;
             let touched = (0..=steps).map(|k| along(k as f32 / steps.max(1) as f32));
+            if brush == Brush::Erase {
+                // A slab goes as one. What bounds the field has one edge, and stays.
+                let hit = |s: &Solid| s.edges.len() > 1 && touched.clone().any(|p| s.depth(p) > 0.0);
+                let left = run.universe.solids().iter().filter(|s| !hit(s)).cloned().collect();
+                run.universe.set_solids(left);
+            }
             let cells: Vec<usize> =
                 touched.map(|p| (space.region(p), p)).filter(|&(i, p)| space.holds(i, p)).map(|(i, _)| i).collect();
             if brush == Brush::Wall {
@@ -277,6 +318,9 @@ impl Field {
             } else {
                 run.erase(&cells);
             }
+        }
+        for id in self.let_go.drain(..) {
+            self.held.remove(&id);
         }
     }
 
@@ -314,7 +358,7 @@ impl Field {
             hot(all.iter().map(|p| p.velocity().length() * p.mass).sum::<f32>() / mass)
         };
         let grain = |p: &Packet| if settings.motion { hot(p.velocity().length()) } else { p.colour };
-        let inks = Inks { environment: ENVIRONMENT, lattice: DOT, edge: EDGE };
+        let inks = Inks { environment: ENVIRONMENT, lattice: DOT, edge: EDGE, solid: WALL };
         self.picture = Picture::of(u, &settings.look, self.place, inks, ground, ink, grain);
         if settings.flow {
             for (i, (_, way)) in self.passed.iter().enumerate().filter(|(_, (_, way))| way.length() > 0.02) {
