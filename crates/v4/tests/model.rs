@@ -872,3 +872,28 @@ fn update_any_order_gives_the_same_universe_with_solids() {
     }
     assert_eq!(swept, shuffled);
 }
+
+#[test]
+fn solids_a_round_bowl_of_many_pieces_lets_nothing_through() {
+    for turned in 0..6 {
+        let physics = Physics::new(16, 12)
+            .with(|c| (c.transfer, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.004, 2.0));
+        let round = |k: usize| {
+            let (sin, cos) = ((k as f32 + 0.13 * turned as f32) / 30.0 * std::f32::consts::TAU).sin_cos();
+            Pos::new(7.7, 4.8) + Pos::new(cos, sin) * 4.0
+        };
+        let mut u = Universe::new(physics, &[]);
+        u.set_solids(Solid::strokes(&(0..32).map(round).collect::<Vec<_>>(), 0.8));
+        for k in 0..60 {
+            let at = Pos::new(5.2 + 0.55 * (k % 10) as f32, 2.2 + 0.7 * (k / 10) as f32);
+            u.pour(&packet(1.0 + (k % 5) as f32, at.x, at.y, 0.3 * (k as f32).cos(), 0.3 * (k as f32).sin()));
+        }
+        for phase in 0..1200 {
+            u.advance();
+            for p in u.packets() {
+                let far = p.position.distance(Pos::new(7.7, 4.8));
+                assert!(far < 3.62, "{turned}: out at {far} in phase {phase}: {p:?}");
+            }
+        }
+    }
+}

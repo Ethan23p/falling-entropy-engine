@@ -547,6 +547,55 @@ pub const ALL: &[Scene] = &[
         checks: &[Check::AtLeast("on the floor", 60.0)],
     },
     Scene {
+        name: "Bowl",
+        intent: "Bowl: five masses poured into a smooth, round bowl of slate.",
+        expect: &[
+            "they roll down its sides and rock back and forth, with nothing to catch on",
+            "the pile comes to rest in the middle, and nothing gets through",
+        ],
+        map: &[
+            "..........................",
+            "............v.............",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+            "..........................",
+        ],
+        solids: || {
+            let round = |k: usize| {
+                let (sin, cos) = (k as f32 / 24.0 * std::f32::consts::PI).sin_cos();
+                Pos::new(12.7 + 10.0 * cos, 4.0 + 10.0 * sin)
+            };
+            let mut all = around(&straight(26, 20));
+            // Its sides go up to the top, so that the only way out would be through it.
+            let mut through: Vec<Pos> = (0..25).map(round).collect();
+            through.insert(0, Pos::new(22.7, -1.0));
+            through.push(Pos::new(2.7, -1.0));
+            all.extend(Solid::strokes(&through, 1.0));
+            all
+        },
+        pours: pour(0.0, 8, 100, 0.05),
+        tune: AS_IS,
+        settle: 0,
+        times: &[0, 60, 150, 300, 600, 900, 1200, 1500],
+        watch: Some(Watch { name: "below the bowl", rows: 18..20, columns: 0..26 }),
+        checks: &[Check::AtMost("below the bowl", 0.0)],
+    },
+    Scene {
         name: "Bolt",
         intent: "Bolt: a play field with a hexagon around it and a square in its middle, both with straight sides.",
         expect: &[
@@ -708,12 +757,25 @@ impl Run {
         self.universe.pour(p);
     }
 
-    /// Takes away the packets and the walls of these cells.
+    /// Takes away the packets and the walls of these cells, and cuts them out of any solid.
     pub fn erase(&mut self, cells: &[usize]) {
         let gone = cells.iter().flat_map(|&i| &self.universe.cells[i].cached);
         self.books.brought -= gone.map(|p| p.held() as f64).sum::<f64>();
         self.universe.empty(cells.iter().copied());
         self.universe.set_walls(cells.iter().map(|&i| (i, false)));
+        let space = self.universe.physics.space;
+        let mut solids = self.universe.solids().to_vec();
+        for &i in cells {
+            let spot = space.spot(i);
+            let edge = |way: &Pos| Solid::past(spot + *way * 0.5, *way * -1.0).edges[0];
+            let cell = Solid { edges: space.lattice.ways().iter().map(edge).collect() };
+            // What bounds the field has one edge, and stays.
+            let cut = |s: &Solid| if s.edges.len() > 1 { s.without(&cell) } else { vec![s.clone()] };
+            if solids.iter().any(|s| s.edges.len() > 1 && s.depth(spot) > -1.0) {
+                solids = solids.iter().flat_map(cut).collect();
+            }
+        }
+        self.universe.set_solids(solids);
     }
 
     /// Whether there is a cell at `at`, and room there for one more packet.

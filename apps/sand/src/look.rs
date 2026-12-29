@@ -105,7 +105,7 @@ pub struct Picture {
     look: Vec<u8>,
     cells: Vec<u8>,
     grains: Vec<u8>,
-    /// Every edge of the solids, one solid after another.
+    /// The edges of the solids: what bounds the field, then those near each cell.
     edges: Vec<u8>,
     dims: (u32, u32),
 }
@@ -125,6 +125,17 @@ fn put_u(out: &mut Vec<u8>, all: &[u32]) {
 
 fn put_i(out: &mut Vec<u8>, all: &[i32]) {
     all.iter().for_each(|v| out.extend(v.to_le_bytes()));
+}
+
+/// From a cell's center to its corners, and a little for the edges to be smoothed over.
+const REACH: f32 = 0.65;
+
+/// A solid's edges on the field: the way in, how far along that each lies, and 1 for the last.
+fn put_edges(out: &mut Vec<u8>, s: &v4::Solid, spot: Pos) {
+    for (k, f) in s.edges.iter().enumerate() {
+        let last = if k + 1 == s.edges.len() { 1.0 } else { 0.0 };
+        put(out, &[f.rises.x, f.rises.y, (f.origin + spot).dot(f.rises), last]);
+    }
 }
 
 impl Picture {
@@ -147,12 +158,23 @@ impl Picture {
         let mut out = Picture::default();
         let mut widest: f32 = 0.0;
         let mut first = 0;
+        // What bounds the field has one edge, and is looked at everywhere. It comes first.
+        for s in u.solids().iter().filter(|s| s.edges.len() == 1) {
+            put_edges(&mut out.edges, s, Pos::default());
+        }
+        let bounds = (out.edges.len() / 16) as u32;
         for (i, c) in u.cells.iter().enumerate() {
             let d = c.density();
             let wall = if u.is_wall(i) { 1 << 31 } else { 0 };
             let count = c.cached.len().min(0xffff) as u32;
             put(&mut out.cells, &[d.origin.x, d.origin.y, d.value, d.slope]);
             put_u(&mut out.cells, &[ink(i), ground(i), first, count | wall]);
+            // The solids that reach into its region, after those of the cells before it.
+            let start = out.edges.len() / 16;
+            for s in c.solids.iter().filter(|s| s.edges.len() > 1 && s.depth(Pos::default()) > -REACH) {
+                put_edges(&mut out.edges, s, space.spot(i));
+            }
+            put_u(&mut out.cells, &[start as u32, (out.edges.len() / 16) as u32]);
             first += count;
             for p in &c.cached[..count as usize] {
                 let at = space.spot(i) + p.position;
@@ -160,15 +182,6 @@ impl Picture {
                 put_u(&mut out.grains, &[grain(p)]);
                 let mass = if look.source == PACKETS { p.mass } else { d.value };
                 widest = widest.max(radius(look, mass, mass * d.slope / d.value.max(1e-6)));
-            }
-        }
-        // Solids first, then what bounds the field, which has one edge: that lies over them.
-        let (shapes, bounds): (Vec<_>, Vec<_>) = u.solids().iter().partition(|s| s.edges.len() > 1);
-        let bounded = !bounds.is_empty();
-        for s in shapes.into_iter().chain(bounds) {
-            for (k, f) in s.edges.iter().enumerate() {
-                let last = if k + 1 < s.edges.len() { 0.0 } else { (k + 1).min(2) as f32 };
-                put(&mut out.edges, &[f.rises.x, f.rises.y, f.origin.dot(f.rises), last]);
             }
         }
         // No finer than the screen's pixels, and no more than fit.
@@ -204,7 +217,7 @@ impl Picture {
         put_u(l, &[look.lattice_over as u32, inks.lattice, inks.environment, inks.edge]);
         put(l, &[look.outline]);
         put_i(l, &[reach.ceil().clamp(1.0, RINGS) as i32]);
-        put_u(l, &[(out.edges.len() / 16) as u32, inks.solid, bounded as u32]);
+        put_u(l, &[bounds, inks.solid, 0]);
         out
     }
 }
@@ -399,7 +412,7 @@ mod tests {
                 let p = Picture::of(&u, &look, (Vec2::ZERO, 30.0), inks, |_| 0, |_| 0, |_| 0);
                 assert!(p.dims.0 <= 8192 && p.dims.1 <= 8192, "{fine} {shape}: {:?}", p.dims);
                 assert_eq!(p.look.len(), 144, "as the shader's struct");
-                assert_eq!(p.cells.len(), 32 * u.cells.len());
+                assert_eq!(p.cells.len(), 40 * u.cells.len());
             }
         }
     }

@@ -42,7 +42,8 @@ const COLOURINGS: &[&str] = &["Mass", "Motion"];
 /// What the player can paint with: each mass, walls, and the eraser.
 fn brushes() -> Vec<(&'static str, Option<u32>, Brush)> {
     let pours = matter::MATTER.iter().map(|&(mass, name, colour)| (name, Some(colour), Brush::Matter(mass)));
-    pours.chain([("Wall", None, Brush::Wall), ("Slate", None, Brush::Slate), ("Erase", None, Brush::Erase)]).collect()
+    let slate = [("Slate", Some(field::SLATE), Brush::Slate), ("Slab", None, Brush::Slab)];
+    pours.chain(slate).chain([("Wall", None, Brush::Wall), ("Erase", None, Brush::Erase)]).collect()
 }
 
 #[derive(Clone)]
@@ -62,6 +63,7 @@ pub struct Config {
     pub columns: f32,
     pub rows: f32,
     pub slab: f32,
+    pub slate: f32,
     pub debug: bool,
 }
 
@@ -82,6 +84,7 @@ impl Default for Config {
             columns: scene::SANDBOX.columns as f32,
             rows: scene::SANDBOX.rows as f32,
             slab: 1.0,
+            slate: 1.0,
             debug: false,
         }
     }
@@ -104,6 +107,7 @@ impl Config {
                 outline: self.outline,
             },
             slab: self.slab,
+            slate: self.slate,
             motion: self.motion == 1,
             flow: self.flow,
             glow: self.glow,
@@ -198,8 +202,10 @@ impl Tunable for Config {
             .about("How many packets a second you pour while holding.")
             .float("brush_spread", "Brush spread", "cells", 0.0..=30.0, 0.05, |c| &mut c.brush_spread)
             .about("How far from your finger they can land.")
-            .float("slab", "Slate thickness", "cells", 0.05..=10.0, 0.05, |c| &mut c.slab)
-            .about("How thick the Slate brush lays a slab. Through one thinner than a cell, packets feel the density on the other side.");
+            .float("slate", "Slate width", "cells", 0.05..=10.0, 0.05, |c| &mut c.slate)
+            .about("How wide the Slate brush paints. Through slate thinner than a cell, packets feel the density on the other side.")
+            .float("slab", "Slab thickness", "cells", 0.05..=10.0, 0.05, |c| &mut c.slab)
+            .about("How thick the Slab tool lays its one straight piece of slate.");
         s.group("Debug")
             .about("For looking into what is going on.")
             .toggle("debug", "Readout of energy", |c| &mut c.debug)
