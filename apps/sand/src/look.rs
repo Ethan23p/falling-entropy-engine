@@ -164,6 +164,7 @@ impl Picture {
         }
         // Solids first, then what bounds the field, which has one edge: that lies over them.
         let (shapes, bounds): (Vec<_>, Vec<_>) = u.solids().iter().partition(|s| s.edges.len() > 1);
+        let bounded = !bounds.is_empty();
         for s in shapes.into_iter().chain(bounds) {
             for (k, f) in s.edges.iter().enumerate() {
                 let last = if k + 1 < s.edges.len() { 0.0 } else { (k + 1).min(2) as f32 };
@@ -203,7 +204,7 @@ impl Picture {
         put_u(l, &[look.lattice_over as u32, inks.lattice, inks.environment, inks.edge]);
         put(l, &[look.outline]);
         put_i(l, &[reach.ceil().clamp(1.0, RINGS) as i32]);
-        put_u(l, &[(out.edges.len() / 16) as u32, inks.solid, 0]);
+        put_u(l, &[(out.edges.len() / 16) as u32, inks.solid, bounded as u32]);
         out
     }
 }
