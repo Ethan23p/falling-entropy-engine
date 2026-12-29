@@ -619,7 +619,7 @@ dependencies = [
 [[package]]
 name = "engine"
 version = "0.1.0"
-source = "git+https://github.com/Ethan23p/contra-ethos-games?rev=334f29f009d40a3a255e2b6b89221042f872fd72#334f29f009d40a3a255e2b6b89221042f872fd72"
+source = "git+https://github.com/Ethan23p/contra-ethos-games?rev=7391826e49e07d25de540107d3d946a059ec946a#7391826e49e07d25de540107d3d946a059ec946a"
 dependencies = [
  "bytemuck",
  "console_error_panic_hook",

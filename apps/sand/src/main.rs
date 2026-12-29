@@ -109,63 +109,100 @@ impl Tunable for Config {
     fn schema(s: &mut Schema<Self>) {
         s.views(VIEWS);
         s.group("Rendering: view")
+            .about("How the field is shown. Nothing in Rendering changes what happens.")
             .choice("motion", "Colour shows", COLOURINGS, |c| &mut c.motion)
+            .about("Mass shows each colour as it is. Motion shows speed, from dim at rest through red to white.")
             .float("white_at", "Speed shown white", "cells/phase", 0.001..=2.0, 0.001, |c| &mut c.white_at)
+            .about("With Motion: how fast counts as white. Lower it to see slow movement.")
             .toggle("flow", "Show momentum flow", |c| &mut c.flow)
+            .about("Lights up cells whose packets were just passed momentum, with arrows for which way.")
             .float("glow", "Flow brightness", "×", 0.0..=100.0, 0.1, |c| &mut c.glow)
-            .float("fades", "Flow lingers", "", 0.0..=1.0, 0.005, |c| &mut c.fades);
-        s.group("Rendering: matter")
-            .choice("source", "Matter from", SOURCES, |c| &mut c.look.source)
-            .float("matter", "Matter over", "", 0.0..=5.0, 0.01, |c| &mut c.look.dense)
-            .float("shade", "Thin matter fades", "", 0.0..=1.0, 0.01, |c| &mut c.look.shade);
+            .about("How strongly that light shows.")
+            .float("fades", "Flow lingers", "", 0.0..=1.0, 0.005, |c| &mut c.fades)
+            .about("How much of the light is left a phase later. At 1 it never fades.");
+        s.group("Rendering: matter").about("What counts as matter when drawing.")
+            .choice("source", "Matter from", SOURCES, |c| &mut c.look.source).about("The cells' density fields, or a ball for each cell or packet. Regions of a cell or larger always show whole cells.")
+            .float("matter", "Matter over", "", 0.0..=5.0, 0.01, |c| &mut c.look.dense).about("How dense a place must be to be drawn as matter. Lower looks fuller. The simulation has its own limit, Too dense over.")
+            .float("shade", "Thin matter fades", "", 0.0..=1.0, 0.01, |c| &mut c.look.shade).about("Lets the background show through where matter is thin. No effect with rounded edges.");
         s.group("Rendering: regions")
+            .about("The tiles the picture is made of, apart from the simulation's cells.")
             .choice("shape", "Shape", SHAPES, |c| &mut c.look.shape)
+            .about("What the tiles are. With Every pixel there are none, and outlines are smooth.")
             .float("fine", "Regions a cell", "", 0.05..=128.0, 0.05, |c| &mut c.look.fine)
+            .about("Resolution. 3 is three tiles across a cell; under 1, each tile covers several cells.")
             .toggle("offset", "Offset squares", |c| &mut c.look.offset)
-            .toggle("square", "True squares", |c| &mut c.look.square);
-        s.group("Rendering: edges")
-            .choice("edges", "Edges", EDGES, |c| &mut c.look.edges)
-            .float("round", "Rounding", "", 0.0..=1.0, 0.01, |c| &mut c.look.round)
-            .float("soft", "Softness", "cells", 0.0..=3.0, 0.01, |c| &mut c.look.soft);
+            .about("Squares only: shifts every other row by half a square, like bricks.")
+            .toggle("square", "True squares", |c| &mut c.look.square)
+            .about(
+                "Squares only: as tall as they are wide. Off, they are a little lower, in line with the rows of cells.",
+            );
+        s.group("Rendering: edges").about("How the border of matter is drawn.")
+            .choice("edges", "Edges", EDGES, |c| &mut c.look.edges).about("Rough shows the tiles. Rounded lets them flow together. The fields' own cuts them along the true outline.")
+            .float("round", "Rounding", "", 0.0..=1.0, 0.01, |c| &mut c.look.round).about("Rounded edges only: how much neighbouring tiles flow together.")
+            .float("soft", "Softness", "cells", 0.0..=3.0, 0.01, |c| &mut c.look.soft).about("How far an edge fades out. No effect on rough edges.");
         s.group("Rendering: balls")
+            .about("For matter drawn as balls.")
             .toggle("ball_fields", "Sized by density", |c| &mut c.look.ball_fields)
+            .about("A ball ends where its own density field stops counting as matter. Off, its size goes by mass.")
             .float("ball", "Ball size", "×", 0.01..=10.0, 0.01, |c| &mut c.look.ball)
+            .about("Makes every ball larger or smaller. Packets themselves are points.")
             .float("ball_power", "Or by mass, power", "", -3.0..=3.0, 0.05, |c| &mut c.look.ball_power)
+            .about("With Sized by density off: at 0 all balls are alike, above it heavy ones are larger.")
             .float("blend", "Flow together", "cells", 0.0..=5.0, 0.01, |c| &mut c.look.blend)
-            .toggle("blend_all", "Colours merge", |c| &mut c.look.blend_all);
+            .about("How near balls get before they stretch into each other. At 0 they stay apart.")
+            .toggle("blend_all", "Colours merge", |c| &mut c.look.blend_all)
+            .about("Balls of different colours flow together too.");
         s.group("Rendering: lattice")
+            .about("The simulation's cells, drawn as a pattern.")
             .choice("lattice", "Lattice", LATTICES, |c| &mut c.look.lattice)
+            .about("Dots or lines that mark where the cells are.")
             .float("lattice_size", "Size", "cells", 0.001..=0.5, 0.001, |c| &mut c.look.lattice_size)
+            .about("How large the dots are, or how thick the lines.")
             .float("lattice_opacity", "Opacity", "", 0.0..=1.0, 0.01, |c| &mut c.look.lattice_opacity)
+            .about("How clearly the lattice shows.")
             .toggle("lattice_over", "Over the matter", |c| &mut c.look.lattice_over)
-            .float("outline", "Field outline", "cells", 0.0..=0.5, 0.005, |c| &mut c.look.outline);
-        s.group("Simulation: physics")
-            .float("gravity", "Gravity", "", -0.5..=0.5, 0.0001, |c| &mut c.constants.gravity)
-            .float("drag", "Drag (moving)", "", 0.0..=1.0, 0.0005, |c| &mut c.constants.drag)
-            .float("friction", "Friction (turning)", "", 0.0..=1.0, 0.001, |c| &mut c.constants.friction)
-            .float("heavier", "Heavier turning", "", -5.0..=5.0, 0.1, |c| &mut c.constants.heavier)
-            .float("dense", "Too dense over", "", 0.001..=100.0, 0.001, |c| &mut c.constants.dense)
-            .float("turn", "Capacity to turn", "cells/phase", 0.0..=1.0, 0.001, |c| &mut c.constants.turn)
-            .float("room", "Room to a packet", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.room)
-            .float("contentment", "Contentment", "", 0.0..=0.1, 0.0001, |c| &mut c.constants.contentment)
-            .toggle("transfer", "Pass momentum on", |c| &mut c.constants.transfer);
-        s.group("Simulation: speed").float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate);
+            .about("Draws the lattice on top of matter instead of behind it.")
+            .float("outline", "Field outline", "cells", 0.0..=0.5, 0.005, |c| &mut c.look.outline)
+            .about("A line where the field ends and around walls. At 0 there is none.");
+        s.group("Simulation: physics").about("The model's constants. A scene that sets its own value keeps it.")
+            .float("gravity", "Gravity", "", -0.5..=0.5, 0.0001, |c| &mut c.constants.gravity).about("The downward push every packet gets each phase. Below 0 it pulls up.")
+            .float("drag", "Drag (moving)", "", 0.0..=1.0, 0.0005, |c| &mut c.constants.drag).about("The share of its momentum that moving costs a packet. At 0 moving is free.")
+            .float("friction", "Friction (turning)", "", 0.0..=1.0, 0.001, |c| &mut c.constants.friction).about("What changing its velocity costs a packet. Low keeps things lively, high makes landings thud.")
+            .float("heavier", "Heavier turning", "", -5.0..=5.0, 0.1, |c| &mut c.constants.heavier).about("How much mass adds to friction. At 0 all pay the same share; above it, light packets carry momentum on and heavy ones eat it.")
+            .float("dense", "Too dense over", "", 0.001..=100.0, 0.001, |c| &mut c.constants.dense).about("How dense a place gets before no packet can go farther in. Low piles up airy, high packs tight.")
+            .float("turn", "Capacity to turn", "cells/phase", 0.0..=1.0, 0.001, |c| &mut c.constants.turn).about("How far a packet may stray from straight ahead by chance each phase. At 0 there is no chance.")
+            .float("room", "Room to a packet", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.room).about("How near a packet may get to where another one is or means to be. At 0 cells don't look.")
+            .float("contentment", "Contentment", "", 0.0..=0.1, 0.0001, |c| &mut c.constants.contentment).about("Slower than this, a packet comes to rest. Off at 0, as it is for now.")
+            .toggle("transfer", "Pass momentum on", |c| &mut c.constants.transfer).about("What bounces off a density field pushes the packets that make it. Off, fields stand as firm as a wall.");
+        s.group("Simulation: speed").about("How fast time goes. The physics stays the same.").float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate).about("How often the whole field updates at 1x. Very high rates may be more than your device can keep up with.");
         s.group("Simulation: sandbox size")
+            .about("Taken on when the sandbox is empty or restarts. Scenes have their own size.")
             .float("columns", "Columns", "", 3.0..=400.0, 1.0, |c| &mut c.columns)
-            .float("rows", "Rows", "", 3.0..=400.0, 1.0, |c| &mut c.rows);
-        s.group("Brush").float("brush_rate", "Brush pours", "/s", 0.1..=2000.0, 0.1, |c| &mut c.brush_rate).float(
-            "brush_spread",
-            "Brush spread",
-            "cells",
-            0.0..=30.0,
-            0.05,
-            |c| &mut c.brush_spread,
-        );
-        s.group("Debug").toggle("debug", "Readout of energy", |c| &mut c.debug);
+            .about("Cells across. More cells take more work each phase.")
+            .float("rows", "Rows", "", 3.0..=400.0, 1.0, |c| &mut c.rows)
+            .about("Cells from top to bottom.");
+        s.group("Brush")
+            .about("What a touch does. It adds packets and leaves the rules alone.")
+            .float("brush_rate", "Brush pours", "/s", 0.1..=2000.0, 0.1, |c| &mut c.brush_rate)
+            .about("How many packets a second you pour while holding.")
+            .float("brush_spread", "Brush spread", "cells", 0.0..=30.0, 0.05, |c| &mut c.brush_spread)
+            .about("How far from your finger they can land.");
+        s.group("Debug")
+            .about("For looking into what is going on.")
+            .toggle("debug", "Readout of energy", |c| &mut c.debug)
+            .about("What is running, how many packets there are, and where their energy came from and went.");
     }
 
     fn presets() -> Vec<(&'static str, Self)> {
         profiles::all()
+    }
+
+    fn about_profile(name: &str) -> &'static str {
+        profiles::about(name)
+    }
+
+    fn profile_groups(name: &str) -> &'static [&'static str] {
+        profiles::groups(name)
     }
 }
 
