@@ -281,6 +281,7 @@ impl Cell {
             some.then(|| self.published(n.way, p)).flatten().map_or(Impact::default(), |k| passed[k])
         };
         let all = self.cached.iter().fold(Body::default(), |all, p| all.with(p, 1.0));
+        let spare = self.spare(neighbours, constants);
         let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().enumerate().map(move |(k, p)| (n, k, p)));
         let answer = |(n, k, p): (Neighbour, usize, &Packet)| {
             let (passed, own) = (owed(&n, p), n.way == Pos::default());
@@ -290,10 +291,34 @@ impl Cell {
             }
             // A packet meets the others in its cell's field, not itself.
             let body = constants.transfer.then(|| if own { all.with(p, -1.0) } else { all });
-            let mask = self.mask(&self.sees(&n, p), own.then_some(k), body, constants);
+            let mut mask = self.mask(&self.sees(&n, p), own.then_some(k), body, constants);
+            mask.spare = own && spare == Some(k);
             Some(Feedback { by: Pos::default(), from: n.way, packet: *p, mask: Some(mask), passed })
         };
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
+    }
+
+    /// The packet that is one too many, if the cell is overfull: of those somewhere too full, the one whose own
+    /// movement could take it to where it is the least so. The cell only says so. It moves nothing.
+    fn spare(&self, neighbours: &[Neighbour], constants: &Constants) -> Option<usize> {
+        if constants.veer <= 0.0 {
+            return None;
+        }
+        let part = 1.0 / (3.0 * constants.dense);
+        // How saturated its place is, and by how much less a place is that its movement could take it to.
+        let drop = |p: &Packet| {
+            let near = self.and(neighbours).filter(|n| p.locale.cells().any(|way| way == n.way));
+            let fields: Vec<Field> = near.map(|n| met_by(p, n.way, n.cell.density().shifted(n.way))).collect();
+            let at = |q: Pos| fields.iter().map(|f| f.at(q).max(0.0)).sum::<f32>() * part;
+            let felt = fields.iter().filter(|f| f.at(p.position) > 0.0);
+            let denser = felt.fold(Pos::default(), |all, f| all + (f.origin - p.position).unit() * f.slope);
+            let far = p.cone_with(p.impulse, constants).0.distance(p.position);
+            let here = at(p.position);
+            (here, here - at(p.position - denser.unit() * far))
+        };
+        let all = self.cached.iter().enumerate().map(|(k, p)| (k, p, drop(p)));
+        let over = all.filter(|(_, _, (here, less))| *here > constants.full && *less > 0.0);
+        over.max_by(|a, b| a.2.1.total_cmp(&b.2.1).then(a.1.claim().cmp(&b.1.claim()))).map(|(k, _, _)| k)
     }
 
     /// The mask this cell gives a packet, positioned from here: number `own` of its own packets, if it is one
@@ -319,6 +344,7 @@ impl Cell {
             density,
             taken: others.clone().filter(|p| p.goes_before(packet)).map(|p| p.intention).collect(),
             apart,
+            spare: false,
             contended: others.clone().any(shares_spot),
             overlays: gravity.map(impulse).collect(),
             body,

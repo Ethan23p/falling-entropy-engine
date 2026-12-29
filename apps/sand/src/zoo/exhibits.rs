@@ -42,6 +42,7 @@ pub enum Item {
     Dense,
     Everything,
     Contention,
+    Overfull,
     Together,
     Cone,
     Overlay,
@@ -97,6 +98,7 @@ pub enum Set {
     /// A packet's capacity to turn, and how near another is too near.
     Turn,
     Room,
+    Veer,
     /// The mass of the outlined packet, and of the others.
     Mass,
     Others,
@@ -206,6 +208,7 @@ impl Picked<'_> {
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
             set(&mut c.room, Set::Room);
+            set(&mut c.veer, Set::Veer);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
         })
     }
@@ -509,6 +512,21 @@ pub const MENU: &[Exhibit] = &[
                 Set::Room,
                 "in one spot, nearer than",
                 &[("not checked", 0.0), ("0.1 cells", 0.1), ("0.2 cells", 0.2), ("0.3 cells", 0.3)],
+                2,
+            )],
+        )],
+    ),
+    e(
+        FIELDS,
+        "Overfull cell",
+        &[v(
+            Overfull,
+            "",
+            "Three packets drift along together, in one cell that wants one less. The cell picks one (the ring marks it). That packet turns to where it is less dense, using only the movement it already has: nothing pushes it, and nothing collides. The cell checks again each phase, until it is satisfied. At 0 degrees they stay together. Shown at a quarter of the speed.",
+            &[d(
+                Set::Veer,
+                "it may turn",
+                &[("not at all", 0.0), ("20 degrees", 20.0), ("45 degrees", 45.0), ("90 degrees", 90.0)],
                 2,
             )],
         )],
@@ -1138,6 +1156,18 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             s.notches = vec![""; frames.len()];
             s.panes[0].frames = frames;
             Stage { live: true, opens: 0, rate: RATE / 10.0, ..s }
+        }
+        Overfull => {
+            let p = on.tune(still(9, 5).with(|c| (c.dense, c.full, c.drag, c.friction) = (2.0, 0.35, 0.0, 0.004)));
+            let c = p.space.spot(middle(&p, 2, 0));
+            let start = |x: f32, y: f32| packet(CYAN, 0.6 + x, c.y + y);
+            let start = [start(0.0, -0.16), start(0.05, 0.17), start(0.28, 0.0)];
+            let drifting = start.map(|q| Packet::new(q.mass, q.position, Pos::new(0.03, 0.0), q.colour));
+            let frames = run(p, &drifting, 150);
+            let mut s = stage(p, &[], 0);
+            s.notches = vec![""; frames.len()];
+            s.panes[0].frames = frames;
+            Stage { live: true, opens: 0, rate: RATE / 4.0, ..s }
         }
         Together | Cone | Mask => {
             // All in one cell, each on its way somewhere, on a field small enough that they keep meeting.

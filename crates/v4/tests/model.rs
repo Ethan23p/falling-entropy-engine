@@ -34,6 +34,11 @@ fn passing(physics: Physics) -> Physics {
     physics.with(|c| c.transfer = true)
 }
 
+/// Out of an overfull cell packets turn by themselves.
+fn veering(physics: Physics) -> Physics {
+    passing(physics).with(|c| c.veer = 45.0)
+}
+
 /// Straight ahead, or not at all: the simple form, for what is worked out to the last digit.
 fn straight(physics: Physics) -> Physics {
     physics.with(|c| c.turn = 0.0)
@@ -52,7 +57,7 @@ fn frictionless(physics: Physics) -> Physics {
 #[test]
 fn update_any_order_gives_the_same_universe() {
     let (field, column) = (Physics::new(8, 8), Physics::of(Space::column(6)));
-    for physics in [passing(field), passing(column), straight(passing(field))] {
+    for physics in [passing(field), passing(column), straight(passing(field)), veering(field)] {
         let mut swept = Universe::new(physics, &crowd(&physics, 60));
         let mut shuffled = swept.clone();
         for _ in 0..20 {
@@ -237,7 +242,7 @@ fn fall_a_lone_packet_lands_bounces_lower_and_stays_on_the_floor() {
 #[test]
 fn momentum_has_an_origin_and_a_destination() {
     // On a small field, crowded enough to meet every kind of obstruction.
-    for physics in [passing(Physics::new(4, 4)), straight(passing(Physics::new(4, 4)))] {
+    for physics in [passing(Physics::new(4, 4)), straight(passing(Physics::new(4, 4))), veering(Physics::new(4, 4))] {
         every_packets_books_add_up(physics);
     }
 }
@@ -878,8 +883,8 @@ fn update_any_order_gives_the_same_universe_with_solids() {
 #[test]
 fn solids_a_round_bowl_of_many_pieces_lets_nothing_through() {
     for turned in 0..6 {
-        let physics = Physics::new(16, 12)
-            .with(|c| (c.transfer, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.004, 2.0));
+        let physics =
+            Physics::new(16, 12).with(|c| (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.004, 2.0));
         let round = |k: usize| {
             let (sin, cos) = ((k as f32 + 0.13 * turned as f32) / 30.0 * std::f32::consts::TAU).sin_cos();
             Pos::new(7.7, 4.8) + Pos::new(cos, sin) * 4.0
@@ -902,8 +907,7 @@ fn solids_a_round_bowl_of_many_pieces_lets_nothing_through() {
 
 /// Constants that packets slide easily with.
 fn loose(columns: usize, rows: usize) -> Physics {
-    Physics::new(columns, rows)
-        .with(|c| (c.transfer, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.004, 2.0))
+    veering(Physics::new(columns, rows)).with(|c| (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.004, 2.0))
 }
 
 #[test]
@@ -1067,4 +1071,49 @@ fn contention_never_moves_a_packet_into_slate() {
             assert!(u.slate_at(p.position) < 1.01, "{} in phase {phase}: {p:?}", u.slate_at(p.position));
         }
     }
+}
+
+/// Three packets drift along together, sharing a cell that is content with fewer.
+fn three(veer: f32, speed: f32) -> Universe {
+    let physics = frictionless(Physics::new(24, 9)).with(|c| (c.dense, c.full, c.veer) = (2.0, 0.35, veer));
+    let start = [(1.6, 3.3), (1.65, 3.63), (1.88, 3.46)].map(|(x, y)| packet(2.0, x, y, speed, 0.0));
+    Universe::new(physics, &start)
+}
+
+/// How dense the others make it for each packet, as a share of too dense.
+fn crowding(u: &Universe) -> f32 {
+    let met = |i: usize, k: usize| {
+        let p = u.cells[i].cached[k].position;
+        let masks = u.feedback_for(i, k).into_iter().filter_map(|f| f.mask);
+        masks.map(|m| m.density.at(p).max(0.0)).sum::<f32>() / (3.0 * u.physics.constants.dense)
+    };
+    let all = (0..u.cells.len()).flat_map(|i| (0..u.cells[i].cached.len()).map(move |k| (i, k)));
+    all.map(|(i, k)| met(i, k)).fold(0.0, f32::max)
+}
+
+/// An overfull cell has one packet too many: that one goes somewhere less dense, until every cell is content.
+/// It does it with the movement it has: nothing collides, and no packet gets any faster.
+#[test]
+fn overfull_one_packet_goes_somewhere_less_dense_by_its_own_movement() {
+    for (veer, parts) in [(45.0, true), (0.0, false)] {
+        let mut u = three(veer, 0.03);
+        assert!(crowding(&u) > 0.35, "{}", crowding(&u));
+        for _ in 0..90 {
+            u.advance();
+            for p in u.packets() {
+                assert!(p.outcome.pushed == Pos::default(), "nothing should collide: {p:?}");
+                assert!((p.velocity().length() - 0.03).abs() < 1e-5, "{p:?}");
+            }
+        }
+        assert_eq!(crowding(&u) <= 0.35, parts, "{veer}: {}", crowding(&u));
+    }
+}
+
+/// A cell never moves a packet: where there is no movement to spend, nothing happens.
+#[test]
+fn overfull_moves_nothing_that_is_not_moving() {
+    let mut u = three(180.0, 0.0);
+    let was: Vec<Pos> = u.packets().map(|p| p.position).collect();
+    (0..100).for_each(|_| u.advance());
+    assert!(u.packets().zip(was).all(|(p, was)| p.position == was));
 }
