@@ -119,17 +119,20 @@ impl Packet {
 
     /// Takes up a push and the energy it gives.
     fn turn(&mut self, by: Pos, given: f32, constants: &Constants) -> Turned {
+        let before = self.momentum;
         let held = self.held() + given;
         let after = (self.momentum + by).unit() * (2.0 * self.mass * held).sqrt();
         let change = after - self.momentum;
-        let friction = (constants.friction * self.mass.powf(constants.heavier)).min(1.0);
+        let friction = (constants.burn * constants.friction * self.mass.powf(constants.heavier)).min(1.0);
         let cost = (friction * 0.5 * change.dot(change) / self.mass).min(held);
         self.momentum = after.unit() * (2.0 * self.mass * (held - cost)).sqrt();
-        Turned {
-            cost,
-            across: along(change) * cost,
-            change: Pos::new(change.x.abs(), change.y.abs()) * (1.0 / self.mass),
-        }
+        // Going straight from the old velocity to the new one, what it still had where it had the least is what
+        // it kept all along. The rest of what it now has went into the change.
+        let change = self.momentum - before;
+        let nearest = (-before.dot(change) / change.dot(change).max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
+        let least = before + change * nearest;
+        let kept = 0.5 * least.dot(least) / self.mass;
+        Turned { cost, kept, change: Pos::new(change.x.abs(), change.y.abs()) * (1.0 / self.mass) }
     }
 
     /// The packet's part of its cell's update. It goes where it picks in its cone, as far as its cells'
@@ -138,6 +141,8 @@ impl Packet {
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let path = self.path(feedback, constants);
+        // Whether gravity's grants and its own turns are charged friction.
+        let own = &if constants.contacts { Constants { friction: 0.0, ..*constants } } else { *constants };
         next.position = path.to;
         let covered = next.position - self.position;
 
@@ -146,27 +151,29 @@ impl Packet {
         let mut veering = Turned::default();
         if path.veered {
             let way = (path.picked - self.position) * self.mass - self.impulse * 0.5;
-            veering = next.turn(way.unit() * next.momentum.length() - next.momentum, 0.0, constants);
+            veering = next.turn(way.unit() * next.momentum.length() - next.momentum, 0.0, own);
         }
 
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
         // against that. Where it covered nothing they still turn it, but give nothing: at rest what it
         // has left goes into turning, less each phase.
         let mut entered = self.impulse.dot(covered).max(-next.held());
-        let against = covered * -(constants.drag * self.mass);
+        let against = covered * -(constants.burn * constants.drag * self.mass);
         let by = self.impulse + against;
         let (moving, turning) = if constants.standing {
-            // As far as it meant to go down and was refused, it is granted as much as from a standstill.
+            // As far as it meant to go down and was refused, it is granted what it takes to push down with as much as
+            // one grant gives from a standstill. More than that never builds up, so it has nothing to hop with.
             let meant = path.picked - self.position;
             let down = meant.dot(self.impulse) > 0.0;
             let refused = if down { 1.0 - covered.dot(meant) / meant.dot(meant) } else { 0.0 };
-            let granted = refused.clamp(0.0, 1.0) * 0.5 * self.impulse.dot(self.impulse) / self.mass;
             let moved = by.dot(covered).max(-next.held());
+            let grant = refused.clamp(0.0, 1.0) * 0.5 * self.impulse.dot(self.impulse) / self.mass;
+            let granted = (grant - next.held() - moved).max(0.0);
             let moving = entered - moved;
             entered += granted;
-            (moving, next.turn(by, moved + granted, constants))
+            (moving, next.turn(by, moved + granted, own))
         } else {
-            let (given, turning) = next.push(by, covered, constants);
+            let (given, turning) = next.push(by, covered, own);
             (entered - given, turning)
         };
         let mut turning = turning + veering;
@@ -263,20 +270,29 @@ impl Packet {
             next.momentum = Pos::default();
         }
 
+        // What it all converted into. What it handed on changes others' velocities.
+        let handed = passed.energy - exchanged;
+        let kept = self.held().min(turning.kept).min(next.held());
+        let across = |v: Pos| if v == Pos::default() { along(self.momentum) } else { along(v) };
+        let movement = across(covered) * kept + Pos::new(0.0, (-entered).max(0.0));
+        let change = across(turning.change) * (next.held() - kept + handed).max(0.0);
+
         next.energy += turning.cost + dropped;
         next.outcome = Outcome {
             covered,
             entered,
             moving,
-            movement: along(covered) * moving,
             arrived,
             pushed,
             passed: passed.push,
             bears: weight - rest,
             exchanged,
             turning: turning.cost,
-            turned: turning.across,
             changed: turning.change,
+            brought: self.held() + passed.energy,
+            movement,
+            change,
+            burned: moving + turning.cost + dropped,
             eased: 0.0,
             dropped,
         };
@@ -315,18 +331,24 @@ impl Packet {
     }
 }
 
-/// One change of velocity: what it cost, the part of that in each direction, and how much it changed.
-#[derive(Clone, Copy, Default)]
+/// One change of velocity: what it cost, what of its momentum kept its way, and how much it changed.
+#[derive(Clone, Copy)]
 struct Turned {
     cost: f32,
-    across: Pos,
+    kept: f32,
     change: Pos,
+}
+
+impl Default for Turned {
+    fn default() -> Turned {
+        Turned { cost: 0.0, kept: f32::INFINITY, change: Pos::default() }
+    }
 }
 
 impl std::ops::Add for Turned {
     type Output = Turned;
     fn add(self, o: Turned) -> Turned {
-        Turned { cost: self.cost + o.cost, across: self.across + o.across, change: self.change + o.change }
+        Turned { cost: self.cost + o.cost, kept: self.kept.min(o.kept), change: self.change + o.change }
     }
 }
 
@@ -384,8 +406,6 @@ pub struct Outcome {
     pub entered: f32,
     /// The energy spent on moving: it became movement, and is gone.
     pub moving: f32,
-    /// The same, by direction: across and down.
-    pub movement: Pos,
     /// The momentum it arrived with, before anything in the way turned it.
     pub arrived: Pos,
     /// Momentum from whatever was in the way.
@@ -399,10 +419,17 @@ pub struct Outcome {
     pub exchanged: f32,
     /// The energy spent on turning: every change of its velocity, whether it traveled or not.
     pub turning: f32,
-    /// The same, by direction: across and down.
-    pub turned: Pos,
     /// How much its velocity changed, across and down, every change counted whichever way it went.
     pub changed: Pos,
+    /// The momentum it came into this phase with, as an amount, with what packets bouncing off its field left it.
+    pub brought: f32,
+    /// What that, and what gravity gave, converted into, across and down. Movement: what kept its way, and what
+    /// climbing took. Change in velocity: what now goes another way than it did, and what went on to others.
+    /// Either is there again in the next phase, but for climbing. With `burned` that is all of it.
+    pub movement: Pos,
+    pub change: Pos,
+    /// What resistance took, for good: drag, friction and contentment.
+    pub burned: f32,
     /// What getting out of a spot it shared took: the height it gained by that, as energy.
     pub eased: f32,
     /// The energy burned by contentment.

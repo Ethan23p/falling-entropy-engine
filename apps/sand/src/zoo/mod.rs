@@ -885,13 +885,20 @@ impl Zoo {
         frames.iter().filter_map(enter).collect()
     }
 
-    /// The energy of all its packets, up to the phase on show.
+    /// The energy of all its packets, over the last phases up to the one on show, as many as the exhibit counts.
     fn ledger(&self) -> Ledger {
+        self.ledger_over((self.notch + 1).saturating_sub(self.stage.counts), self.notch)
+    }
+
+    /// The same from one phase to another, both included.
+    fn ledger_over(&self, from: usize, to: usize) -> Ledger {
         let frames = &self.stage.panes[0].frames;
-        let supernatural = frames[0].packets().map(|p| p.held() as f64).sum();
-        let mut ledger = Ledger { supernatural, ..Ledger::default() };
-        let so_far = frames[1..=self.notch.min(frames.len() - 1)].iter();
-        so_far.flat_map(|u| &u.cells).flat_map(|c| &c.cached).for_each(|p| ledger.add(&p.outcome));
+        let last = frames.len() - 1;
+        // The throw counts in the first phase it moves something.
+        let thrown = frames[0].packets().map(|p| p.held() as f64).sum();
+        let mut ledger = Ledger { supernatural: if from <= 1 { thrown } else { 0.0 }, ..Ledger::default() };
+        let frames = &frames[from.clamp(1, last.max(1)).min(last)..=to.min(last)];
+        frames.iter().flat_map(|u| &u.cells).flat_map(|c| &c.cached).for_each(|p| ledger.add(&p.outcome));
         ledger
     }
 
@@ -968,9 +975,18 @@ impl Zoo {
                     _ => Pos::new(least.x, most.y + 0.4),
                 };
                 let (min, max) = (a.px(corner), a.px(self.stage.most));
-                let ledger = self.ledger();
-                // Nothing goes missing (the scenes' checks see to that): what isn't sunk yet is still momentum.
-                ledger.draw(shapes, min, max - min, ledger.spawned() - ledger.sunk());
+                let size = max - min;
+                self.ledger().draw(shapes, min, Vec2::new(size.x, size.y * 0.76));
+                // The same from the start to the end, a few phases at a time.
+                const EVERY: usize = 6;
+                let all = self.stage.notches.len();
+                let run = self.stage.panes[0].frames.len();
+                let each: Vec<Ledger> =
+                    (1..run).step_by(EVERY).map(|n| self.ledger_over(n, (n + EVERY - 1).min(run - 1))).collect();
+                let wide = size.x * run as f32 / all as f32;
+                let strip = Vec2::new(wide, size.y * 0.17);
+                let now = self.notch as f32 / run as f32;
+                Ledger::draw_over_time(&each, now, shapes, min + Vec2::new(0.0, size.y * 0.83), strip);
             }
             Floorless | Slant => {
                 self.draw_path(shapes, a, w);
@@ -1420,7 +1436,9 @@ impl Zoo {
             }
             LedgerOne | LedgerThree | LedgerPool => {
                 let l = self.ledger();
-                row("energy spawned", format!("{:.3}, of it {:.3} by gravity", l.spawned(), l.gravity));
+                row("gravity spawned", format!("{:.4}", l.gravity));
+                row("burned for good", format!("{:.4}", l.burn));
+                row("went into climbing", format!("{:.4}", l.climbed));
                 row("moved, all together", format!("{:.1} cells across, {:.1} up and down", l.moved[0], l.moved[1]));
                 let [x, y] = l.changed.map(|v| v as f32 * RATE);
                 row(
@@ -1791,7 +1809,7 @@ mod tests {
                 let frames = pane.frames.iter().step_by(7);
                 frames.flat_map(|u| u.packets().map(|p| (p.mass, p.position))).collect::<Vec<_>>()
             };
-            (stage.rate, stage.halts, stage.flow, stage.panes.iter().map(packets).collect::<Vec<_>>())
+            (stage.rate, stage.halts, stage.flow, stage.counts, stage.panes.iter().map(packets).collect::<Vec<_>>())
         };
         std::thread::scope(|scope| {
             for v in MENU.iter().flat_map(|e| e.views).filter(|v| !v.dials.is_empty()) {

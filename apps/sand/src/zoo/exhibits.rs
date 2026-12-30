@@ -122,6 +122,8 @@ pub enum Set {
     Size,
     /// How fast it plays, as a share of the usual.
     Pace,
+    /// How many of the last phases an energy ledger adds up.
+    Counts,
     /// Whether it holds still where packets overlap.
     Halt,
 }
@@ -168,6 +170,8 @@ const OVERLAY: &[Dial] = &[
     WIDER,
     d(Set::Pace, "phases a second", &[("1", 1.0), ("3", 3.0)], 0),
 ];
+const COUNTS: Dial = d(Set::Counts, "adds up", &[("this phase", 1.0), ("half a second", 30.0), ("all so far", 1e6)], 1);
+const THROWN: &[Dial] = &[COUNTS, mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const FALLS: &[Dial] = &[mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const ALONE: &[Dial] = &[TURN, GRAVITY, DRAG, FRICTION];
 const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("stop there", 1.0)], 0);
@@ -263,17 +267,18 @@ pub const MENU: &[Exhibit] = &[
             v(
                 LedgerOne,
                 "one packet",
-                "Where all the energy so far came from, and what it converted into. A stream is as wide as its share. The throw is supernatural: it came from outside. The rest is gravity's. It goes into movement and into changes in velocity, across (x) and up and down (y).",
-                FALLS,
+                "Where momentum comes from and what it converts into, right now. It is always one of three: movement, a change in velocity, or burn. The first two carry on into the next phase. Burn is gone for good. The strip below is the same from start to end.",
+                THROWN,
             ),
             v(
                 LedgerThree,
                 "three in a column",
-                "Three packets fall and come to rest on one another. Nothing here goes across, so all of it goes into y. What to look for: how the landing turns movement into changes in velocity.",
+                "Falling is nearly all movement (orange). Landing and bouncing turn it into changes in velocity (red), and some of it burns (gray). At rest there is hardly any movement left: gravity grants, the packets push and are pushed back, and it burns.",
                 &[
+                    COUNTS,
                     d(Set::Others, "mass of each", MASSES, 4),
                     d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
-                    d(Set::Standing, "at rest, gravity grants", &[("nothing", 0.0), ("as ever, on trial", 1.0)], 0),
+                    d(Set::Standing, "at rest, gravity grants", &[("nothing", 0.0), ("as ever, on trial", 1.0)], 1),
                     d(Set::Dense, "too dense above", LIMITS, 4),
                     TRANSFER,
                     d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 1),
@@ -282,9 +287,10 @@ pub const MENU: &[Exhibit] = &[
             v(
                 LedgerPool,
                 "a pool",
-                "Every packet of a pool, added up. Nobody threw them, so all of it is gravity's. What to look for: how much goes into movement, and how much into changes in velocity.",
+                "Every packet of a pool, added up. What to look for: a pool at rest has no orange left. One that keeps hopping stays orange, because its light packets hardly burn anything.",
                 &[
-                    d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
+                    COUNTS,
+                    d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 1", YELLOW), ("all mass 5", VIOLET)], 0),
                     TURN,
                     TRANSFER,
                     d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
@@ -727,6 +733,8 @@ pub struct Stage {
     pub source: Option<Source>,
     /// Whether the momentum being passed on is drawn.
     pub flow: bool,
+    /// How many of the last phases its energy ledger adds up.
+    pub counts: usize,
     /// Where momentum came from and went, up to each frame, where an exhibit adds it up: for the packets
     /// already there, and for the poured ones.
     pub books: Vec<[Books; 2]>,
@@ -921,8 +929,8 @@ fn stacked(masses: &[f32]) -> Vec<Packet> {
 }
 
 /// With this much more room, for its energy ledger.
-fn and_room(s: Stage, right: f32, below: f32) -> Stage {
-    Stage { most: s.most + Pos::new(right, below), ..s }
+fn and_room(s: Stage, on: &Picked, right: f32, below: f32) -> Stage {
+    Stage { most: s.most + Pos::new(right, below), counts: on.get(Set::Counts) as usize, ..s }
 }
 
 /// Three packets in one column, a little apart, the topmost already on its way down. Straight ahead only,
@@ -1104,6 +1112,7 @@ fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
         ahead: None,
         source: None,
         flow: false,
+        counts: 30,
         books: Vec::new(),
     }
 }
@@ -1165,10 +1174,10 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         Rest => three(on),
         LedgerOne => {
             let start = mark(thrown(on.get(Set::Mass), 0.5, 2.5, 0.05, -0.06));
-            and_room(play(on.tune(Physics::new(6, 5)), &[start]), 0.0, 4.6)
+            and_room(play(on.tune(Physics::new(6, 5)), &[start]), on, 0.0, 5.2)
         }
-        LedgerThree => and_room(three(on), 5.5, 0.0),
-        LedgerPool => and_room(pool(on), 0.0, if on.on(Set::Size) { 9.0 } else { 4.6 }),
+        LedgerThree => and_room(three(on), on, 5.5, 0.0),
+        LedgerPool => and_room(pool(on), on, 0.0, if on.on(Set::Size) { 10.0 } else { 5.2 }),
         OneColumn => columns(7, &[("", stacked(&[CYAN]))], on),
         TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))], on),
         FiveColors => columns(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))], on),
@@ -1428,9 +1437,9 @@ mod tests {
             picks[0] = mass;
             let stage = build(Item::Resting, &picks);
             let seen: Vec<Packet> = stage.panes[0].frames.iter().map(|u| u.packets().next().unwrap()).collect();
-            let ups = seen.windows(2).filter(|w| w[0].momentum.y > 0.0 && w[1].momentum.y < 0.0).count();
-            let pushes = seen.iter().filter(|p| p.outcome.pushed.y < 0.0).count();
-            assert!(ups >= 6 && pushes >= 6, "up {ups} times, pushed {pushes} times");
+            // Going down when it meets the floor, and up when it leaves.
+            let turned = seen.iter().filter(|p| p.outcome.arrived.y > 0.0 && p.momentum.y < 0.0).count();
+            assert!(turned * 3 >= seen.len(), "pushed back up {turned} times");
             assert!(seen.iter().all(|p| (p.position.y - seen[0].position.y).abs() < 0.002));
         }
     }
