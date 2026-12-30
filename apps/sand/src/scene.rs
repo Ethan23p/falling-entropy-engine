@@ -78,8 +78,8 @@ pub enum Check {
 pub fn physics(columns: usize, rows: usize) -> Physics {
     Physics::new(columns, rows).with(|c| {
         c.transfer = true;
-        (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.004, 2.0);
-        c.veer = 45.0;
+        (c.dense, c.drag, c.friction, c.heavier) = (3.0, 0.002, 0.004, 2.0);
+        (c.full, c.veer) = (0.33, 45.0);
     })
 }
 
@@ -231,7 +231,7 @@ pub const ALL: &[Scene] = &[
         pours: pour(0.0, 12, 80, 0.05),
         tune: AS_IS,
         settle: 0,
-        times: &[0, 60, 200, 400, 700, 960, 1200, 1500],
+        times: &[0, 60, 200, 400, 700, 960, 1200, 1500, 2400],
         watch: None,
         checks: &[Check::AtMost("fastest", 0.1)],
     },
