@@ -1,0 +1,17 @@
+Pour: sand poured from the top middle onto the floor, a packet every third phase for 240 phases.
+32×12 cells · gravity 0.12 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: the sand piles under the pour into a cone (heavy packets are content with small nudges)
+expect: the pile holds still once the pour stops
+PASS every packet is alive or counted destroyed (0 placed)
+PASS no packet is past a hard surface
+FAIL settled after the pour: mean height 0.301 then 0.135
+PASS the momentum books close (drift at most 0.0036, of 4368 through them)
+phase     0  placed 0 · packets 0 · destroyed 0 · past 0 · height -0 · down 0 · fastest 0 · momentum -0 · taken 0 · drift 0 · cancelled 0
+phase    20  placed 7 · packets 7 · destroyed 0 · past 0 · height 4.18 · down 3 · fastest 0.78 · momentum -0.05 · taken 6.42 · drift 0.00 · cancelled 0.48
+phase    60  placed 20 · packets 20 · destroyed 0 · past 0 · height 0.99 · down 16 · fastest 0.81 · momentum -0.23 · taken 100.61 · drift 0.00 · cancelled 2.30
+phase   120  placed 40 · packets 40 · destroyed 0 · past 0 · height 0.64 · down 35 · fastest 0.81 · momentum -0.48 · taken 415.13 · drift 0.00 · cancelled 4.42
+phase   180  placed 60 · packets 60 · destroyed 0 · past 0 · height 0.71 · down 49 · fastest 0.81 · momentum -0.26 · taken 914.02 · drift 0.00 · cancelled 6.31
+phase   240  placed 80 · packets 80 · destroyed 0 · past 0 · height 0.70 · down 65 · fastest 0.81 · momentum -0.53 · taken 1612.02 · drift 0.00 · cancelled 9.90
+phase   300  placed 80 · packets 80 · destroyed 0 · past 0 · height 0.30 · down 73 · fastest 0.69 · momentum -0.25 · taken 2425.87 · drift 0.00 · cancelled 9.61
+phase   440  placed 80 · packets 80 · destroyed 0 · past 0 · height 0.14 · down 79 · fastest 0.50 · momentum -0.00 · taken 4367.93 · drift 0.00 · cancelled 10.67

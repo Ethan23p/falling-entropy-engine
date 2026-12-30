@@ -1,0 +1,21 @@
+Drop: a wide pool of water eight packets deep; at phase 60, once it has settled, a clump of seven sand packets of this scene's mass is fired straight down into it from the top middle at 6 cells per phase.
+24×16 cells · gravity 0.12 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: the heavy sand bears down on the water and hands it nearly all of its momentum
+expect: watch what the water does with it: spreads it evenly, channels it, or sends out a wavefront
+expect: no packet crosses a boundary
+PASS every packet is alive or counted destroyed (346 placed)
+PASS no packet is past a hard surface
+PASS the momentum books close (drift at most 0.0012, of 6076 through them)
+phase     0  placed 0 · packets 346 · destroyed 0 · past 0 · height 1.55 · down 173 · fastest 0 · momentum 0 · taken 0 · drift 0 · cancelled 0 · sand 0 · stirred 0 · water 1.55
+phase    60  placed 0 · packets 346 · destroyed 0 · past 0 · height 0.82 · down 260 · fastest 0.84 · momentum 1.59 · taken 1699.58 · drift 0.00 · cancelled 19.61 · sand 0 · stirred 36.86 · water 0.82
+phase    62  placed 7 · packets 353 · destroyed 0 · past 0 · height 1.01 · down 260 · fastest 6.06 · momentum 0.34 · taken 1758.69 · drift 0.00 · cancelled 18.81 · sand 10.54 · stirred 37.26 · water 0.82
+phase    64  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.98 · down 261 · fastest 6.12 · momentum 0.59 · taken 1816.59 · drift 0.00 · cancelled 19.17 · sand 8.89 · stirred 37.65 · water 0.82
+phase    66  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.93 · down 260 · fastest 6.17 · momentum 1.95 · taken 1871.36 · drift 0.00 · cancelled 19.51 · sand 6.92 · stirred 38.15 · water 0.81
+phase    68  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.89 · down 261 · fastest 6.23 · momentum 1.87 · taken 1926.64 · drift 0.00 · cancelled 18.62 · sand 4.92 · stirred 39.48 · water 0.81
+phase    72  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.85 · down 264 · fastest 7.13 · momentum 0.29 · taken 2059.82 · drift 0.00 · cancelled 18.36 · sand 2.90 · stirred 173.64 · water 0.80
+phase    78  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.86 · down 265 · fastest 6.39 · momentum -1.16 · taken 2327.58 · drift 0.00 · cancelled 20.90 · sand 3.18 · stirred 126.93 · water 0.81
+phase    86  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.99 · down 263 · fastest 2.20 · momentum -0.03 · taken 2588.24 · drift 0.00 · cancelled 22.36 · sand 5.40 · stirred 53.88 · water 0.90
+phase   100  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.87 · down 263 · fastest 0.85 · momentum 0.71 · taken 3011.81 · drift 0.00 · cancelled 17.80 · sand 3.30 · stirred 40.66 · water 0.83
+phase   130  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.80 · down 267 · fastest 0.87 · momentum 1.11 · taken 3940.16 · drift 0.00 · cancelled 20.48 · sand 2.13 · stirred 40.55 · water 0.78
+phase   199  placed 7 · packets 353 · destroyed 0 · past 0 · height 0.79 · down 272 · fastest 0.88 · momentum 4.47 · taken 6076.10 · drift 0.00 · cancelled 19.51 · sand 1.93 · stirred 38.89 · water 0.77

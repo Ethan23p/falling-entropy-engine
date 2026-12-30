@@ -1,0 +1,19 @@
+Billiards: forty water packets flying about a box in their own directions, no gravity and no losses (no drag, burn, turning cost or scatter): billiard balls in space.
+16×10 cells · gravity 0 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: pure redirection: packets bounce off each other and the walls and keep moving
+expect: the motion (kinetic energy) holds steady and no momentum cancels
+PASS every packet is alive or counted destroyed (40 placed)
+PASS no packet is past a hard surface
+PASS the motion holds: 5.313 at the start, 5.313 at the end
+PASS no momentum cancels (at most 0.0000 in a phase)
+PASS the momentum books close (drift at most 0.0000, of 846 through them)
+phase     0  placed 0 · packets 40 · destroyed 0 · past 0 · height 3.79 · down 8 · fastest 0.68 · momentum -2.74 · taken 0 · drift 0 · cancelled 0 · motion 5.31
+phase     5  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.06 · down 8 · fastest 0.83 · momentum -3.48 · taken 8.00 · drift 0.00 · cancelled 0 · motion 5.31
+phase    10  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.06 · down 10 · fastest 0.80 · momentum -2.34 · taken 21.86 · drift 0.00 · cancelled 0 · motion 5.31
+phase    20  placed 0 · packets 40 · destroyed 0 · past 0 · height 3.93 · down 6 · fastest 1.06 · momentum -0.60 · taken 43.84 · drift 0.00 · cancelled 0 · motion 5.31
+phase    40  placed 0 · packets 40 · destroyed 0 · past 0 · height 3.88 · down 11 · fastest 1.11 · momentum 3.45 · taken 81.72 · drift 0.00 · cancelled 0 · motion 5.31
+phase    80  placed 0 · packets 40 · destroyed 0 · past 0 · height 3.95 · down 8 · fastest 1.14 · momentum -3.18 · taken 154.30 · drift 0.00 · cancelled 0 · motion 5.31
+phase   160  placed 0 · packets 40 · destroyed 0 · past 0 · height 2.76 · down 16 · fastest 1.10 · momentum -0.07 · taken 304.81 · drift 0.00 · cancelled 0 · motion 5.31
+phase   320  placed 0 · packets 40 · destroyed 0 · past 0 · height 3.68 · down 10 · fastest 1.23 · momentum -0.73 · taken 615.84 · drift 0.00 · cancelled 0 · motion 5.31
+phase   440  placed 0 · packets 40 · destroyed 0 · past 0 · height 3.97 · down 9 · fastest 1.25 · momentum -1.30 · taken 845.69 · drift 0.00 · cancelled 0 · motion 5.31

@@ -1,0 +1,23 @@
+Deflection: sand packets six cells above the floor, each launched by a godlike impulse toward the floor at a different angle (0 to 75 degrees from straight down).
+30×12 cells · gravity 0.12 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: what each packet spends into the floor comes back pointing away from it: steep launches bounce, shallow ones slide
+expect: along the floor, movement goes ahead the way it was going
+expect: no packet crosses a boundary
+PASS every packet is alive or counted destroyed (6 placed)
+PASS no packet is past a hard surface
+PASS launched  0.0°: arrives at 9.17 per phase into the floor, leaves bouncing at 0.0° from the normal
+PASS launched 15.0°: arrives at 8.88 per phase into the floor, leaves bouncing at 16.3° from the normal
+PASS launched 30.0°: arrives at 8.07 per phase into the floor, leaves bouncing at 31.6° from the normal
+PASS launched 45.0°: arrives at 6.78 per phase into the floor, leaves bouncing at 45.6° from the normal
+PASS launched 60.0°: arrives at 5.26 per phase into the floor, leaves bouncing at 57.2° from the normal
+PASS launched 75.0°: arrives at 3.64 per phase into the floor, leaves off the side wall too, at -6.10, 3.71
+PASS the momentum books close (drift at most 0.0000, of 347 through them)
+phase     0  placed 0 · packets 6 · destroyed 0 · past 0 · height 6 · down 0 · fastest 9 · momentum 59.36 · taken 0 · drift 0 · cancelled 0
+phase     2  placed 0 · packets 6 · destroyed 0 · past 0 · height 4.55 · down 0 · fastest 9.06 · momentum 58.17 · taken 0 · drift 0.00 · cancelled 0.40
+phase     4  placed 0 · packets 6 · destroyed 0 · past 0 · height 3.08 · down 0 · fastest 9.12 · momentum 56.99 · taken 0 · drift 0.00 · cancelled 0.38
+phase     6  placed 0 · packets 6 · destroyed 0 · past 0 · height 1.59 · down 3 · fastest 9.17 · momentum 55.83 · taken 0 · drift 0.00 · cancelled 0.37
+phase     8  placed 0 · packets 6 · destroyed 0 · past 0 · height 0.95 · down 4 · fastest 8.97 · momentum 54.57 · taken 96.17 · drift 0.00 · cancelled 1.29
+phase    12  placed 0 · packets 6 · destroyed 0 · past 0 · height 2.44 · down 1 · fastest 8.37 · momentum 51.77 · taken 140.74 · drift 0.00 · cancelled 2.03
+phase    20  placed 0 · packets 6 · destroyed 0 · past 0 · height 6.14 · down 1 · fastest 6.86 · momentum 21.23 · taken 217.73 · drift 0.00 · cancelled 1.53
+phase    40  placed 0 · packets 6 · destroyed 0 · past 0 · height 6.10 · down 1 · fastest 3.75 · momentum -15.93 · taken 346.95 · drift 0.00 · cancelled 2.33
