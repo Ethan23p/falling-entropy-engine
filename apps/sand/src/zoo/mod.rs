@@ -54,7 +54,7 @@ fn layers(item: Item) -> Layers {
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
         Everything | Contention => PLAIN,
-        Regions | IntoPool | Momentum | Floorless | Slant | Together | Cone | Overlay | Mask => {
+        Regions | IntoPool | Momentum | Resting | Floorless | Slant | Together | Cone | Overlay | Mask => {
             Layers { held: true, ..PLAIN }
         }
         _ => Layers { held: true, fields: true, ..PLAIN },
@@ -744,6 +744,60 @@ impl Zoo {
         }
     }
 
+    /// A packet at rest, drawn many times as far as it moves, and its velocity over the phases: gravity
+    /// turns it down, what holds it up turns it back.
+    fn draw_resting(&self, shapes: &mut Shapes, a: &Areas) {
+        const TIMES: f32 = 400.0;
+        let k = a.scale;
+        let seen: Vec<Packet> = self.stage.panes[0].frames.iter().filter_map(|u| u.packets().next()).collect();
+        let Some(p) = seen.get(self.notch) else { return };
+        let grant = p.mass * self.stage.panes[0].frames[0].physics.constants.gravity;
+        let line = |shapes: &mut Shapes, from: Pos, to: Pos, wide: f32, color: u32| {
+            overlay::line(shapes, a.px(from), a.px(to), k * wide, rgba(color, 1.0));
+        };
+
+        // The packet, above where the floor stops it.
+        let (across, floor) = (2.8, -0.1);
+        let lowest = seen.iter().map(|q| q.position.y).fold(f32::MIN, f32::max);
+        let place = |y: f32| Pos::new(across, floor + (y - lowest) * TIMES);
+        line(shapes, Pos::new(across - 0.9, floor), Pos::new(across + 0.9, floor), 0.03, BLOCKED);
+        let (is, means) = (place(p.position.y), place(p.intention.y));
+        ring(shapes, a.px(means), k * 0.2, rgba(VELOCITY, 0.8), k * 0.02);
+        shapes.circle(a.px(is), k * 0.2, rgba(p.colour & 0xff_ffff, 1.0)).outline(k * 0.03, rgba(INK, 1.0));
+        let long = |v: f32| Pos::new(0.0, v / grant * 0.35);
+        let gravity = is + Pos::new(0.45, 0.0);
+        overlay::arrow(shapes, a.px(gravity), a.px(gravity + long(grant)), k * 0.045, rgba(PULL, 1.0));
+        let up = p.outcome.pushed.y;
+        if up < 0.0 {
+            let from = is - Pos::new(0.45, 0.0);
+            overlay::arrow(shapes, a.px(from), a.px(from + long(up)), k * 0.045, rgba(BLOCKED, 1.0));
+        }
+        label(shapes, a.px(Pos::new(across + 0.6, floor - 0.12)), k * 0.15, "gravity", PULL);
+        label(shapes, a.px(Pos::new(across - 1.6, floor)), k * 0.15, "the floor", BLOCKED);
+        if means.y > floor + 0.3 {
+            label(shapes, a.px(means + Pos::new(0.3, 0.12)), k * 0.15, "where it means to be", VELOCITY);
+        }
+
+        // Its velocity: each phase gravity takes it down, and a push takes it back up.
+        let (left, right, zero) = (1.0, 4.6, 2.5);
+        let wide = (right - left) / seen.len() as f32;
+        let tall = 0.7 / grant;
+        label(shapes, a.px(Pos::new(left, zero - 0.85)), k * 0.16, "velocity", VELOCITY);
+        label(shapes, a.px(Pos::new(left + 0.85, zero - 0.85)), k * 0.16, "up above the line, down below", MUTED);
+        line(shapes, Pos::new(left, zero), Pos::new(right, zero), 0.012, MUTED);
+        let leg = |shapes: &mut Shapes, from: Pos, to: Pos, color: [f32; 4]| {
+            overlay::line(shapes, a.px(from), a.px(to), k * 0.035, color);
+        };
+        for (n, two) in seen.windows(2).enumerate() {
+            let ink = if n < self.notch { 1.0 } else { 0.25 };
+            let (then, now) = (&two[0], &two[1]);
+            let (x, y) = (left + (n + 1) as f32 * wide, |v: f32| zero + v * tall);
+            let met = now.momentum.y - now.outcome.pushed.y;
+            leg(shapes, Pos::new(x - wide, y(then.momentum.y)), Pos::new(x, y(met)), rgba(PULL, ink));
+            leg(shapes, Pos::new(x, y(met)), Pos::new(x, y(now.momentum.y)), rgba(BLOCKED, ink));
+        }
+    }
+
     /// The packet's energy over the whole run, level with the packet itself: what is stored in its
     /// height ends exactly where the packet is. Under it, its velocity.
     fn draw_books(&self, shapes: &mut Shapes, a: &Areas) {
@@ -816,7 +870,9 @@ impl Zoo {
             let o = p.outcome;
             so_far.held = p.held() * one;
             so_far.moved += o.moving * one;
-            so_far.turning += (o.turning + o.dropped) * one;
+            // What gravity grants it while it is held up goes straight into turning: no height was given for it.
+            let granted = o.entered - u.physics.constants.gravity * p.mass * o.covered.y;
+            so_far.turning += (o.turning + o.dropped - granted) * one;
             so_far.height = u.physics.space.extent().1.y - p.position.y;
             so_far.down += o.covered.y.max(0.0);
             so_far.up += (-o.covered.y).max(0.0);
@@ -893,6 +949,7 @@ impl Zoo {
                 self.draw_exchange(shapes, a, w);
                 self.draw_books(shapes, a);
             }
+            Resting => self.draw_resting(shapes, a),
             Floorless | Slant => {
                 self.draw_path(shapes, a, w);
                 self.draw_stopped(shapes, a, w);
@@ -1339,6 +1396,17 @@ impl Zoo {
                 row("velocity is counted in", "what gravity adds in one phase".into());
                 row("my placeholders", format!("drag {}, friction {}", p.constants.drag, num(p.constants.friction)));
             }
+            Resting => each(&mut row, &|_, q| {
+                let one = 1.0 / (q.mass * p.constants.gravity);
+                let way = |v: f32| format!("{:.2} {}", v.abs() * one, if v < 0.0 { "up" } else { "down" });
+                let o = q.outcome;
+                let pushed = if o.pushed.y < 0.0 { format!(", pushed {}", way(o.pushed.y)) } else { String::new() };
+                format!(
+                    "arrives with {}{pushed}, leaves with {}. 1 is gravity's push in a phase",
+                    way(o.arrived.y),
+                    way(q.momentum.y)
+                )
+            }),
             Floorless | Slant => {
                 let one = 1.0 / p.constants.gravity;
                 each(&mut row, &|_, q| {

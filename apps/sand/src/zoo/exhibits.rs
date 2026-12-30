@@ -28,6 +28,7 @@ pub enum Item {
     ThreeCells,
     Rest,
     Momentum,
+    Resting,
     Floorless,
     Slant,
     Intend,
@@ -384,9 +385,15 @@ pub const MENU: &[Exhibit] = &[
                 FALLS,
             ),
             v(
+                Resting,
+                "at rest, close up",
+                "A packet at rest, a phase at a time, drawn 400 times as far as it moves. Gravity turns it down (blue) and it means to go down. The floor is in the way and pushes it back up (red). It converts that into a change of velocity and a hair of movement, and then gravity turns it down again.",
+                FALLS,
+            ),
+            v(
                 Floorless,
                 "floor taken away",
-                "At rest a packet still means to go down, every phase. So when the floor goes, at 4.5 seconds, it falls at once.",
+                "At rest a packet still means to go down, again and again. So when the floor goes, at 4.5 seconds, it falls at once.",
                 FALLS,
             ),
             v(
@@ -832,9 +839,14 @@ fn run_on(physics: Physics, start: Packet, (point, slant): Surface, until: usize
 /// The phase in which the floor goes.
 pub const GOES: usize = (RATE * 4.5) as usize;
 
+/// How many phases a packet gets to come to rest before it is looked at close up, and for how many.
+const RESTED: usize = 1500;
+const LOOKED_AT: usize = 24;
+
 /// One packet at the top of a column of `rows` cells.
 fn column(rows: usize, on: &Picked) -> Stage {
-    let s = play(on.tune(Physics::of(Space::column(rows))), &[mark(packet(on.get(Set::Mass), 0.0, 0.0))]);
+    let physics = on.tune(Physics::of(Space::column(rows))).with(|c| c.standing = true);
+    let s = play(physics, &[mark(packet(on.get(Set::Mass), 0.0, 0.0))]);
     Stage { least: Pos::new(-0.7, -0.6), most: Pos::new(0.7, rows as f32 - 0.4), ..s }
 }
 
@@ -1257,6 +1269,15 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let start = [mark(thrown(CYAN, 0.0, 0.0, 0.06, 0.0))];
             both(("no friction", still(4, 2).with(|c| c.friction = 0.0), &start), ("friction", still(4, 2), &start))
         }
+        Resting => {
+            // Once it has come to rest, slow enough to follow every phase.
+            let physics = on.tune(Physics::of(Space::column(2))).with(|c| c.standing = true);
+            let start = mark(packet(on.get(Set::Mass), 0.0, 1.0));
+            let mut s = play(physics, &[start]);
+            s.panes[0].frames = run(physics, &[start], RESTED + LOOKED_AT).split_off(RESTED);
+            s.notches.truncate(LOOKED_AT);
+            Stage { least: Pos::new(-0.7, -1.2), most: Pos::new(4.7, 3.2), rate: 2.0, ..s }
+        }
         Momentum => {
             // Room for its energy on the right, and its velocity under that.
             let s = column(4, on);
@@ -1270,6 +1291,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         }
         Slant => {
             let (steep, gentle) = (on.tune(Physics::new(7, 5)), on.tune(Physics::new(7, 3)));
+            let (steep, gentle) = (steep.with(|c| c.standing = true), gentle.with(|c| c.standing = true));
             let mut s = both(("steep", steep, &[]), ("gentle, starting at rest on it", gentle, &[]));
             s.panes[0].frames = run_on(steep, packet(on.get(Set::Mass), 0.3, 0.0), (Pos::new(0.0, 0.7), 30.0), PLAYED);
             s.panes[1].frames =
@@ -1333,6 +1355,21 @@ mod tests {
         let y = |k: usize| stage.panes[0].frames[k].packets().next().unwrap().position.y;
         assert!((GOES - 60..=GOES).all(|k| (y(k) - 2.2).abs() < 1e-3), "{}", y(GOES));
         assert!((GOES..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
+    }
+
+    /// At rest it goes down and is pushed back up, over and over, and hardly moves.
+    #[test]
+    fn exhibits_a_packet_at_rest_goes_down_and_is_pushed_up_over_and_over() {
+        for mass in 0..5 {
+            let mut picks = opening(Item::Resting);
+            picks[0] = mass;
+            let stage = build(Item::Resting, &picks);
+            let seen: Vec<Packet> = stage.panes[0].frames.iter().map(|u| u.packets().next().unwrap()).collect();
+            let ups = seen.windows(2).filter(|w| w[0].momentum.y > 0.0 && w[1].momentum.y < 0.0).count();
+            let pushes = seen.iter().filter(|p| p.outcome.pushed.y < 0.0).count();
+            assert!(ups >= 6 && pushes >= 6, "up {ups} times, pushed {pushes} times");
+            assert!(seen.iter().all(|p| (p.position.y - seen[0].position.y).abs() < 0.002));
+        }
     }
 
     /// Of two alike, one stops and the other goes on.
