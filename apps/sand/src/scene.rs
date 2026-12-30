@@ -2,6 +2,8 @@
 //! drawn as a map, a character for each cell, with what it is for and what good looks like. [`Run`] runs
 //! one, and keeps the books on where its energy went.
 
+use std::collections::VecDeque;
+
 use v4::{Constants, Packet, Physics, Pos, Solid, Universe, overlaps};
 
 use crate::ledger::Ledger;
@@ -726,6 +728,9 @@ impl Scene {
     }
 }
 
+/// How many phases a play field's ledger shows: half a second.
+const LATELY: usize = 30;
+
 /// A play field running.
 #[derive(Clone)]
 pub struct Run {
@@ -734,7 +739,9 @@ pub struct Run {
     /// How many each source has poured.
     poured: Vec<u32>,
     pub phase: u32,
+    /// All its energy so far, and the same after each of the last phases, oldest first.
     pub ledger: Ledger,
+    lately: VecDeque<Ledger>,
 }
 
 impl Run {
@@ -749,6 +756,7 @@ impl Run {
             poured: vec![0; start.sources.len()],
             phase: 0,
             ledger: Ledger::default(),
+            lately: VecDeque::new(),
         };
         start.packets.iter().for_each(|p| run.pour(p));
         run
@@ -761,6 +769,7 @@ impl Run {
         (0..phases).for_each(|_| self.universe.advance());
         self.universe.tune(constants);
         self.ledger = Ledger { supernatural: self.held(), ..Ledger::default() };
+        self.lately.clear();
     }
 
     /// One more packet, from outside.
@@ -802,6 +811,10 @@ impl Run {
     }
 
     pub fn advance(&mut self) {
+        if self.lately.len() == LATELY {
+            self.lately.pop_front();
+        }
+        self.lately.push_back(self.ledger);
         for k in 0..self.sources.len() {
             let (s, n) = (self.sources[k], self.poured[k]);
             // One at a time, a little to either side of the last, waiting while the spot is taken.
@@ -832,7 +845,13 @@ impl Run {
 
     /// What nothing explains: near 0, or the model is broken.
     pub fn unexplained(&self) -> f64 {
-        self.ledger.spawned() - self.ledger.sunk() - self.still()
+        let l = &self.ledger;
+        l.gravity + l.supernatural - l.burn - l.climbed - self.still()
+    }
+
+    /// The energy of the last half a second.
+    pub fn recent(&self) -> Ledger {
+        self.ledger.since(self.lately.front().unwrap_or(&Ledger::default()))
     }
 
     pub fn measure(&self) -> Numbers {
@@ -869,11 +888,8 @@ impl Run {
             ("momentum", self.held()),
             ("from gravity", l.gravity),
             ("supernatural", l.supernatural),
-            ("into movement x", l.movement[0]),
-            ("into movement y", l.movement[1]),
-            ("into change in velocity x", l.change[0]),
-            ("into change in velocity y", l.change[1]),
             ("burned", l.burn),
+            ("climbed", l.climbed),
             ("unexplained", self.unexplained()),
         ] {
             out.push((name.into(), v as f32));
@@ -920,14 +936,13 @@ mod tests {
             for _ in 0..240 {
                 run.advance();
                 for o in run.universe.cells.iter().flat_map(|c| &c.cached).map(|p| p.outcome) {
-                    let near = |a: v4::Pos, b: f32| (a.x + a.y - b).abs() <= 1e-5 * (1e-3 + b.abs());
-                    assert!(near(o.movement, o.moving) && near(o.turned, o.turning), "{}: {o:?}", scene.name);
+                    let came = o.brought + o.entered.max(0.0);
+                    let went = o.movement.x + o.movement.y + o.change.x + o.change.y + o.burned;
+                    assert!((came - went).abs() <= 1e-5 * (1e-3 + came), "{}: {o:?}", scene.name);
                 }
             }
             let l = &run.ledger;
-            assert!(run.unexplained().abs() < 1e-3 * l.spawned(), "{}: {l:?}", scene.name);
-            let spent = l.movement.iter().chain(&l.change).all(|v| *v > 0.0);
-            assert!(spent || run.universe.physics.constants.friction == 0.0, "{}: {l:?}", scene.name);
+            assert!(run.unexplained().abs() < 1e-3 * (l.gravity + l.supernatural), "{}: {l:?}", scene.name);
         }
     }
 

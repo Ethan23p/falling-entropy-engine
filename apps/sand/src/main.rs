@@ -183,8 +183,10 @@ impl Tunable for Config {
             .about("A line where the field ends and around walls. At 0 there is none.");
         s.group("Simulation: physics").about("The model's constants. A scene that sets its own value keeps it.")
             .float("gravity", "Gravity", "", -0.5..=0.5, 0.0001, |c| &mut c.constants.gravity).about("The downward push every packet gets each phase. Below 0 it pulls up.")
+            .float("burn", "Burn (overall)", "", 0.0..=100.0, 0.01, |c| &mut c.constants.burn).about("Overall resistance: how much of drag and friction applies. At 0 nothing burns.")
             .float("drag", "Drag (moving)", "", 0.0..=1.0, 0.0005, |c| &mut c.constants.drag).about("The share of its momentum that moving costs a packet. At 0 moving is free.")
             .float("friction", "Friction (turning)", "", 0.0..=1.0, 0.001, |c| &mut c.constants.friction).about("What changing its velocity costs a packet. Low keeps things lively, high makes landings thud.")
+            .toggle("contacts", "Friction: contacts", |c| &mut c.constants.contacts).about("Friction only where something passes between a packet and what it meets. Otherwise gravity turning it, and its own turns, pay friction too.")
             .float("heavier", "Heavier turning", "", -5.0..=5.0, 0.1, |c| &mut c.constants.heavier).about("How much mass adds to friction. At 0 all pay the same share; above it, light packets carry momentum on and heavy ones eat it.")
             .float("dense", "Too dense over", "", 0.001..=100.0, 0.001, |c| &mut c.constants.dense).about("How dense packets make a place before no other can go farther in. Slate and edges add to it. Low piles up airy, high packs tight.")
             .float("turn", "Capacity to turn", "cells/phase", 0.0..=1.0, 0.001, |c| &mut c.constants.turn).about("How far a packet may stray from straight ahead by chance each phase. At 0 there is no chance.")

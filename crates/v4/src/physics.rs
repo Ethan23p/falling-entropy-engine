@@ -195,11 +195,16 @@ pub struct Constants {
     /// How dense is too dense: the local density of the others at which their gradient saturates, so that no
     /// packet can go farther in, whatever its mass. One packet of mass 1 makes that much 0.4 from itself.
     pub dense: f32,
+    /// Overall resistance: how much of drag and friction applies. At 0 nothing burns.
+    pub burn: f32,
     /// The efficiency of movement: the share of its momentum a packet spends on a phase's move.
     pub drag: f32,
     /// The efficiency of transfer between entities: what changing a velocity costs, as a share of
     /// the energy the change would hold as a velocity of its own.
     pub friction: f32,
+    /// Whether friction is only charged for a transfer between entities: bouncing off something, and taking up
+    /// what bounced off. Otherwise gravity's grants and a packet's own turns pay it too.
+    pub contacts: bool,
     /// How much more of a share a heavy packet loses to friction: it goes by its mass to this power. At 0 every
     /// mass loses the same share; above that heavy packets eat momentum and light ones carry it on.
     pub heavier: f32,
@@ -242,8 +247,10 @@ impl Physics {
         let constants = Constants {
             gravity: 0.0033,
             dense: 0.2,
+            burn: 1.0,
             drag: 0.005,
             friction: 0.16,
+            contacts: false,
             heavier: 0.0,
             turn: 0.02,
             room: 0.1,

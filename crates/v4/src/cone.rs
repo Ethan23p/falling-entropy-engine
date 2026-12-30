@@ -129,7 +129,7 @@ impl Packet {
 
     /// Whether it has the momentum to move by `way`: moving costs, and so does going against its impulses.
     fn affords(&self, way: Pos, impulse: Pos, constants: &Constants) -> bool {
-        self.held() + (impulse - way * (constants.drag * self.mass)).dot(way) >= 0.0
+        self.held() + (impulse - way * (constants.burn * constants.drag * self.mass)).dot(way) >= 0.0
     }
 
     /// What density leaves of its chance of going to `p`, and 0 where the mask ends before it.

@@ -419,7 +419,11 @@ impl Field {
                     u.packets().count(),
                     run.phase
                 ),
-                format!("energy that nothing explains: {:.4} of {:.2}", run.unexplained(), run.ledger.spawned()),
+                format!(
+                    "energy that nothing explains: {:.4} of {:.2}",
+                    run.unexplained(),
+                    run.ledger.gravity + run.ledger.supernatural
+                ),
             ];
             for (row, text) in lines.iter().enumerate() {
                 let size = s.em(0.55);
@@ -429,7 +433,7 @@ impl Field {
             let wide = s.em(24.0).min(s.size.x * 0.62);
             let (min, size) = (Vec2::new(s.em(0.6), s.em(2.0)), Vec2::new(wide, wide * 0.62));
             shapes.rect(min + size * 0.5, size, rgba(overlay::BACKDROP, 0.88)).corner(s.em(0.4));
-            run.ledger.draw(shapes, min + size * 0.03, size * 0.94, run.still());
+            run.recent().draw(shapes, min + size * 0.03, size * 0.94);
         }
     }
 }
@@ -477,6 +481,7 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
     Constants {
         gravity: pick(own.gravity, usual.gravity, tuned.gravity),
         dense: pick(own.dense, usual.dense, tuned.dense),
+        burn: pick(own.burn, usual.burn, tuned.burn),
         drag: pick(own.drag, usual.drag, tuned.drag),
         friction: pick(own.friction, usual.friction, tuned.friction),
         heavier: pick(own.heavier, usual.heavier, tuned.heavier),
@@ -487,6 +492,7 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         priority: pick(own.priority, usual.priority, tuned.priority),
         blur: pick(own.blur, usual.blur, tuned.blur),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
+        contacts: if own.contacts != usual.contacts { own.contacts } else { tuned.contacts },
         standing: if own.standing != usual.standing { own.standing } else { tuned.standing },
         contentment: pick(own.contentment, usual.contentment, tuned.contentment),
         ..*own
@@ -533,6 +539,9 @@ mod tests {
             ("blurry", |c| c.blur = 1.0),
             ("content", |c| c.contentment = 0.1),
             ("no transfer", |c| c.transfer = false),
+            ("nothing burns", |c| c.burn = 0.0),
+            ("all burns", |c| c.burn = 100.0),
+            ("friction on contacts", |c| c.contacts = true),
             ("standing grant", |c| c.standing = true),
             ("wild", |c| (c.gravity, c.drag, c.friction, c.turn) = (0.5, 0.0, 0.0, 1.0)),
         ];

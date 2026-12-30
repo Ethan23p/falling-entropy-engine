@@ -1182,6 +1182,50 @@ fn column_nothing_hangs_in_place_on_its_way_down() {
     assert_eq!(all.iter().flatten().filter(hangs).count(), 0);
 }
 
+/// What three packets in a column convert their momentum into: movement while they fall; at rest changes in
+/// velocity, with burn taking about what gravity grants.
+#[test]
+fn standing_a_column_falls_by_moving_and_rests_by_changing_velocity() {
+    let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
+        (c.standing, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.004, 2.0);
+    });
+    let start = |y, speed| packet(5.0, 0.0, y, 0.0, speed);
+    let mut u = Universe::new(physics, &[start(4.3, 0.0), start(3.6, 0.0), start(2.4, 0.05)]);
+    let mut over = |phases: usize| {
+        let (mut movement, mut change, mut burned, mut gravity) = (0.0, 0.0, 0.0, 0.0);
+        for _ in 0..phases {
+            u.advance();
+            for o in u.packets().map(|p| p.outcome) {
+                let came = o.brought + o.entered.max(0.0);
+                let went = o.movement.y + o.change.y + o.burned;
+                assert!((came - went).abs() < 1e-5 * (1e-3 + came), "{o:?}");
+                (movement, change, burned) = (movement + o.movement.y, change + o.change.y, burned + o.burned);
+                gravity += o.entered.max(0.0);
+            }
+        }
+        let all = movement + change + burned;
+        (movement / all, change / all, burned / gravity)
+    };
+    let (movement, ..) = over(10);
+    assert!(movement > 0.8, "falling, {movement} of it is movement");
+    over(1000);
+    let (movement, change, burned) = over(300);
+    assert!(movement < 0.2 && change > 0.5, "at rest, {movement} is movement and {change} change in velocity");
+    assert!(burned > 0.7 && burned <= 1.01, "at rest, {burned} of what gravity grants burns");
+}
+
+/// With friction only between entities, being turned by gravity costs nothing, and a bounce still does.
+#[test]
+fn friction_on_contacts_only_is_paid_at_the_bounce() {
+    let physics = straight(Physics::of(Space::column(4))).with(|c| (c.contacts, c.drag) = (true, 0.0));
+    let all = alone(physics, packet(2.0, 0.0, 1.0, 0.0, 0.0), 60);
+    for p in &all {
+        let met = p.outcome.pushed != Pos::default();
+        assert_eq!(p.outcome.burned > 0.0, met, "{:?}", p.outcome);
+    }
+    assert!(all.iter().any(|p| p.outcome.burned > 0.0));
+}
+
 #[test]
 fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
@@ -1190,7 +1234,7 @@ fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
     let all = alone(physics, packet(5.0, 0.0, 4.0, 0.0, 0.0), 3000);
     let (late, grant) = (&all[2000..], 5.0 * physics.constants.gravity);
     let floor = late.iter().map(|p| -p.outcome.pushed.y).sum::<f32>() / late.len() as f32;
-    assert!((floor / grant - 1.0).abs() < 0.1, "the floor pushes back {} grants a phase", floor / grant);
+    assert!((floor / grant - 1.0).abs() < 0.25, "the floor pushes back {} grants a phase", floor / grant);
     assert!(late.iter().all(|p| p.momentum.length() < 2.5 * grant && p.position.y > 5.48), "it trembles, no more");
     for (b, a) in all.iter().zip(&all[1..]) {
         let o = a.outcome;

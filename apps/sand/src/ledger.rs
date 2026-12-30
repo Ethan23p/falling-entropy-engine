@@ -5,23 +5,30 @@ use engine::glam::Vec2;
 use engine::{Shapes, rgba};
 use v4::Outcome;
 
-use crate::overlay::{BACKDROP, MUTED, mix};
+use crate::overlay::{BACKDROP, INK, mix};
 use crate::zoo::{BLOCKED, CELL, PULL, VELOCITY};
 
 const SUPERNATURAL: u32 = 0x56d364;
 const BURN: u32 = 0x9aa0aa;
 
-/// Energy added up over every packet and phase. What has two directions is across, then down.
+/// Energy added up over packets and phases. What has two directions is across, then down.
+///
+/// Each phase, all the momentum there is converts: into movement, into a change in velocity, or it burns. The first
+/// two are there again in the next phase. Only burning takes it out for good, and climbing until it comes down again.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ledger {
     /// Spawned: by gravity, for every movement down; and from outside the model, by a scene or a touch.
     pub gravity: f64,
     pub supernatural: f64,
-    /// Sunk: what it took to move, climbing against gravity included, and to change velocity, and what was burned for nothing.
+    /// The momentum packets came into each phase with, whatever was poured included.
+    pub brought: f64,
+    /// What it converted into. Resistance, drag and friction, is all in what burned.
     pub movement: [f64; 2],
     pub change: [f64; 2],
     pub burn: f64,
-    /// What that manifested as: cells moved, and velocity changed, in cells per phase.
+    /// The part of movement that went into climbing against gravity.
+    pub climbed: f64,
+    /// Cells moved, and velocity changed, in cells per phase.
     pub moved: [f64; 2],
     pub changed: [f64; 2],
 }
@@ -29,11 +36,12 @@ pub struct Ledger {
 impl Ledger {
     pub fn add(&mut self, o: &Outcome) {
         self.gravity += o.entered.max(0.0) as f64;
-        self.movement[1] += (-o.entered).max(0.0) as f64;
-        self.burn += o.dropped as f64;
+        self.climbed += (-o.entered).max(0.0) as f64;
+        self.brought += o.brought as f64;
+        self.burn += o.burned as f64;
         for (to, v) in [
             (&mut self.movement, o.movement),
-            (&mut self.change, o.turned),
+            (&mut self.change, o.change),
             (&mut self.moved, o.covered),
             (&mut self.changed, o.changed),
         ] {
@@ -42,30 +50,42 @@ impl Ledger {
         }
     }
 
-    pub fn spawned(&self) -> f64 {
-        self.gravity + self.supernatural
+    /// What was added after `then`.
+    pub fn since(&self, then: &Ledger) -> Ledger {
+        let two = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+        Ledger {
+            gravity: self.gravity - then.gravity,
+            supernatural: self.supernatural - then.supernatural,
+            brought: self.brought - then.brought,
+            movement: two(self.movement, then.movement),
+            change: two(self.change, then.change),
+            burn: self.burn - then.burn,
+            climbed: self.climbed - then.climbed,
+            moved: two(self.moved, then.moved),
+            changed: two(self.changed, then.changed),
+        }
     }
 
-    pub fn sunk(&self) -> f64 {
+    /// Everything that was converted.
+    pub fn through(&self) -> f64 {
         self.movement.iter().chain(&self.change).sum::<f64>() + self.burn
     }
 
-    /// Everything that flows, from left to right, as wide as its share of what was spawned. `still` is the momentum
-    /// that hasn't been converted yet.
-    pub fn draw(&self, shapes: &mut Shapes, min: Vec2, size: Vec2, still: f64) {
+    /// Everything that flows, from left to right, as wide as its share.
+    pub fn draw(&self, shapes: &mut Shapes, min: Vec2, size: Vec2) {
         let up = |v: f64| v.max(0.0);
-        let sources = [("gravity", self.gravity, PULL), ("supernatural", up(self.supernatural), SUPERNATURAL)];
-        let all = sources.iter().map(|s| s.1).sum::<f64>().max(1e-9);
-        let mut sinks = vec![
+        let supernatural = up(self.supernatural).min(self.brought);
+        let sources = [
+            ("gravity", self.gravity, PULL),
+            ("carried on", up(self.brought - supernatural), VELOCITY),
+            ("supernatural", supernatural, SUPERNATURAL),
+        ];
+        let all = self.through().max(1e-12);
+        let sinks = [
             ("movement", self.movement.to_vec(), CELL),
             ("change in velocity", self.change.to_vec(), BLOCKED),
             ("burn", vec![self.burn], BURN),
-            ("still momentum", vec![up(still)], VELOCITY),
         ];
-        // Where a touch took more away than it brought, that is one more way for it to go.
-        if self.supernatural < 0.0 {
-            sinks.push(("taken away", vec![-self.supernatural], SUPERNATURAL));
-        }
 
         let text = (size.x * 0.036).min(size.y * 0.055);
         let gap = text * 1.5;
@@ -84,15 +104,20 @@ impl Ledger {
         };
 
         let trunk = min.y + (size.y - full) * 0.5;
-        let mut at = trunk - gap;
+        let mut at = trunk - gap * 1.5;
         let mut into = trunk;
         for (name, v, color) in sources {
             let h = high(v);
             ribbon(shapes, (x(0.0), at), (x(0.293), into), h, color);
-            // Over the upper one, and under the lower one.
-            let y = if name == "gravity" { at - text * 0.8 } else { at + h.max(1.5) + text * 0.8 };
+            // Over the uppermost, in the middle one, and under the lowest.
+            let (y, color) = match name {
+                "gravity" => (at - text * 0.8, color),
+                "supernatural" => (at + h.max(1.5) + text * 0.8, color),
+                _ if h > text * 1.4 => (at + h * 0.5, INK),
+                _ => (at + h + text * 0.8, color),
+            };
             label(shapes, Vec2::new(x(0.0), y), &format!("{name} {}", percent(v)), color);
-            at += h + gap * 2.0;
+            at += h + gap * 1.5;
             into += h;
         }
         let bar = Vec2::new(x(0.315), trunk + full * 0.5);
@@ -124,9 +149,31 @@ impl Ledger {
             }
             at += gap + if parts.len() == 1 { h } else { 0.0 };
         }
-        if self.spawned() == 0.0 && still == 0.0 {
-            label(shapes, Vec2::new(x(0.0), min.y + size.y - text), "nothing spawned yet", MUTED);
+    }
+
+    /// What it converted into at each moment, from the first to the last of `each`: the shares of movement, change in
+    /// velocity and burn, stacked. A line marks `now`, and what comes after is dim.
+    pub fn draw_over_time(each: &[Ledger], now: f32, shapes: &mut Shapes, min: Vec2, size: Vec2) {
+        let wide = size.x / each.len().max(1) as f32;
+        for (n, l) in each.iter().enumerate() {
+            let left = min.x + wide * n as f32;
+            let bright = if n as f32 <= now * each.len() as f32 { 0.72 } else { 0.25 };
+            let mut foot = min.y + size.y;
+            // Nothing to speak of went through: at rest, with nothing left to convert.
+            if l.through() < 1e-9 {
+                continue;
+            }
+            for (v, color) in
+                [(l.burn, BURN), (l.change.iter().sum::<f64>(), BLOCKED), (l.movement.iter().sum::<f64>(), CELL)]
+            {
+                let high = (v / l.through()) as f32 * size.y;
+                let center = Vec2::new(left + wide * 0.5, foot - high * 0.5);
+                shapes.rect(center, Vec2::new(wide + 0.5, high), rgba(mix(BACKDROP, color, bright), 1.0));
+                foot -= high;
+            }
         }
+        let at = min + Vec2::new(size.x * now, size.y * 0.5);
+        shapes.rect(at, Vec2::new(1.5, size.y * 1.1), rgba(INK, 1.0));
     }
 }
 
