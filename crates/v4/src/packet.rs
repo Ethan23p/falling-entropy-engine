@@ -109,23 +109,27 @@ impl Packet {
     /// velocity to the new one, through the center for a full turn. It costs a share of its own
     /// energy (friction): next to nothing for a small one, four times the packet's momentum for a
     /// full turn. Returns what was given and what the turning cost.
-    fn push(&mut self, by: Pos, movement: Pos, constants: &Constants) -> (f32, f32) {
+    fn push(&mut self, by: Pos, movement: Pos, constants: &Constants) -> (f32, Turned) {
         if by == Pos::default() {
-            return (0.0, 0.0);
+            return (0.0, Turned::default());
         }
         let given = by.dot(movement).max(-self.held());
         (given, self.turn(by, given, constants))
     }
 
-    /// Takes up a push and the energy it gives. Returns what the turning cost.
-    pub(crate) fn turn(&mut self, by: Pos, given: f32, constants: &Constants) -> f32 {
+    /// Takes up a push and the energy it gives.
+    fn turn(&mut self, by: Pos, given: f32, constants: &Constants) -> Turned {
         let held = self.held() + given;
         let after = (self.momentum + by).unit() * (2.0 * self.mass * held).sqrt();
         let change = after - self.momentum;
         let friction = (constants.friction * self.mass.powf(constants.heavier)).min(1.0);
-        let turning = (friction * 0.5 * change.dot(change) / self.mass).min(held);
-        self.momentum = after.unit() * (2.0 * self.mass * (held - turning)).sqrt();
-        turning
+        let cost = (friction * 0.5 * change.dot(change) / self.mass).min(held);
+        self.momentum = after.unit() * (2.0 * self.mass * (held - cost)).sqrt();
+        Turned {
+            cost,
+            across: along(change) * cost,
+            change: Pos::new(change.x.abs(), change.y.abs()) * (1.0 / self.mass),
+        }
     }
 
     /// The packet's part of its cell's update. It goes where it picks in its cone, as far as its cells'
@@ -139,7 +143,7 @@ impl Packet {
 
         // Where it veered, the way it picked is the way it now goes: a change of velocity that gives it nothing,
         // at the usual cost of turning.
-        let mut veering = 0.0;
+        let mut veering = Turned::default();
         if path.veered {
             let way = (path.picked - self.position) * self.mass - self.impulse * 0.5;
             veering = next.turn(way.unit() * next.momentum.length() - next.momentum, 0.0, constants);
@@ -259,17 +263,20 @@ impl Packet {
             next.momentum = Pos::default();
         }
 
-        next.energy += turning + dropped;
+        next.energy += turning.cost + dropped;
         next.outcome = Outcome {
             covered,
             entered,
             moving,
+            movement: along(covered) * moving,
             arrived,
             pushed,
             passed: passed.push,
             bears: weight - rest,
             exchanged,
-            turning,
+            turning: turning.cost,
+            turned: turning.across,
+            changed: turning.change,
             eased: 0.0,
             dropped,
         };
@@ -306,6 +313,33 @@ impl Packet {
         }
         next
     }
+}
+
+/// One change of velocity: what it cost, the part of that in each direction, and how much it changed.
+#[derive(Clone, Copy, Default)]
+struct Turned {
+    cost: f32,
+    across: Pos,
+    change: Pos,
+}
+
+impl std::ops::Add for Turned {
+    type Output = Turned;
+    fn add(self, o: Turned) -> Turned {
+        Turned { cost: self.cost + o.cost, across: self.across + o.across, change: self.change + o.change }
+    }
+}
+
+impl std::ops::AddAssign for Turned {
+    fn add_assign(&mut self, o: Turned) {
+        *self = *self + o;
+    }
+}
+
+/// How the energy of something along `v` divides over the two directions, which goes with the squares.
+fn along(v: Pos) -> Pos {
+    let all = v.dot(v);
+    if all > 0.0 { Pos::new(v.x * v.x / all, v.y * v.y / all) } else { Pos::default() }
 }
 
 /// Momentum a packet left with a density field it bounced off. It publishes that and is done: it
@@ -350,6 +384,8 @@ pub struct Outcome {
     pub entered: f32,
     /// The energy spent on moving: it became movement, and is gone.
     pub moving: f32,
+    /// The same, by direction: across and down.
+    pub movement: Pos,
     /// The momentum it arrived with, before anything in the way turned it.
     pub arrived: Pos,
     /// Momentum from whatever was in the way.
@@ -363,6 +399,10 @@ pub struct Outcome {
     pub exchanged: f32,
     /// The energy spent on turning: every change of its velocity, whether it traveled or not.
     pub turning: f32,
+    /// The same, by direction: across and down.
+    pub turned: Pos,
+    /// How much its velocity changed, across and down, every change counted whichever way it went.
+    pub changed: Pos,
     /// What getting out of a spot it shared took: the height it gained by that, as energy.
     pub eased: f32,
     /// The energy burned by contentment.

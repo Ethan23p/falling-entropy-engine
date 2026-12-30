@@ -16,15 +16,16 @@ use v4::{
     Constraint, Feedback, Field, Kind, Lattice, Map, Mode, Obstruction, Outcome, Overlap, Packet, Pos, STEPS, overlaps,
 };
 
+use crate::ledger::Ledger;
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE, hex_fill, hex_outline};
 use crate::view::Rect;
 use exhibits::{Exhibit, Item, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view, was_poured};
 
 const DENSITY: u32 = 0x4fbf7a;
-const CELL: u32 = 0xf0a848;
-const PULL: u32 = 0x58a6ff;
-const VELOCITY: u32 = 0xd58cff;
-const BLOCKED: u32 = 0xff5a4f;
+pub const CELL: u32 = 0xf0a848;
+pub const PULL: u32 = 0x58a6ff;
+pub const VELOCITY: u32 = 0xd58cff;
+pub const BLOCKED: u32 = 0xff5a4f;
 /// How wide a packet is drawn, in cell separations. No rule reads it.
 const WIDE: f32 = 0.3;
 /// How many phases a universe still being run gets ahead per frame drawn.
@@ -54,9 +55,8 @@ fn layers(item: Item) -> Layers {
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
         Everything | Contention => PLAIN,
-        Regions | IntoPool | Momentum | Resting | Floorless | Slant | Together | Cone | Overlay | Mask => {
-            Layers { held: true, ..PLAIN }
-        }
+        Regions | IntoPool | Momentum | Resting | LedgerOne | LedgerThree | LedgerPool | Floorless | Slant
+        | Together | Cone | Overlay | Mask => Layers { held: true, ..PLAIN },
         _ => Layers { held: true, fields: true, ..PLAIN },
     }
 }
@@ -885,6 +885,16 @@ impl Zoo {
         frames.iter().filter_map(enter).collect()
     }
 
+    /// The energy of all its packets, up to the phase on show.
+    fn ledger(&self) -> Ledger {
+        let frames = &self.stage.panes[0].frames;
+        let supernatural = frames[0].packets().map(|p| p.held() as f64).sum();
+        let mut ledger = Ledger { supernatural, ..Ledger::default() };
+        let so_far = frames[1..=self.notch.min(frames.len() - 1)].iter();
+        so_far.flat_map(|u| &u.cells).flat_map(|c| &c.cached).for_each(|p| ledger.add(&p.outcome));
+        ledger
+    }
+
     /// Each constraint's surface, and the direction in from there.
     fn draw_constraints(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, all: &[Constraint], alpha: f32) {
         let k = a.scale;
@@ -950,6 +960,18 @@ impl Zoo {
                 self.draw_books(shapes, a);
             }
             Resting => self.draw_resting(shapes, a),
+            LedgerOne | LedgerThree | LedgerPool => {
+                let (least, most) = u.physics.space.extent();
+                // Beside a column, and under anything wider.
+                let corner = match self.selected {
+                    LedgerThree => Pos::new(most.x + 0.5, self.stage.least.y),
+                    _ => Pos::new(least.x, most.y + 0.4),
+                };
+                let (min, max) = (a.px(corner), a.px(self.stage.most));
+                let ledger = self.ledger();
+                // Nothing goes missing (the scenes' checks see to that): what isn't sunk yet is still momentum.
+                ledger.draw(shapes, min, max - min, ledger.spawned() - ledger.sunk());
+            }
             Floorless | Slant => {
                 self.draw_path(shapes, a, w);
                 self.draw_stopped(shapes, a, w);
@@ -1395,6 +1417,16 @@ impl Zoo {
                 row("momentum is counted in", "what gravity gives over one cell of falling".into());
                 row("velocity is counted in", "what gravity adds in one phase".into());
                 row("my placeholders", format!("drag {}, friction {}", p.constants.drag, num(p.constants.friction)));
+            }
+            LedgerOne | LedgerThree | LedgerPool => {
+                let l = self.ledger();
+                row("energy spawned", format!("{:.3}, of it {:.3} by gravity", l.spawned(), l.gravity));
+                row("moved, all together", format!("{:.1} cells across, {:.1} up and down", l.moved[0], l.moved[1]));
+                let [x, y] = l.changed.map(|v| v as f32 * RATE);
+                row(
+                    "velocity changed, all together",
+                    format!("{x:.1} across, {y:.1} up and down, in cells per second"),
+                );
             }
             Resting => each(&mut row, &|_, q| {
                 let one = 1.0 / (q.mass * p.constants.gravity);

@@ -31,6 +31,9 @@ pub enum Item {
     Resting,
     Floorless,
     Slant,
+    LedgerOne,
+    LedgerThree,
+    LedgerPool,
     Intend,
     Drag,
     Friction,
@@ -252,6 +255,48 @@ pub const MENU: &[Exhibit] = &[
                 heavier(0),
             ],
         )],
+    ),
+    e(
+        MANY,
+        "Energy ledger",
+        &[
+            v(
+                LedgerOne,
+                "one packet",
+                "Where all the energy so far came from, and what it converted into. A stream is as wide as its share. The throw is supernatural: it came from outside. The rest is gravity's. It goes into movement and into changes in velocity, across (x) and up and down (y).",
+                FALLS,
+            ),
+            v(
+                LedgerThree,
+                "three in a column",
+                "Three packets fall and come to rest on one another. Nothing here goes across, so all of it goes into y. What to look for: how the landing turns movement into changes in velocity.",
+                &[
+                    d(Set::Others, "mass of each", MASSES, 4),
+                    d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
+                    d(Set::Standing, "at rest, gravity grants", &[("nothing", 0.0), ("as ever, on trial", 1.0)], 0),
+                    d(Set::Dense, "too dense above", LIMITS, 4),
+                    TRANSFER,
+                    d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 1),
+                ],
+            ),
+            v(
+                LedgerPool,
+                "a pool",
+                "Every packet of a pool, added up. Nobody threw them, so all of it is gravity's. What to look for: how much goes into movement, and how much into changes in velocity.",
+                &[
+                    d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
+                    TURN,
+                    TRANSFER,
+                    d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
+                    d(Set::Floor, "floor", &[("points", 0.0), ("flat", 1.0)], 0),
+                    d(Set::Size, "size", &[("25 packets", 0.0), ("150 packets", 1.0)], 0),
+                    GRAVITY,
+                    DRAG,
+                    FRICTION,
+                    heavier(0),
+                ],
+            ),
+        ],
     ),
     e(
         MANY,
@@ -875,6 +920,11 @@ fn stacked(masses: &[f32]) -> Vec<Packet> {
     masses.iter().enumerate().map(|(k, &m)| packet(m, 0.0, 0.9 * k as f32)).collect()
 }
 
+/// With this much more room, for its energy ledger.
+fn and_room(s: Stage, right: f32, below: f32) -> Stage {
+    Stage { most: s.most + Pos::new(right, below), ..s }
+}
+
 /// Three packets in one column, a little apart, the topmost already on its way down. Straight ahead only,
 /// with the costs of a play field.
 fn three(on: &Picked) -> Stage {
@@ -967,7 +1017,14 @@ fn pool(on: &Picked) -> Stage {
     }
     let mut s = stage(physics, &[], 0);
     s.panes[0].frames = vec![seen(&u)];
-    Stage { notches: vec![""; PLAYED], live: true, opens: 0, ahead: Some(u), halts: on.on(Set::Halt), ..s }
+    Stage {
+        notches: vec![""; PLAYED],
+        live: true,
+        opens: 0,
+        ahead: Some(u),
+        halts: on.find(Set::Halt).is_some_and(|halt| halt != 0.0),
+        ..s
+    }
 }
 
 /// An empty play field, and a source at the top middle of it.
@@ -1106,6 +1163,12 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         IntoPool => into_pool(on),
         Cradle => cradle(on),
         Rest => three(on),
+        LedgerOne => {
+            let start = mark(thrown(on.get(Set::Mass), 0.5, 2.5, 0.05, -0.06));
+            and_room(play(on.tune(Physics::new(6, 5)), &[start]), 0.0, 4.6)
+        }
+        LedgerThree => and_room(three(on), 5.5, 0.0),
+        LedgerPool => and_room(pool(on), 0.0, if on.on(Set::Size) { 9.0 } else { 4.6 }),
         OneColumn => columns(7, &[("", stacked(&[CYAN]))], on),
         TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))], on),
         FiveColors => columns(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))], on),
