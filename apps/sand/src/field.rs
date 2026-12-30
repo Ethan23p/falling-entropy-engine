@@ -410,7 +410,6 @@ impl Field {
             }
         }
         if settings.debug {
-            let b = &run.books;
             let lines = [
                 format!(
                     "v4 · {} · {}×{} cells · {} packets · phase {}",
@@ -420,20 +419,17 @@ impl Field {
                     u.packets().count(),
                     run.phase
                 ),
-                format!(
-                    "energy: brought in {:.2} · from gravity {:.2} · traveled {:.2} · turned {:.2} · unexplained {:.4}",
-                    b.brought,
-                    b.given,
-                    b.traveled,
-                    b.turned,
-                    run.unexplained()
-                ),
+                format!("energy that nothing explains: {:.4} of {:.2}", run.unexplained(), run.ledger.spawned()),
             ];
             for (row, text) in lines.iter().enumerate() {
                 let size = s.em(0.55);
                 let left = s.em(0.9) + shapes.text_width(size, text) * 0.5;
                 shapes.text(Vec2::new(left, s.em(0.5 + 0.75 * row as f32)), size, text, rgba(TEXT, 0.9));
             }
+            let wide = s.em(24.0).min(s.size.x * 0.62);
+            let (min, size) = (Vec2::new(s.em(0.6), s.em(2.0)), Vec2::new(wide, wide * 0.62));
+            shapes.rect(min + size * 0.5, size, rgba(overlay::BACKDROP, 0.88)).corner(s.em(0.4));
+            run.ledger.draw(shapes, min + size * 0.03, size * 0.94, run.still());
         }
     }
 }

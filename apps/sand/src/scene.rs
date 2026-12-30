@@ -4,6 +4,7 @@
 
 use v4::{Constants, Packet, Physics, Pos, Solid, Universe, overlaps};
 
+use crate::ledger::Ledger;
 use crate::matter::{self, VIOLET, YELLOW};
 
 /// What a scene is measured by: each number with its name.
@@ -733,18 +734,7 @@ pub struct Run {
     /// How many each source has poured.
     poured: Vec<u32>,
     pub phase: u32,
-    pub books: Books,
-}
-
-/// Where the energy came from and where it went, added up over every packet and phase.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Books {
-    /// What packets came in with, and what gravity gave.
-    pub brought: f64,
-    pub given: f64,
-    /// What went into traveling and into turning.
-    pub traveled: f64,
-    pub turned: f64,
+    pub ledger: Ledger,
 }
 
 impl Run {
@@ -758,7 +748,7 @@ impl Run {
             sources: start.sources.clone(),
             poured: vec![0; start.sources.len()],
             phase: 0,
-            books: Books::default(),
+            ledger: Ledger::default(),
         };
         start.packets.iter().for_each(|p| run.pour(p));
         run
@@ -770,19 +760,19 @@ impl Run {
         self.universe.tune(Constants { friction: 0.16, heavier: 0.0, drag: 0.005, ..constants });
         (0..phases).for_each(|_| self.universe.advance());
         self.universe.tune(constants);
-        self.books = Books { brought: self.held(), ..Books::default() };
+        self.ledger = Ledger { supernatural: self.held(), ..Ledger::default() };
     }
 
     /// One more packet, from outside.
     pub fn pour(&mut self, p: &Packet) {
-        self.books.brought += p.held() as f64;
+        self.ledger.supernatural += p.held() as f64;
         self.universe.pour(p);
     }
 
     /// Takes away the packets, the walls and the slate of these cells, and cuts them out of any solid.
     pub fn erase(&mut self, cells: &[usize]) {
         let gone = cells.iter().flat_map(|&i| &self.universe.cells[i].cached);
-        self.books.brought -= gone.map(|p| p.held() as f64).sum::<f64>();
+        self.ledger.supernatural -= gone.map(|p| p.held() as f64).sum::<f64>();
         self.universe.empty(cells.iter().copied());
         self.universe.set_walls(cells.iter().map(|&i| (i, false)));
         self.universe.clear_slate(cells.iter().copied());
@@ -824,12 +814,7 @@ impl Run {
         }
         self.universe.advance();
         self.phase += 1;
-        let b = &mut self.books;
-        for o in self.universe.cells.iter().flat_map(|c| &c.cached).map(|p| p.outcome) {
-            b.given += o.entered as f64;
-            b.traveled += o.moving as f64;
-            b.turned += (o.turning + o.dropped) as f64;
-        }
+        self.universe.cells.iter().flat_map(|c| &c.cached).for_each(|p| self.ledger.add(&p.outcome));
     }
 
     /// All the momentum there is, as an amount.
@@ -837,13 +822,17 @@ impl Run {
         self.universe.cells.iter().flat_map(|c| &c.cached).map(|p| p.held() as f64).sum()
     }
 
-    /// What nothing explains: near 0, or the model is broken. What was left with a field in the last phase is
-    /// still on its way to the packets making it.
-    pub fn unexplained(&self) -> f64 {
+    /// The momentum there still is. What was left with a field in the last phase is on its way to the packets
+    /// making it.
+    pub fn still(&self) -> f64 {
         let published = self.universe.cells.iter().flat_map(|c| &c.moved);
         let on_its_way: f64 = published.flat_map(|p| p.bounces).map(|b| b.left.energy as f64).sum();
-        let b = &self.books;
-        b.brought + b.given - b.traveled - b.turned - self.held() - on_its_way
+        self.held() + on_its_way
+    }
+
+    /// What nothing explains: near 0, or the model is broken.
+    pub fn unexplained(&self) -> f64 {
+        self.ledger.spawned() - self.ledger.sunk() - self.still()
     }
 
     pub fn measure(&self) -> Numbers {
@@ -875,12 +864,16 @@ impl Run {
                 out.push((format!("height of {mass}"), of.iter().sum::<f32>() / of.len() as f32));
             }
         }
-        let b = &self.books;
+        let l = &self.ledger;
         for (name, v) in [
             ("momentum", self.held()),
-            ("from gravity", b.given),
-            ("traveled", b.traveled),
-            ("turned", b.turned),
+            ("from gravity", l.gravity),
+            ("supernatural", l.supernatural),
+            ("into movement x", l.movement[0]),
+            ("into movement y", l.movement[1]),
+            ("into change in velocity x", l.change[0]),
+            ("into change in velocity y", l.change[1]),
+            ("burned", l.burn),
             ("unexplained", self.unexplained()),
         ] {
             out.push((name.into(), v as f32));
@@ -918,6 +911,25 @@ pub fn checks(scene: &Scene, series: &[(u32, Numbers)]) -> Vec<(bool, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever is spawned is sunk or still momentum, and across and down add up to the whole.
+    #[test]
+    fn the_ledger_explains_all_the_energy() {
+        for scene in ALL.iter().filter(|s| ["Pour", "Dam", "Billiards"].contains(&s.name)) {
+            let mut run = Run::new(&scene.start());
+            for _ in 0..240 {
+                run.advance();
+                for o in run.universe.cells.iter().flat_map(|c| &c.cached).map(|p| p.outcome) {
+                    let near = |a: v4::Pos, b: f32| (a.x + a.y - b).abs() <= 1e-5 * (1e-3 + b.abs());
+                    assert!(near(o.movement, o.moving) && near(o.turned, o.turning), "{}: {o:?}", scene.name);
+                }
+            }
+            let l = &run.ledger;
+            assert!(run.unexplained().abs() < 1e-3 * l.spawned(), "{}: {l:?}", scene.name);
+            let spent = l.movement.iter().chain(&l.change).all(|v| *v > 0.0);
+            assert!(spent || run.universe.physics.constants.friction == 0.0, "{}: {l:?}", scene.name);
+        }
+    }
 
     #[test]
     fn every_outline_has_cells_all_over_it() {
