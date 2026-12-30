@@ -227,8 +227,11 @@ impl Cell {
         let all: f32 = self.moved.iter().map(|p| p.mass).sum();
         for n in self.and(neighbours) {
             for (k, p) in n.cell.moved.iter().enumerate() {
-                let left = p.left_with(n.way * -1.0);
+                let mut left = p.left_with(n.way * -1.0);
                 if left.energy == 0.0 {
+                    left.push = Pos::default();
+                }
+                if left == Impact::default() {
                     continue;
                 }
                 let itself = |q: usize| n.way == Pos::default() && q == k;

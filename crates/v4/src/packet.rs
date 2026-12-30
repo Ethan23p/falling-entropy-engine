@@ -202,12 +202,40 @@ impl Packet {
                 if let (Obstruction::Density(off), Some(_), true) = (c.obstruction, body(c), *share > 0.0) {
                     let energy = -given * share / fields;
                     let bounce = left.iter_mut().find(|b| b.off == off).expect("only its locale answers a packet");
-                    bounce.left = bounce.left + Impact { push: push * (-share / all), energy };
+                    bounce.left = bounce.left + Impact { push: push * (-share / all), energy, weight: Pos::default() };
                 }
             }
             exchanged += given;
             turning += cost;
             pushed += push;
+        }
+
+        // The tug of gravity on it, with the weight of whatever rests on it. As far as its way is refused,
+        // it leaves that with what refuses it: a push with no energy, since nothing was covered. What one
+        // thing in the way doesn't take, the next one does.
+        let weight = self.impulse + passed.weight;
+        let mut rest = weight;
+        for stopped in [&path.stopped, &path.then] {
+            let stopped: Vec<(&Constraint, f32)> = stopped
+                .iter()
+                .filter(|c| body(c).is_none_or(|body| body.mass > 0.0))
+                .map(|c| (c, rest.dot(c.toward).max(0.0)))
+                .collect();
+            let all: f32 = stopped.iter().map(|(_, share)| share).sum();
+            let toward = stopped.iter().fold(Pos::default(), |a, (c, share)| a + c.toward * *share).unit();
+            let meant = (path.picked - self.position).dot(toward);
+            if all <= 0.0 || meant <= 0.0 {
+                continue;
+            }
+            let refused = (1.0 - covered.dot(toward) / meant).clamp(0.0, 1.0);
+            let taken = toward * (rest.dot(toward) * refused);
+            for (c, share) in &stopped {
+                if let (Obstruction::Density(off), Some(_)) = (c.obstruction, body(c)) {
+                    let bounce = left.iter_mut().find(|b| b.off == off).expect("only its locale answers a packet");
+                    bounce.left.weight += taken * (share / all);
+                }
+            }
+            rest -= taken;
         }
         next.bounces = left;
 
@@ -226,6 +254,7 @@ impl Packet {
             arrived,
             pushed,
             passed: passed.push,
+            bears: weight - rest,
             exchanged,
             turning,
             eased: 0.0,
@@ -281,19 +310,21 @@ pub struct Bounce {
 pub struct Impact {
     pub push: Pos,
     pub energy: f32,
+    /// The weight of what rests on the field. It has no energy, and no rule reads it.
+    pub weight: Pos,
 }
 
 impl std::ops::Add for Impact {
     type Output = Impact;
     fn add(self, o: Impact) -> Impact {
-        Impact { push: self.push + o.push, energy: self.energy + o.energy }
+        Impact { push: self.push + o.push, energy: self.energy + o.energy, weight: self.weight + o.weight }
     }
 }
 
 impl std::ops::Mul<f32> for Impact {
     type Output = Impact;
     fn mul(self, k: f32) -> Impact {
-        Impact { push: self.push * k, energy: self.energy * k }
+        Impact { push: self.push * k, energy: self.energy * k, weight: self.weight * k }
     }
 }
 
@@ -312,6 +343,9 @@ pub struct Outcome {
     pub pushed: Pos,
     /// Momentum from packets that bounced off the field it was part of.
     pub passed: Pos,
+    /// The weight it leaves with whatever holds it up: the tug of gravity on it, and what rests on it.
+    /// None while it falls freely.
+    pub bears: Pos,
     /// The energy it got from exchanges with other packets' fields. Below zero where it gave.
     pub exchanged: f32,
     /// The energy spent on turning: every change of its velocity, whether it traveled or not.

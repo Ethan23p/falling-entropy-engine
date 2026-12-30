@@ -1117,3 +1117,67 @@ fn overfull_moves_nothing_that_is_not_moving() {
     (0..100).for_each(|_| u.advance());
     assert!(u.packets().zip(was).all(|(p, was)| p.position == was));
 }
+
+/// Three packets in a column, a little apart, the topmost already on its way down: the bottom one first,
+/// phase by phase.
+fn three_in_a_column(phases: usize) -> Vec<[Packet; 3]> {
+    let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
+        (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.004, 2.0);
+    });
+    let start = |colour, y, speed| Packet { colour, ..packet(5.0, 0.0, y, 0.0, speed) };
+    let mut u = Universe::new(physics, &[start(0, 4.3, 0.0), start(1, 3.6, 0.0), start(2, 2.4, 0.05)]);
+    let step = |_| {
+        u.advance();
+        std::array::from_fn(|k| u.packets().find(|p| p.colour == k as u32).unwrap())
+    };
+    (0..phases).map(step).collect()
+}
+
+#[test]
+fn column_three_come_to_rest_in_order_and_stay() {
+    let all = three_in_a_column(1200);
+    for at in &all {
+        assert!(at[0].position.y > at[1].position.y && at[1].position.y > at[2].position.y, "{at:?}");
+    }
+    for (before, after) in all[600].iter().zip(&all[1199]) {
+        assert!(before.position.distance(after.position) < 1e-4 && after.held() < 1e-9, "{after:?}");
+    }
+}
+
+#[test]
+fn column_a_landing_goes_down_to_the_floor_and_comes_back_weaker() {
+    let all = three_in_a_column(300);
+    // Once the lower two lie still: the hardest landing of the top one, the floor turning the bottom one around, and the top one going up again.
+    let gave = |at: &[Packet; 3]| -at[2].outcome.exchanged;
+    let lies = (0..300).rfind(|t| all[*t][0].outcome.covered.length() > 1e-3).unwrap();
+    let lands = (lies..300).max_by(|a, b| gave(&all[*a]).total_cmp(&gave(&all[*b]))).unwrap();
+    let floor = (lands..300).find(|t| all[*t][0].outcome.arrived.y > 0.1 && all[*t][0].momentum.y < 0.0).unwrap();
+    let back = (floor..300).find(|t| all[*t][2].momentum.y < -0.1).unwrap();
+    assert!(back - lands < 12, "{lands}, {floor}, {back}");
+    let (down, up) = (all[lands][2].outcome.arrived.y, -all[back][2].momentum.y);
+    assert!(up < 0.8 * down && up > 0.2 * down, "{down} down, {up} back up");
+}
+
+#[test]
+fn column_at_rest_the_floor_bears_the_weight_of_all_three() {
+    let at = three_in_a_column(1200)[1199];
+    let weight = |p: &Packet| p.outcome.bears.y / p.impulse.y;
+    let [bottom, middle, top] = at.each_ref().map(weight);
+    assert!((top - 1.0).abs() < 1e-3 && (bottom - 3.0).abs() < 1e-3, "{top}, {middle}, {bottom}");
+    assert!(middle > top && middle < bottom, "{top}, {middle}, {bottom}");
+    // A weight has no energy: nothing moved.
+    assert!(at.iter().all(|p| p.outcome.entered == 0.0 && p.outcome.exchanged == 0.0), "{at:?}");
+}
+
+/// Not so yet. With one close above it, the middle packet meets both their densities at once, and the
+/// field below refuses it although that one is falling away: it hangs in place, its momentum kept.
+#[test]
+#[ignore = "an expectation that the model doesn't meet yet"]
+fn column_nothing_hangs_in_place_on_its_way_down() {
+    let hangs = |p: &&Packet| {
+        let o = p.outcome;
+        o.covered.length() < 1e-6 && p.velocity().length() > 0.004 && o.pushed == Pos::default()
+    };
+    let all = three_in_a_column(300);
+    assert_eq!(all.iter().flatten().filter(hangs).count(), 0);
+}

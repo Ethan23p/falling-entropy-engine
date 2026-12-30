@@ -26,6 +26,7 @@ pub enum Item {
     FiveColors,
     TwoColors,
     ThreeCells,
+    Rest,
     Momentum,
     Floorless,
     Slant,
@@ -352,6 +353,19 @@ pub const MENU: &[Exhibit] = &[
                 "three cells",
                 "One pink, two cyan and one yellow, from two starts. The ideal is the same end from both: pink at the bottom, cyan in the middle, yellow on top.",
                 COLUMN,
+            ),
+            v(
+                Rest,
+                "how three come to rest",
+                "Three packets, the top one moving down a little faster. It lands, its push goes down to the floor and comes back up weaker, and they come to rest. The arrows are the weight each one leaves with what holds it up: its own, and what rests on it. While they fall, watch the middle one: it hangs in place for a moment as the top one comes near.",
+                &[
+                    d(Set::Others, "mass of each", MASSES, 4),
+                    d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
+                    d(Set::Dense, "too dense above", LIMITS, 4),
+                    TRANSFER,
+                    GRAVITY,
+                    d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),
+                ],
             ),
         ],
     ),
@@ -845,6 +859,19 @@ fn stacked(masses: &[f32]) -> Vec<Packet> {
     masses.iter().enumerate().map(|(k, &m)| packet(m, 0.0, 0.9 * k as f32)).collect()
 }
 
+/// Three packets in one column, a little apart, the topmost already on its way down. Straight ahead only,
+/// with the costs of a play field.
+fn three(on: &Picked) -> Stage {
+    let pace = on.get(Set::Pace);
+    let physics = on.tune(Physics::of(Space::column(6)).with(|c| {
+        (c.turn, c.drag, c.friction, c.heavier) = (0.0, 0.002, 0.004, 2.0);
+    }));
+    let start = |y: f32, speed: f32| thrown(on.get(Set::Others), 0.0, y, 0.0, speed / RATE);
+    let packets = [start(2.4, on.get(Set::Speed)), start(3.6, 0.0), start(4.3, 0.0)];
+    let s = play(physics, &packets);
+    Stage { least: Pos::new(-0.7, 1.4), most: Pos::new(0.7, 6.4), rate: RATE * pace, ..s }
+}
+
 /// A row of packets at rest on a flat floor, and one coming in along it.
 fn cradle(on: &Picked) -> Stage {
     let physics = on.tune(Physics::new(11, 3));
@@ -1062,6 +1089,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         Pour => pour(on),
         IntoPool => into_pool(on),
         Cradle => cradle(on),
+        Rest => three(on),
         OneColumn => columns(7, &[("", stacked(&[CYAN]))], on),
         TwoColors => columns(7, &[("", stacked(&[PINK, CYAN, PINK, CYAN, PINK, CYAN]))], on),
         FiveColors => columns(7, &[("", stacked(&[PINK, YELLOW, VIOLET, CYAN, GREEN]))], on),
