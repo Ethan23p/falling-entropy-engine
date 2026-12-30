@@ -193,6 +193,7 @@ impl Tunable for Config {
             .float("priority", "Priority after", "phases", 0.0..=1000.0, 1.0, |c| &mut c.constants.priority).about("A packet that just moved out of a spot stays put for this long, and others make room for it.")
             .float("blur", "Blur of solids", "cells", 0.0..=1.0, 0.005, |c| &mut c.constants.blur).about("How far slate, slabs and edges fade out. Up to there they add to the density of the packets, and a place is solid where it all comes to 1.")
             .float("contentment", "Contentment", "", 0.0..=0.1, 0.0001, |c| &mut c.constants.contentment).about("Slower than this, a packet comes to rest. Off at 0, as it is for now.")
+            .toggle("standing", "Grant at rest", |c| &mut c.constants.standing).about("On trial. Gravity also grants momentum to a packet that is held up, so it keeps pushing down and being pushed back.")
             .toggle("transfer", "Pass momentum on", |c| &mut c.constants.transfer).about("What bounces off a density field pushes the packets that make it. Off, fields stand as firm as a wall.");
         s.group("Simulation: speed").about("How fast time goes. The physics stays the same.").float("rate", "Phases a second", "/s", 0.1..=2000.0, 0.1, |c| &mut c.rate).about("How often the whole field updates at 1x. Very high rates may be more than your device can keep up with.");
         s.group("Simulation: sandbox")

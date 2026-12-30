@@ -148,10 +148,23 @@ impl Packet {
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
         // against that. Where it covered nothing they still turn it, but give nothing: at rest what it
         // has left goes into turning, less each phase.
-        let entered = self.impulse.dot(covered).max(-next.held());
+        let mut entered = self.impulse.dot(covered).max(-next.held());
         let against = covered * -(constants.drag * self.mass);
-        let (given, turning) = next.push(self.impulse + against, covered, constants);
-        let moving = entered - given;
+        let by = self.impulse + against;
+        let (moving, turning) = if constants.standing {
+            // As far as it meant to go down and was refused, it is granted as much as from a standstill.
+            let meant = path.picked - self.position;
+            let down = meant.dot(self.impulse) > 0.0;
+            let refused = if down { 1.0 - covered.dot(meant) / meant.dot(meant) } else { 0.0 };
+            let granted = refused.clamp(0.0, 1.0) * 0.5 * self.impulse.dot(self.impulse) / self.mass;
+            let moved = by.dot(covered).max(-next.held());
+            let moving = entered - moved;
+            entered += granted;
+            (moving, next.turn(by, moved + granted, constants))
+        } else {
+            let (given, turning) = next.push(by, covered, constants);
+            (entered - given, turning)
+        };
         let mut turning = turning + veering;
         let arrived = next.momentum;
 

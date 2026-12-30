@@ -1181,3 +1181,20 @@ fn column_nothing_hangs_in_place_on_its_way_down() {
     let all = three_in_a_column(300);
     assert_eq!(all.iter().flatten().filter(hangs).count(), 0);
 }
+
+#[test]
+fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
+    let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
+        (c.standing, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.004, 2.0);
+    });
+    let all = alone(physics, packet(5.0, 0.0, 4.0, 0.0, 0.0), 3000);
+    let (late, grant) = (&all[2000..], 5.0 * physics.constants.gravity);
+    let floor = late.iter().map(|p| -p.outcome.pushed.y).sum::<f32>() / late.len() as f32;
+    assert!((floor / grant - 1.0).abs() < 0.1, "the floor pushes back {} grants a phase", floor / grant);
+    assert!(late.iter().all(|p| p.momentum.length() < 2.5 * grant && p.position.y > 5.48), "it trembles, no more");
+    for (b, a) in all.iter().zip(&all[1..]) {
+        let o = a.outcome;
+        let sum = b.held() + o.entered + o.exchanged - o.moving - o.turning;
+        assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+    }
+}
