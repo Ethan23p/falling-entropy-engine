@@ -491,6 +491,7 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         priority: pick(own.priority, usual.priority, tuned.priority),
         blur: pick(own.blur, usual.blur, tuned.blur),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
+        standing: if own.standing != usual.standing { own.standing } else { tuned.standing },
         contentment: pick(own.contentment, usual.contentment, tuned.contentment),
         ..*own
     }
@@ -536,6 +537,7 @@ mod tests {
             ("blurry", |c| c.blur = 1.0),
             ("content", |c| c.contentment = 0.1),
             ("no transfer", |c| c.transfer = false),
+            ("standing grant", |c| c.standing = true),
             ("wild", |c| (c.gravity, c.drag, c.friction, c.turn) = (0.5, 0.0, 0.0, 1.0)),
         ];
         let scene = Source::Scene(scene::ALL.iter().find(|s| s.name == "Heavy into a pool").expect("the pool"));

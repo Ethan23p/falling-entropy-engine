@@ -96,6 +96,8 @@ pub enum Set {
     Heavier,
     Dense,
     Transfer,
+    /// Whether gravity grants a packet at rest its momentum, too.
+    Standing,
     /// A packet's capacity to turn, and how near another is too near.
     Turn,
     Room,
@@ -211,6 +213,7 @@ impl Picked<'_> {
             set(&mut c.room, Set::Room);
             set(&mut c.veer, Set::Veer);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
+            c.standing = self.find(Set::Standing).map_or(c.standing, |on| on != 0.0);
         })
     }
 }
@@ -362,6 +365,7 @@ pub const MENU: &[Exhibit] = &[
                     d(Set::Others, "mass of each", MASSES, 4),
                     d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
                     d(Set::Dense, "too dense above", LIMITS, 4),
+                    d(Set::Standing, "at rest, gravity grants", &[("nothing", 0.0), ("as ever, on trial", 1.0)], 0),
                     TRANSFER,
                     GRAVITY,
                     d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),

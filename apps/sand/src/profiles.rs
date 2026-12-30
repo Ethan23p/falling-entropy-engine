@@ -154,6 +154,11 @@ const ALL: &[(&str, &str, Change)] = &[
         "Packets never turn out of a full cell by themselves. Good to compare with.",
         |c| c.constants.veer = 0.0,
     ),
+    (
+        "Sim: Rest as a balance (v4.43)",
+        "On trial. A packet at rest keeps pushing down and is pushed back up. Watch light ones hop on top of a pool.",
+        |c| c.constants.standing = true,
+    ),
     ("Sim: Airy piles (v4.33)", "Less mass fits in a cell, so piles are tall.", |c| c.constants.dense = 0.4),
     ("Sim: Exact test constants (v4.33)", "What the exact tests of the model run on: high costs, firm fields.", |c| {
         c.constants = v4::Physics::new(3, 3).constants
