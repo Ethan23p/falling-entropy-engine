@@ -957,6 +957,17 @@ impl Zoo {
                     self.draw_mass(shapes, a, w, p);
                 }
             }
+            Rest => {
+                for p in u.packets() {
+                    self.draw_mass(shapes, a, w, p);
+                    // A quarter of a cell for the weight of one of them.
+                    let from = p.position + Pos::new(0.32, 0.0);
+                    let long = p.outcome.bears * (0.25 / (p.mass * w.u.physics.constants.gravity));
+                    if long != Pos::default() {
+                        overlay::arrow(shapes, at(from), at(from + long), k * 0.035, rgba(PULL, 1.0));
+                    }
+                }
+            }
             Pool | Pour | IntoPool | OneColumn | TwoColors | FiveColors | ThreeCells => {
                 for p in u.packets() {
                     self.draw_mass(shapes, a, w, p);
@@ -1371,6 +1382,17 @@ impl Zoo {
                     still += if self.notch < 15 { 0 } else { s.u.packets().filter(near).count() };
                 }
                 row("holding still", format!("{still} of {all}"));
+            }
+            Rest => {
+                let mut all: Vec<&Packet> = u.packets().collect();
+                all.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
+                let list = |f: &dyn Fn(&Packet) -> f32| {
+                    all.iter().map(|q| format!("{:.2}", f(q))).collect::<Vec<_>>().join(", ")
+                };
+                let one = |q: &Packet| q.mass * p.constants.gravity;
+                row("top to bottom, weight left below", list(&|q| q.outcome.bears.y / one(q)));
+                row("moving down, cells per second", list(&|q| q.velocity().y * RATE));
+                row("momentum, all together", format!("{:.4}", all.iter().map(|q| q.held()).sum::<f32>()));
             }
             IntoPool => {
                 let floor = p.space.extent().1.y;
