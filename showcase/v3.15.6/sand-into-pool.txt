@@ -1,0 +1,19 @@
+Sand into pool: a narrow pool of water ten packets deep; from phase 20 sand is poured onto it from the top middle, a packet every third phase.
+12×18 cells · gravity 0.12 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: each landing's momentum spreads through the water: the surface moves
+expect: the heavier sand works its way down under the water
+expect: no packet crosses a boundary
+PASS every packet is alive or counted destroyed (217 placed)
+PASS no packet is past a hard surface
+FAIL sand works down: sand's mean height 2.55, water's 0.92
+PASS the momentum books close (drift at most 0.0162, of 8969 through them)
+phase     0  placed 0 · packets 217 · destroyed 0 · past 0 · height 2.05 · down 87 · fastest 0 · momentum 0 · taken 0 · drift 0 · cancelled 0 · sand 0 · under 0 · water 2.05
+phase    20  placed 0 · packets 217 · destroyed 0 · past 0 · height 1.31 · down 119 · fastest 0.95 · momentum 2.99 · taken 265.57 · drift 0.00 · cancelled 10.04 · sand 0 · under 0 · water 1.31
+phase    40  placed 7 · packets 224 · destroyed 0 · past 0 · height 1.37 · down 131 · fastest 7.92 · momentum 3.24 · taken 620.48 · drift 0.00 · cancelled 9.67 · sand 6.54 · under 0 · water 1.20
+phase    60  placed 13 · packets 230 · destroyed 0 · past 0 · height 1.39 · down 141 · fastest 7.76 · momentum -1.79 · taken 1082.36 · drift 0.00 · cancelled 10.88 · sand 4.60 · under 0 · water 1.19
+phase   100  placed 27 · packets 244 · destroyed 0 · past 0 · height 1.46 · down 146 · fastest 7.92 · momentum 6.28 · taken 2047.16 · drift 0.01 · cancelled 11.66 · sand 3.88 · under 0 · water 1.16
+phase   160  placed 47 · packets 264 · destroyed 0 · past 0 · height 1.47 · down 158 · fastest 7.92 · momentum 11.84 · taken 3498.94 · drift 0.01 · cancelled 13.31 · sand 3.69 · under 0 · water 0.99
+phase   260  placed 60 · packets 277 · destroyed 0 · past 0 · height 1.30 · down 159 · fastest 0.93 · momentum 4.33 · taken 5640.87 · drift 0.01 · cancelled 11.58 · sand 2.64 · under 0 · water 0.93
+phase   340  placed 60 · packets 277 · destroyed 0 · past 0 · height 1.27 · down 163 · fastest 0.87 · momentum 4.28 · taken 7115.34 · drift 0.02 · cancelled 11.83 · sand 2.56 · under 0 · water 0.92
+phase   440  placed 60 · packets 277 · destroyed 0 · past 0 · height 1.27 · down 167 · fastest 0.84 · momentum 3.59 · taken 8968.70 · drift 0.02 · cancelled 10.41 · sand 2.55 · under 0 · water 0.92

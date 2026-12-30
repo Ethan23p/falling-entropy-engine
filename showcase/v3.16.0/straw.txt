@@ -1,0 +1,20 @@
+Straw: a long slate straw down the middle into a slate pipe along the floor, open at both ends, with water filling the floor to the pipe's ceiling, inside and out; from phase 20 sand is fired down the straw at 2 cells per phase, a packet every third phase.
+28×16 cells · gravity 0.12 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: the sand comes down the straw and bears on the water in the pipe
+expect: watch where its push goes: out the pipe's ends (the water outside rises), back up the straw, or nowhere
+expect: the slate holds: nothing passes through a wall
+PASS every packet is alive or counted destroyed (345 placed)
+PASS no packet is past a hard surface
+PASS no sand passes through the straw's walls
+PASS sand reaches the pipe: 61 in it; the water outside went from 0.78 to 0.42 high, 0 up the straw
+PASS the momentum books close (drift at most 0.0113, of 21633 through them)
+phase     0  placed 0 · packets 345 · destroyed 0 · past 0 · height 2.35 · down 203 · fastest 0 · momentum 0 · absorbed 0 · drift 0 · cancelled 0 · overlap 0 · spacing 0.55 · sand 0 · in pipe 0 · outside 0.78 · up straw 0 · through 0
+phase    20  placed 0 · packets 345 · destroyed 0 · past 0 · height 2.07 · down 227 · fastest 0.54 · momentum -0.60 · absorbed 496.81 · drift 0.00 · cancelled 16.80 · overlap 0.04 · spacing 0.50 · sand 0 · in pipe 0 · outside 0.34 · up straw 0 · through 0
+phase    40  placed 7 · packets 352 · destroyed 0 · past 0 · height 2.14 · down 229 · fastest 2.29 · momentum 0.08 · absorbed 1033.04 · drift 0.00 · cancelled 18.34 · overlap 0.03 · spacing 0.50 · sand 4.72 · in pipe 3 · outside 0.32 · up straw 0 · through 0
+phase    60  placed 13 · packets 358 · destroyed 0 · past 0 · height 2.09 · down 234 · fastest 2.30 · momentum 1.45 · absorbed 1612.91 · drift 0.00 · cancelled 18.33 · overlap 0.03 · spacing 0.50 · sand 2.19 · in pipe 10 · outside 0.32 · up straw 0 · through 0
+phase   100  placed 27 · packets 372 · destroyed 0 · past 0 · height 2.07 · down 247 · fastest 2.29 · momentum 1.40 · absorbed 2851.33 · drift 0.01 · cancelled 19.74 · overlap 0.03 · spacing 0.50 · sand 1.75 · in pipe 23 · outside 0.33 · up straw 0 · through 0
+phase   160  placed 47 · packets 392 · destroyed 0 · past 0 · height 2.02 · down 261 · fastest 2.20 · momentum -2.18 · absorbed 4902.94 · drift 0.01 · cancelled 18.64 · overlap 0.06 · spacing 0.50 · sand 1.51 · in pipe 41 · outside 0.35 · up straw 0 · through 0
+phase   240  placed 73 · packets 418 · destroyed 0 · past 0 · height 2.11 · down 268 · fastest 2.09 · momentum -6.21 · absorbed 8681.45 · drift 0.01 · cancelled 19.85 · overlap 0.08 · spacing 0.50 · sand 2.23 · in pipe 50 · outside 0.39 · up straw 0 · through 0
+phase   320  placed 99 · packets 444 · destroyed 0 · past 0 · height 2.41 · down 274 · fastest 0.95 · momentum -6.03 · absorbed 13930.14 · drift 0.01 · cancelled 19.71 · overlap 0.12 · spacing 0.50 · sand 3.59 · in pipe 55 · outside 0.42 · up straw 0 · through 0
+phase   440  placed 99 · packets 444 · destroyed 0 · past 0 · height 2.29 · down 278 · fastest 0.88 · momentum -2.65 · absorbed 21633.42 · drift 0.00 · cancelled 20.59 · overlap 0.13 · spacing 0.50 · sand 3.05 · in pipe 61 · outside 0.42 · up straw 0 · through 0

@@ -1,0 +1,19 @@
+Falling sand: a wide, short field with sand in four staggered rows near the top, at rest. Gravity pulls every packet down alike; the floor's boundary stops them.
+48×14 cells · gravity 0.12 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: sand speeds up as it falls, until drag burns what gravity grants each phase
+expect: no packet crosses a boundary
+expect: every packet comes down onto the floor or onto other sand and rests there, pressing down: what it spends into what holds it comes back, and balances gravity
+PASS every packet is alive or counted destroyed (288 placed)
+PASS no packet is past a hard surface
+PASS 288 of 288 came down to the floor or onto sand
+PASS settled: the pile holds still (mean height -0.076 then -0.076)
+PASS the momentum books close (drift at most 0.1248, of 24697 through them)
+phase     0  placed 0 · packets 288 · destroyed 0 · past 0 · height 10.21 · down 0 · fastest 0 · momentum 0 · taken 0 · drift 0 · cancelled 0
+phase     4  placed 0 · packets 288 · destroyed 0 · past 0 · height 9.32 · down 0 · fastest 0.28 · momentum -0.00 · taken 0 · drift 0.00 · cancelled 0.00
+phase     8  placed 0 · packets 288 · destroyed 0 · past 0 · height 7.60 · down 0 · fastest 0.40 · momentum -0.00 · taken 0 · drift 0.00 · cancelled 0.00
+phase    12  placed 0 · packets 288 · destroyed 0 · past 0 · height 5.52 · down 0 · fastest 0.45 · momentum 0.00 · taken 0 · drift 0.00 · cancelled 0.00
+phase    16  placed 0 · packets 288 · destroyed 0 · past 0 · height 3.39 · down 0 · fastest 0.47 · momentum 0.00 · taken 0 · drift 0.00 · cancelled 0.00
+phase    40  placed 0 · packets 288 · destroyed 0 · past 0 · height -0.04 · down 288 · fastest 0.44 · momentum -0.95 · taken 600.48 · drift 0.01 · cancelled 20.62
+phase   400  placed 0 · packets 288 · destroyed 0 · past 0 · height -0.08 · down 288 · fastest 0.40 · momentum 1.77 · taken 11997.64 · drift 0.06 · cancelled 24.13
+phase   800  placed 0 · packets 288 · destroyed 0 · past 0 · height -0.08 · down 288 · fastest 0.38 · momentum 0.83 · taken 24696.89 · drift 0.12 · cancelled 21.38

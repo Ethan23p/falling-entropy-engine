@@ -1,0 +1,19 @@
+Collision: sand packets thrown into sand packets they touch, gravity off. Rows, top to bottom: head on; one into one at rest; glancing; one into a resting row of three.
+24×10 cells · gravity 0 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: what a packet presses into another propagates to it: the thrown one stops, the struck one goes on
+expect: glancing, only the part along the line between them passes over
+expect: momentum is conserved: the books close
+PASS every packet is alive or counted destroyed (10 placed)
+PASS no packet is past a hard surface
+FAIL momentum passes between packets alone: none reaches a wall by phase 8
+PASS the momentum books close (drift at most 0.0000, of 30 through them)
+phase     0  placed 0 · packets 10 · destroyed 0 · past 0 · height 3.49 · down 4 · fastest 6 · momentum 36 · taken 0 · drift 0 · cancelled 0
+phase     2  placed 0 · packets 10 · destroyed 0 · past 0 · height 3.49 · down 4 · fastest 5.60 · momentum 33.60 · taken 0 · drift 0.00 · cancelled 0
+phase     4  placed 0 · packets 10 · destroyed 0 · past 0 · height 3.49 · down 4 · fastest 5.20 · momentum 31.20 · taken 0 · drift 0.00 · cancelled 0
+phase     5  placed 0 · packets 10 · destroyed 0 · past 0 · height 3.48 · down 4 · fastest 4.48 · momentum 29.75 · taken 0 · drift 0.00 · cancelled 0
+phase     6  placed 0 · packets 10 · destroyed 0 · past 0 · height 3.57 · down 3 · fastest 4.28 · momentum 27.74 · taken 0 · drift 0.00 · cancelled 0
+phase     8  placed 0 · packets 10 · destroyed 0 · past 0 · height 3.70 · down 2 · fastest 3.88 · momentum 23.41 · taken 4.45 · drift 0.00 · cancelled 0
+phase    12  placed 0 · packets 10 · destroyed 0 · past 0 · height 4.21 · down 1 · fastest 3.08 · momentum 16.42 · taken 8.21 · drift 0.00 · cancelled 0
+phase    20  placed 0 · packets 10 · destroyed 0 · past 0 · height 3.97 · down 2 · fastest 1.14 · momentum -3.34 · taken 29.80 · drift 0.00 · cancelled 0
+phase    40  placed 0 · packets 10 · destroyed 0 · past 0 · height 3.84 · down 3 · fastest 0.01 · momentum -0.02 · taken 30.18 · drift 0.00 · cancelled 0

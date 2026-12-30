@@ -1,0 +1,17 @@
+Falling sand: a wide, short field with sand scattered over its top two rows, at rest. Gravity pulls every packet down alike; the floor's boundary stops them.
+48×14 cells · gravity 0.12 · capacity 32 · bounciness 1 / mass
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: sand falls, faster as it goes
+expect: no packet crosses a boundary
+expect: every packet comes to the floor's row and rests there, pressing down, handing the floor nothing more
+PASS every packet is alive or counted destroyed (288 placed)
+PASS no packet is past a hard surface
+PASS sand speeds up as it falls (first drops 1.20, 3.12)
+PASS 288 of 288 on the floor's row at the end
+phase     0  packets 288 · destroyed 0 · past 0 · height 10.14 · floor 0 · fastest 0 · kinetic 0 · energy 0
+phase     4  packets 288 · destroyed 0 · past 0 · height 8.94 · floor 0 · fastest 0.48 · kinetic 66.36 · energy 0
+phase     8  packets 288 · destroyed 0 · past 0 · height 5.82 · floor 0 · fastest 0.96 · kinetic 265.42 · energy 0
+phase    12  packets 288 · destroyed 0 · past 0 · height 1.82 · floor 0 · fastest 1 · kinetic 288 · energy 0
+phase    20  packets 288 · destroyed 0 · past 0 · height 0.44 · floor 168 · fastest 0.66 · kinetic 19.39 · energy 215.91
+phase    40  packets 288 · destroyed 0 · past 0 · height -0.50 · floor 288 · fastest 0.66 · kinetic 4.71 · energy 273.27
+phase    80  packets 288 · destroyed 0 · past 0 · height -0.50 · floor 288 · fastest 0.66 · kinetic 4.71 · energy 273.27

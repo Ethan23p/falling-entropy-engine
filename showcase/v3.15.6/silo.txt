@@ -1,0 +1,17 @@
+Silo: a slate silo full of sand, held up in the middle of the field, with a leak in the middle of its bottom; vacuum all around.
+32×14 cells · gravity 0.12 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: the slate holds still and holds the sand: none passes through a wall
+expect: sand drains through the leak in a stream and piles on the floor below
+PASS every packet is alive or counted destroyed (205 placed)
+PASS no packet is past a hard surface
+PASS no sand passes through a wall
+PASS sand drains through the leak: 120 out below the silo
+PASS the momentum books close (drift at most 0.0036, of 7078 through them)
+phase     0  placed 0 · packets 205 · destroyed 0 · past 0 · height 6.97 · down 0 · fastest 0 · momentum 0 · taken 0 · drift 0 · cancelled 0 · out 0 · through 0
+phase    10  placed 0 · packets 205 · destroyed 0 · past 0 · height 6.65 · down 0 · fastest 0.47 · momentum 5.75 · taken 78.25 · drift 0.00 · cancelled 4.32 · out 3 · through 0
+phase    30  placed 0 · packets 205 · destroyed 0 · past 0 · height 6.05 · down 10 · fastest 0.48 · momentum 5.68 · taken 316.05 · drift 0.00 · cancelled 7.19 · out 13 · through 0
+phase    60  placed 0 · packets 205 · destroyed 0 · past 0 · height 5.60 · down 21 · fastest 0.46 · momentum 8.30 · taken 715.34 · drift 0.00 · cancelled 6.87 · out 23 · through 0
+phase   120  placed 0 · packets 205 · destroyed 0 · past 0 · height 4.83 · down 42 · fastest 0.47 · momentum 4.69 · taken 1606.90 · drift 0.00 · cancelled 9.44 · out 45 · through 0
+phase   240  placed 0 · packets 205 · destroyed 0 · past 0 · height 3.58 · down 75 · fastest 0.43 · momentum 2.67 · taken 3648.54 · drift 0.00 · cancelled 9.81 · out 89 · through 0
+phase   440  placed 0 · packets 205 · destroyed 0 · past 0 · height 2.74 · down 104 · fastest 0.45 · momentum 1.21 · taken 7078.44 · drift 0.00 · cancelled 12.58 · out 120 · through 0

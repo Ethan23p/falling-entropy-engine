@@ -1,0 +1,19 @@
+Sand into pool: a narrow pool of water ten packets deep; from phase 20 sand is poured onto it from the top middle, a packet every third phase.
+12×18 cells · gravity 0.12 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: each landing's momentum spreads through the water: the surface moves
+expect: the heavier sand works its way down under the water
+expect: no packet crosses a boundary
+PASS every packet is alive or counted destroyed (217 placed)
+PASS no packet is past a hard surface
+FAIL sand works down: sand's mean height 2.13, water's 0.89
+PASS the momentum books close (drift at most 0.0115, of 16429 through them)
+phase     0  placed 0 · packets 217 · destroyed 0 · past 0 · height 2.05 · down 87 · fastest 0 · momentum 0 · absorbed 0 · drift 0 · cancelled 0 · overlap 0 · spacing 0.55 · sand 0 · under 0 · water 2.05
+phase    20  placed 0 · packets 217 · destroyed 0 · past 0 · height 1.35 · down 113 · fastest 0.86 · momentum -3.57 · absorbed 407.25 · drift 0.00 · cancelled 8.89 · overlap 0.15 · spacing 0.49 · sand 0 · under 0 · water 1.35
+phase    40  placed 7 · packets 224 · destroyed 0 · past 0 · height 1.61 · down 116 · fastest 8.20 · momentum -7.02 · absorbed 983.85 · drift 0.00 · cancelled 18.89 · overlap 0.15 · spacing 0.49 · sand 6.73 · under 0 · water 1.44
+phase    60  placed 13 · packets 230 · destroyed 0 · past 0 · height 1.82 · down 122 · fastest 8.26 · momentum -3.45 · absorbed 1778.29 · drift 0.00 · cancelled 19.21 · overlap 0.26 · spacing 0.48 · sand 4.64 · under 0 · water 1.65
+phase   100  placed 27 · packets 244 · destroyed 0 · past 0 · height 1.68 · down 140 · fastest 9.90 · momentum -16.29 · absorbed 3460.14 · drift 0.01 · cancelled 20.58 · overlap 0.37 · spacing 0.46 · sand 3.61 · under 0.11 · water 1.44
+phase   160  placed 47 · packets 264 · destroyed 0 · past 0 · height 1.54 · down 151 · fastest 8.20 · momentum -15.61 · absorbed 6060.04 · drift 0.01 · cancelled 21.09 · overlap 0.47 · spacing 0.41 · sand 3.06 · under 0.13 · water 1.21
+phase   260  placed 60 · packets 277 · destroyed 0 · past 0 · height 1.27 · down 163 · fastest 1.07 · momentum -13.57 · absorbed 10169.49 · drift 0.01 · cancelled 12.96 · overlap 0.53 · spacing 0.38 · sand 2.26 · under 0.10 · water 0.99
+phase   340  placed 60 · packets 277 · destroyed 0 · past 0 · height 1.21 · down 165 · fastest 0.99 · momentum -15.79 · absorbed 12943.62 · drift 0.01 · cancelled 12.44 · overlap 0.58 · spacing 0.35 · sand 2.20 · under 0.10 · water 0.94
+phase   440  placed 60 · packets 277 · destroyed 0 · past 0 · height 1.16 · down 170 · fastest 1.12 · momentum -14.33 · absorbed 16428.62 · drift 0.01 · cancelled 13.11 · overlap 0.62 · spacing 0.34 · sand 2.13 · under 0.08 · water 0.89

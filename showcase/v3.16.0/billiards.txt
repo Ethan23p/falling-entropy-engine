@@ -1,0 +1,19 @@
+Billiards: forty water packets flying about a box in their own directions, no gravity and no losses (no drag, burn, turning cost or scatter): billiard balls in space.
+16×10 cells · gravity 0 · capacity 32 · burn 0.1
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: pure redirection: packets bounce off each other and the walls and keep moving
+expect: the motion (kinetic energy) holds steady and no momentum cancels
+PASS every packet is alive or counted destroyed (40 placed)
+PASS no packet is past a hard surface
+PASS the motion holds: 5.313 at the start, 5.313 at the end
+PASS no momentum cancels (at most 0.0000 in a phase)
+PASS the momentum books close (drift at most 0.0000, of 923 through them)
+phase     0  placed 0 · packets 40 · destroyed 0 · past 0 · height 3.79 · down 8 · fastest 0.68 · momentum -2.74 · absorbed 0 · drift 0 · cancelled 0 · overlap 0 · spacing 1.50 · motion 5.31
+phase     5  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.09 · down 9 · fastest 0.84 · momentum -3.42 · absorbed 8.21 · drift 0.00 · cancelled 0 · overlap 0 · spacing 0.95 · motion 5.31
+phase    10  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.33 · down 8 · fastest 0.84 · momentum -3.27 · absorbed 20.53 · drift 0.00 · cancelled 0 · overlap 0 · spacing 0.94 · motion 5.31
+phase    20  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.40 · down 6 · fastest 0.84 · momentum 1.69 · absorbed 42.30 · drift 0.00 · cancelled 0 · overlap 0 · spacing 1.00 · motion 5.31
+phase    40  placed 0 · packets 40 · destroyed 0 · past 0 · height 3.29 · down 12 · fastest 0.99 · momentum 3.06 · absorbed 84.78 · drift 0.00 · cancelled 0 · overlap 0.06 · spacing 0.94 · motion 5.31
+phase    80  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.08 · down 11 · fastest 1.12 · momentum -0.69 · absorbed 165.52 · drift 0.00 · cancelled 0 · overlap 0 · spacing 1.11 · motion 5.31
+phase   160  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.20 · down 9 · fastest 1.08 · momentum 1.88 · absorbed 337.47 · drift 0.00 · cancelled 0 · overlap 0 · spacing 1.04 · motion 5.31
+phase   320  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.05 · down 8 · fastest 1.02 · momentum -3.84 · absorbed 669.13 · drift 0.00 · cancelled 0 · overlap 0 · spacing 1.04 · motion 5.31
+phase   440  placed 0 · packets 40 · destroyed 0 · past 0 · height 4.28 · down 7 · fastest 1.22 · momentum 0.61 · absorbed 922.76 · drift 0.00 · cancelled 0 · overlap 0.06 · spacing 0.92 · motion 5.31

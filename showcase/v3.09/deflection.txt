@@ -1,0 +1,22 @@
+Deflection: sand packets at rest a little above the floor, each launched by a godlike impulse toward the floor at a different angle (0 to 88 degrees from straight down).
+30×12 cells · gravity 0.12 · capacity 32 · bounciness 1 / mass
+panels: cells · motion (black at rest to white at max speed) · exposure
+expect: each packet leaves the floor at the angle it arrived at (steeper by its bounciness, 1 / mass)
+expect: along the surface, velocity is kept
+expect: no packet crosses a boundary; the energy lost goes to the floor's cells
+PASS every packet is alive or counted destroyed (7 placed)
+PASS no packet is past a hard surface
+PASS launched  0.0°: arrives  0.0°, leaves 0.0° (expected 0.0°)
+PASS launched 20.0°: arrives 17.4°, leaves 40.9° (expected 40.9°)
+PASS launched 40.0°: arrives 31.1°, leaves 59.2° (expected 59.2°)
+PASS launched 55.0°: arrives 43.2°, leaves 70.7° (expected 70.7°)
+PASS launched 70.0°: arrives 49.9°, leaves 75.3° (expected 75.3°)
+PASS launched 80.0°: arrives 51.8°, leaves 76.5° (expected 76.5°)
+PASS launched 88.0°: arrives 57.6°, leaves 80.5° (expected 80.5°)
+phase     0  packets 7 · destroyed 0 · past 0 · height 1.20 · floor 0 · fastest 0.80 · kinetic 4.48 · energy 0
+phase     1  packets 7 · destroyed 0 · past 0 · height 0.64 · floor 3 · fastest 0.92 · kinetic 5.32 · energy 0
+phase     2  packets 7 · destroyed 0 · past 0 · height 0.35 · floor 3 · fastest 1.00 · kinetic 4.50 · energy 1.20
+phase     3  packets 7 · destroyed 0 · past 0 · height 0.27 · floor 5 · fastest 0.98 · kinetic 3.63 · energy 2.12
+phase     5  packets 7 · destroyed 0 · past 0 · height 0.27 · floor 5 · fastest 0.81 · kinetic 2.66 · energy 2.90
+phase     8  packets 7 · destroyed 0 · past 0 · height -0.28 · floor 7 · fastest 0.83 · kinetic 3.28 · energy 2.90
+phase    14  packets 7 · destroyed 0 · past 0 · height -0.50 · floor 7 · fastest 0.81 · kinetic 2.68 · energy 3.60
