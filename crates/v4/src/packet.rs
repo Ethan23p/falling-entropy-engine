@@ -45,6 +45,8 @@ pub struct Packet {
     /// How many others in its cell are the same in every way that counts: what the cell tells two such
     /// packets apart by, so that they never do the same.
     pub twin: u32,
+    /// Its cell's tag: for how many phases on end it has been unwanted where it is. The more, the sooner it is out.
+    pub score: u32,
     /// For telling packets apart, nothing else.
     pub colour: u32,
 }
@@ -65,6 +67,7 @@ impl Packet {
             outcome,
             phase: 0,
             twin: 0,
+            score: 0,
             colour,
         }
     }
@@ -126,6 +129,14 @@ impl Packet {
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let path = self.path(feedback, constants);
+        // Taking the way out that its cell gives it is an exchange with that cell, as if it had run into something: all
+        // it has now goes that way, less the tax on the change.
+        let mut turning = Turned::default();
+        if path.eased {
+            let way = ((path.picked - self.position) * self.mass - self.impulse * 0.5).unit();
+            let by = way * self.momentum.length() - self.momentum;
+            turning = next.turn(by, 0.0, constants.friction_on(self.mass) * 0.5 * by.dot(by) / self.mass);
+        }
         next.position = path.to;
         let covered = next.position - self.position;
 
@@ -135,7 +146,7 @@ impl Packet {
         let mut entered = self.impulse.dot(covered).max(-next.held());
         let against = covered * -(constants.drag_on(self.mass) * self.mass);
         let by = self.impulse + against;
-        let (moving, turning) = if constants.standing {
+        let (moving, tugged) = if constants.standing {
             // As far as it meant to go down and was refused, it is granted what it takes to push down with as much as
             // one grant gives from a standstill. More than that never builds up, so it has nothing to hop with.
             let meant = path.picked - self.position;
@@ -151,7 +162,7 @@ impl Packet {
             let (given, turning) = next.push(by, covered);
             (entered - given, turning)
         };
-        let mut turning = turning;
+        turning += tugged;
         let arrived = next.momentum;
 
         // Whatever bounced off the field it was part of, a phase ago, as that field's cell shared it. It was taxed
@@ -290,6 +301,7 @@ impl Packet {
             }
         }
         next.intention = next.cone_with(next.impulse, constants).0;
+        next.score = if masks.iter().any(|m| m.way_out.is_some()) { self.score + 1 } else { 0 };
         next.phase += 1;
         next
     }
