@@ -131,6 +131,8 @@ struct Moving {
     arrived: Pos,
     pushed: Pos,
     dropped: f32,
+    /// How much of its way down it was refused, from 0 to 1.
+    refused: f32,
 }
 
 impl Moving {
@@ -148,6 +150,7 @@ impl Moving {
             arrived: Pos::default(),
             pushed: Pos::default(),
             dropped: 0.0,
+            refused: 0.0,
         }
     }
 
@@ -178,8 +181,11 @@ impl Moving {
         let meant = path.picked - self.was.position;
         let down = meant.dot(impulse) > 0.0;
         let refused = if down { 1.0 - covered.dot(meant) / meant.dot(meant) } else { 0.0 };
-        let push = refused.clamp(0.0, 1.0) * 0.5 * impulse.dot(impulse) / mass;
-        let held_up = (push - self.now.held() - moved).max(0.0);
+        let turned = self.now.momentum + impulse;
+        self.refused = refused.clamp(0.0, 1.0);
+        let push = self.refused * 0.5 * turned.dot(turned).min(impulse.dot(impulse)) / mass;
+        let falling = self.now.momentum.dot(impulse) > 0.0;
+        let held_up = if falling { 0.0 } else { (push - self.now.held() - moved).max(0.0) };
         self.entered += gives + held_up;
         self.drag = gives - moved;
         self.turning += self.now.turn(by, moved + held_up, 0.0);
@@ -218,8 +224,16 @@ impl Moving {
                     going += share / all * body.momentum.dot(toward) / body.mass;
                 }
             }
-            let heading = (self.now.momentum.dot(toward) / self.now.mass - going.max(0.0)).max(0.0);
-            let push = toward * (heading * -2.0 / (1.0 / self.now.mass + budges));
+            // What holds it up turns the tug of gravity in what heads into it right back: that tug goes on down as weight
+            // (`lean_on`). Only what heads in beyond that pushes on the field, which budges. A field already moving
+            // out of the way holds nothing up.
+            let heading = (self.now.momentum.dot(toward) / self.now.mass).max(0.0);
+            let tug =
+                if going > 0.0 { 0.0 } else { self.refused * mask.impulse().dot(toward).max(0.0) / self.now.mass };
+            let tug = heading.min(tug);
+            let beyond = (heading - tug - going.max(0.0)).max(0.0);
+            let given = toward * (beyond * -2.0 / (1.0 / self.now.mass + budges));
+            let push = given - toward * (2.0 * tug * self.now.mass);
             let swing = (self.now.momentum + push * 0.5) * (1.0 / self.now.mass);
             let fields: f32 = stopped.iter().zip(&shares).filter(|(c, _)| mask.body(c).is_some()).map(|(_, s)| s).sum();
             // The tax on the exchange, once, as the momentum crosses between the two: what goes over and what comes
@@ -237,7 +251,7 @@ impl Moving {
                     let energy = handed * share / fields;
                     let bounce =
                         self.now.bounces.iter_mut().find(|b| b.off == off).expect("only its locale answers a packet");
-                    bounce.left = bounce.left + Impact { push: push * (-share / all), energy, weight: Pos::default() };
+                    bounce.left = bounce.left + Impact { push: given * (-share / all), energy, weight: Pos::default() };
                 }
             }
             self.exchanged -= handed;

@@ -520,7 +520,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Rest,
                 "how three come to rest",
-                "Three packets, the top one moving down a little faster. It lands, its push goes down to the floor and comes back up weaker, and they come to rest. The arrows are the weight each one leaves with what holds it up: its own, and what rests on it. At rest they come and go, because each one is pushed down and back up. While they fall, watch the middle one: it hangs in place for a moment as the top one comes near.",
+                "Three packets, the top one moving down a little faster. It lands, its push goes down to the floor and comes back up weaker, and they come to rest. The arrows are the weight each one leaves with what holds it up: its own, and what rests on it. At rest nothing travels, and the floor carries all three. While they fall, watch the middle one: it hangs in place for a moment as the top one comes near.",
                 &[
                     d(Set::Others, "mass of each", MASSES, 4),
                     d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
@@ -545,7 +545,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Resting,
                 "at rest, close up",
-                "A packet at rest, a phase at a time, drawn 400 times as far as it moves. Gravity turns it down (blue) and it means to go down. The floor is in the way and pushes it back up (red). It converts that into a change of velocity and a hair of movement, and then gravity turns it down again.",
+                "A packet at rest, a phase at a time. Gravity turns it down (blue) and it means to go down. The floor is in the way and pushes it back up (red). All of that is change in velocity. None of it is travel, and that is rest.",
                 FALLS,
             ),
             v(
@@ -733,7 +733,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 ToRest,
                 "coming to rest",
-                "Every bounce leaves its cone shorter, and the close-up zooms in to follow. At rest its cone is tiny. Gravity turns it down, but the mask ends right there, so it is pushed back up by a hair, again and again.",
+                "Every bounce leaves its cone shorter, and the close-up zooms in to follow. At rest its cone is tiny. Gravity turns it down, but the mask ends right there, so it is turned back up again. It goes neither up nor down, and that is rest.",
                 RESTS,
             ),
             v(
@@ -1671,14 +1671,13 @@ mod tests {
         let stage = build(Item::Floorless, &opening(Item::Floorless));
         let y = |k: usize| stage.panes[0].frames[k].packets().next().unwrap().position.y;
         // Its own density adds to the floor's, so it rests that much above it.
-        // At rest it is pushed down and back up, by a hair.
-        assert!((GOES - 60..=GOES).all(|k| (y(k) - y(GOES)).abs() < 2e-3) && y(GOES) > 2.1, "{}", y(GOES));
-        assert!((GOES + 2..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
+        assert!((GOES - 60..=GOES).all(|k| (y(k) - y(GOES)).abs() < 1e-3) && y(GOES) > 2.1, "{}", y(GOES));
+        assert!((GOES..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
     }
 
-    /// At rest it goes down and is pushed back up, over and over, and hardly moves.
+    /// At rest it is turned down and back up, over and over, and doesn't travel.
     #[test]
-    fn exhibits_a_packet_at_rest_goes_down_and_is_pushed_up_over_and_over() {
+    fn exhibits_a_packet_at_rest_is_turned_down_and_up_and_goes_nowhere() {
         for mass in 0..5 {
             let mut picks = opening(Item::Resting);
             picks[0] = mass;
@@ -1687,7 +1686,7 @@ mod tests {
             // Going down when it meets the floor, and up when it leaves.
             let turned = seen.iter().filter(|p| p.outcome.arrived.y > 0.0 && p.momentum.y < 0.0).count();
             assert!(turned * 3 >= seen.len(), "pushed back up {turned} times");
-            assert!(seen.iter().all(|p| (p.position.y - seen[0].position.y).abs() < 0.002));
+            assert!(seen.iter().all(|p| p.position.y == seen[0].position.y));
         }
     }
 
