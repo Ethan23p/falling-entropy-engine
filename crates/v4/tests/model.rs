@@ -333,18 +333,25 @@ fn momentum_turning_around_pays_for_the_whole_swing() {
     assert!((bounce.momentum.x - 0.12).abs() < 1e-5, "{bounce:?}");
 }
 
-/// Gravity is a constant force, at rest too: it pushes the packet down, what holds it up pushes it back up, and what it
-/// has never comes to more than one of those pushes.
+/// Rest is when the forces on a packet result in no travel (Ethan). Gravity is a constant force: every phase it turns the
+/// packet down, what holds it up turns it back up, and that is a change in velocity and nothing else.
 #[test]
-fn momentum_rest_is_one_push_down_and_one_back_up() {
+fn momentum_rest_is_no_travel() {
+    let path = alone(straight(Physics::of(Space::column(7))), packet(2.0, 0.0, 0.0, 0.0, 0.0), 1500);
+    for p in &path[600..] {
+        assert_eq!(p.outcome.covered, Pos::default(), "{p:?}");
+        assert!(p.intention.y > p.position.y, "it means to go down all the same: {p:?}");
+        assert!(p.outcome.arrived.y > 0.0 && p.momentum.y < 0.0, "turned down, and back up: {p:?}");
+        assert!((p.outcome.bears.y / tug(p).y - 1.0).abs() < 1e-3, "what holds it up bears its weight: {p:?}");
+    }
+}
+
+/// With chance in where it goes, the way it picks at rest is a hair off to a side now and then, never up or down.
+#[test]
+fn momentum_rest_with_chance_goes_neither_up_nor_down() {
     let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 1500);
-    let late = &path[450..];
-    assert!(late.iter().all(|p| p.held() < one_push(p)), "never more than one push");
-    let off = |p: &Packet| p.position - late[0].position;
-    let most = late.iter().map(off).fold(Pos::default(), |a, o| Pos::new(a.x.max(o.x.abs()), a.y.max(o.y.abs())));
-    assert!(most.x < 0.02 && most.y < 0.002, "and it stays where it is: {most:?}");
-    let refused = late.iter().filter(|p| p.outcome.arrived.y > 0.0 && p.momentum.y < 0.0).count();
-    assert!(refused * 3 > late.len(), "again and again: {refused} of {}", late.len());
+    let most = path[600..].iter().map(|p| p.outcome.covered.x.abs()).fold(0.0, f32::max);
+    assert!(path[600..].iter().all(|p| p.outcome.covered.y == 0.0) && most < 3e-4, "{most}");
 }
 
 /// Rest is the same for a packet held up by others' fields as for one on the floor: it stays in place, with a few pushes
@@ -361,8 +368,8 @@ fn momentum_rest_comes_to_every_packet_of_a_pool() {
             }
             for p in u.packets().filter(|_| phase > 1140) {
                 let moved = from.iter().map(|q| q.distance(p.position)).fold(f32::MAX, f32::min);
-                assert!(moved < 0.1, "still moving in phase {phase}: {p:?}");
-                assert!(p.momentum.length() < 6.0 * tug(&p).length(), "{p:?}");
+                assert!(moved < 0.01, "still moving in phase {phase}: {p:?}");
+                assert!(p.momentum.length() < 2.0 * tug(&p).length(), "{p:?}");
             }
         });
     }
@@ -374,13 +381,12 @@ fn momentum_rest_still_means_to_go_down_and_falls_without_the_boundary() {
     for contentment in [0.0, 0.0005] {
         let column = |rows| Physics::of(Space::column(rows)).with(|c| c.contentment = contentment);
         let rested = alone(column(3), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
-        let down = rested[400..].iter().filter(|p| p.intention.y > p.position.y).count();
-        assert!(down > 26, "it means to go down again and again: {down} of 80");
+        assert!(rested[400..].iter().all(|p| p.intention.y > p.position.y), "it means to go down");
         // The same packet, just as it rests, where the column goes on below it.
         let resting = *rested.last().unwrap();
         let fall = alone(column(7), Packet { phase: 0, ..resting }, 30);
-        assert!(fall[2].position.y > resting.position.y, "at once: {:?}", fall[2]);
-        assert!(fall[1..].windows(2).all(|w| w[1].position.y > w[0].position.y), "and all the way");
+        assert!(fall[0].position.y > resting.position.y, "at once: {:?}", fall[0]);
+        assert!(fall.windows(2).all(|w| w[1].position.y > w[0].position.y), "and all the way");
         assert!(fall[29].position.y - resting.position.y > 1.0, "{:?}", fall[29]);
     }
 }
@@ -1310,9 +1316,9 @@ fn column_three_come_to_rest_in_order_and_stay() {
         assert!(at[0].position.y > at[1].position.y && at[1].position.y > at[2].position.y, "{at:?}");
     }
     for (before, after) in all[600].iter().zip(&all[1199]) {
-        // Each stays in its place, still pushing down and being pushed back up, the lowest under all three.
-        assert!(before.position.distance(after.position) < 0.03, "{before:?} to {after:?}");
-        assert!(after.momentum.length() < 5.0 * tug(after).length(), "{after:?}");
+        assert!(before.position.distance(after.position) < 1e-6, "{before:?} to {after:?}");
+        assert_eq!(after.outcome.covered, Pos::default(), "no travel: {after:?}");
+        assert!(after.held() < one_push(after), "{after:?}");
     }
 }
 
@@ -1333,17 +1339,11 @@ fn column_a_landing_goes_down_to_the_floor_and_comes_back_weaker() {
 
 #[test]
 fn column_at_rest_the_floor_bears_the_weight_of_all_three() {
-    let mut u = column_of_three();
-    (0..600).for_each(|_| u.advance());
-    // What each leaves with others' fields is borne by them in turn. The rest is on the floor. A packet at rest leans on
-    // what holds it up in one phase and not in the next, so this is over many.
-    let on = |p: &Packet| p.bounces.iter().map(|b| b.left.weight.y).sum::<f32>();
-    let mut floor = 0.0;
-    for _ in 0..1200 {
-        u.advance();
-        floor += u.packets().map(|p| (p.outcome.bears.y - on(&p)) / tug(&p).y).sum::<f32>() / 1200.0;
+    for at in &three_in_a_column(1200)[600..] {
+        let [bottom, middle, top] = at.each_ref().map(|p| p.outcome.bears.y / tug(p).y);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(top, 1.0) && near(middle, 2.0) && near(bottom, 3.0), "{top}, {middle}, {bottom}");
     }
-    assert!((floor - 3.0).abs() < 0.15, "{floor}");
 }
 
 /// Not so yet. With one close above it, the middle packet meets both their densities at once, and the
@@ -1387,7 +1387,7 @@ fn standing_a_column_falls_by_moving_and_rests_by_changing_velocity() {
     assert!(movement > 0.8, "falling, {movement} of it is movement");
     over(1000);
     let (movement, change, burned) = over(300);
-    assert!(movement < 0.2 && change > 0.5, "at rest, {movement} is movement and {change} change in velocity");
+    assert!(movement == 0.0 && change > 0.3, "at rest, {movement} is movement and {change} change in velocity");
     assert!(burned > 0.6 && burned <= 1.01, "at rest, {burned} of what gravity grants burns");
 }
 
