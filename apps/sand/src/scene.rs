@@ -82,7 +82,7 @@ pub fn physics(columns: usize, rows: usize) -> Physics {
     Physics::new(columns, rows).with(|c| {
         c.transfer = true;
         (c.dense, c.drag, c.friction, c.mass_effect) = (3.0, 0.0002, 0.006, 2.0);
-        (c.easing, c.standing) = (1.0, true);
+        (c.easing, c.standing) = (4.0, true);
     })
 }
 
@@ -807,11 +807,11 @@ impl Run {
         self.lately.clear();
     }
 
-    /// How far over too dense it is where a packet is, by the others, as a share of that: the average of all of them.
+    /// How far over too dense it is where a packet is, as a share of that: the average of all of them.
     fn squeezed(&self) -> f32 {
         let map = self.universe.map();
         let dense = self.universe.physics.constants.dense;
-        let over = |p: &Packet| (map.density_met(p, p.position) / dense - 1.0).max(0.0);
+        let over = |p: &Packet| (map.local_density(p.position) / dense - 1.0).max(0.0);
         map.packets().map(over).sum::<f32>() / map.packets().count().max(1) as f32
     }
 

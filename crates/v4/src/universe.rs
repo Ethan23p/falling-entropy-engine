@@ -281,8 +281,7 @@ impl Universe {
         space.locale(p).into_iter().map(at).sum::<f32>() / 3.0
     }
 
-    /// How saturated `p` is, by every field that meets there: no packet gets farther in where this is over 1. A packet
-    /// meets a little less, since its own mass doesn't count.
+    /// How saturated `p` is, by every field that meets there: no packet gets farther in where this is over 1.
     pub fn saturation(&self, p: Pos) -> f32 {
         let space = &self.physics.space;
         let i = space.region(p);

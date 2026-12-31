@@ -120,11 +120,11 @@ const ALL: &[(&str, &str, Change)] = &[
     }),
     // The simulation.
     (
-        "Sim: Heavy sinks into light (v4.48)",
+        "Sim: Heavy sinks into light (v4.55)",
         "Low costs, so most energy becomes movement. Try it with Heavy into a pool.",
         |c| {
             // The low costs that the zoo's heavy pour opens on: most energy goes into movement.
-            (c.constants.friction, c.constants.drag, c.constants.dense) = (0.003, 0.0001, 0.5);
+            (c.constants.friction, c.constants.drag, c.constants.dense) = (0.003, 0.0001, 5.0 / 3.0);
         },
     ),
     ("Sim: Heavier thud (v4.47)", "Exchanges cost more, so heavy packets land hard and stay on top of a pool.", |c| {
@@ -147,17 +147,14 @@ const ALL: &[(&str, &str, Change)] = &[
         "Packets bounce off density even inside a full cell, and no cell tells one to move. Good to compare with.",
         |c| c.constants.easing = 0.0,
     ),
-    (
-        "Sim: Shallow cells (v4.48)",
-        "Cells hold a third as much, so piles are taller and collisions more common.",
-        |c| c.constants.dense = 1.0,
-    ),
+    ("Sim: Shallow cells (v4.55)", "Cells hold about half as much, just room for one violet. Piles are taller.", |c| {
+        c.constants.dense = 5.0 / 3.0
+    }),
     (
         "Sim: No grant at rest (v4.53)",
         "Gravity gives nothing to a packet that is held up. Pools come to rest completely, and stay there.",
         |c| c.constants.standing = false,
     ),
-    ("Sim: Airy piles (v4.33)", "Less mass fits in a cell, so piles are tall.", |c| c.constants.dense = 0.4),
     ("Sim: Exact test constants (v4.33)", "What the exact tests of the model run on: high costs, firm fields.", |c| {
         c.constants = v4::Physics::new(3, 3).constants
     }),

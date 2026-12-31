@@ -192,8 +192,9 @@ pub struct Constants {
     /// The gravity field's one value: the momentum it grants a packet each phase, downward,
     /// per unit of its mass.
     pub gravity: f32,
-    /// How dense is too dense: the local density of the others at which their gradient saturates, so that no
-    /// packet can go farther in, whatever its mass. One packet of mass 1 makes that much 0.4 from itself.
+    /// How dense is too dense: the local density at which its gradient saturates, so that no packet can go farther
+    /// in, whatever its mass. A packet's own mass counts like any other: by itself it makes a third of it where it
+    /// is, so under that even one alone is somewhere too dense.
     pub dense: f32,
     /// Overall resistance, all of it: how much of drag and friction applies. At 0 nothing burns.
     pub burn: f32,
@@ -262,7 +263,7 @@ impl Physics {
     pub fn of(space: Space) -> Physics {
         let constants = Constants {
             gravity: 0.0033,
-            dense: 0.2,
+            dense: 3.0,
             burn: 1.0,
             drag: 0.005,
             friction: 0.16,

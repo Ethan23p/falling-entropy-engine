@@ -36,7 +36,7 @@ pub struct Mask {
     pub solids: Arc<[Solid]>,
     /// The slate in its region and its neighbours', to a packet it caches.
     pub slate: Arc<[Pos]>,
-    /// Its density field, with the packet's own mass left out.
+    /// Its density field, as it is: with the packet in it, if it is one of its own.
     pub density: Field,
     /// The impulses its fields lay over the mask, each a plain linear gradient: a place farther along one
     /// costs less to go to, and is likelier.
@@ -214,7 +214,7 @@ impl<'a> Region<'a> {
         let limit = self.here.max(1.0) + HAIR;
         if !self.plain {
             let leg = Packet { intention: p + way * far, ..self.packet };
-            let along = |met: Vec<Constraint>| met.first().map_or(1.0, |c| c.along);
+            let along = |met: Vec<Constraint>| met.iter().map(|c| c.along).fold(1.0, f32::min);
             let solid = along(end_of(&leg, &self.solid, 0.0));
             let shares = [&self.fields[..], &self.solid].concat();
             return p + way * (far * solid.min(along(first_over(&shares, &leg, limit))));
@@ -332,13 +332,13 @@ impl Packet {
     /// The masks its cells give it, laid over one another, for looking at them the way it does.
     pub fn laid<'a>(&self, feedback: &'a [Feedback], constants: &Constants) -> Laid<'a> {
         let masks = masks(feedback);
-        Laid { packet: *self, cells: masks.iter().map(|m| m.by).collect(), shares: shares(&masks, constants) }
+        let cells = masks.iter().map(|m| m.by).collect();
+        Laid { packet: *self, cells, shares: shares(&masks, constants) }
     }
 
     /// The hard constraints on the way to the likeliest place in its cone.
     pub fn stopped_by(&self, feedback: &[Feedback], constants: &Constants) -> Vec<Constraint> {
-        let masks = masks(feedback);
-        end_of(self, &shares(&masks, constants), 0.0)
+        end_of(self, &self.laid(feedback, constants).shares, 0.0)
     }
 
     /// Picks where to go by chance, out of its cone with everything its cells lay over it. With no
@@ -384,15 +384,14 @@ impl Packet {
     /// Where it goes this phase. What it picks may be past where the masks end: it goes as far as they do,
     /// and on along what stops it, until something else is in the way, if it can afford to.
     pub fn path(&self, feedback: &[Feedback], constants: &Constants) -> Path {
-        let masks = masks(feedback);
         if let Some(region) = self.region(feedback, constants) {
             let picked = region.pick();
             return Path { picked, to: picked, eased: true, ..Path::default() };
         }
-        let shares = shares(&masks, constants);
-        let picked = self.pick(&shares, constants);
+        let laid = self.laid(feedback, constants);
+        let picked = self.pick(&laid.shares, constants);
         let leg = Packet { intention: picked, ..*self };
-        let stopped = end_of(&leg, &shares, 0.0);
+        let stopped = end_of(&leg, &laid.shares, 0.0);
         let Some(from) = stopped.first().map(|c| c.point) else {
             return Path { picked, to: picked, ..Path::default() };
         };
@@ -404,7 +403,12 @@ impl Packet {
         let along = ways.max_by(|a, b| a.length().total_cmp(&b.length())).and_then(|way| {
             let leg = Packet { position: from, intention: from + way, ..*self };
             // Only what the movement heads into can stop it, not what it is moving along.
-            let then = end_of(&leg, &shares, 1e-3);
+            let mut then = end_of(&leg, &laid.shares, 1e-3);
+            // It is up against what stopped it, which takes any push back into it: what is left goes along that.
+            for c in &mut then {
+                let along = |toward: Pos, by: &Constraint| toward - by.toward * toward.dot(by.toward).min(0.0);
+                c.toward = stopped.iter().fold(c.toward, along).unit();
+            }
             let to = then.first().map_or(leg.intention, |c| c.point);
             self.affords(to - self.position, self.impulse, constants).then_some((to, then))
         });

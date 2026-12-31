@@ -78,15 +78,6 @@ impl Field {
         Field { kind: Kind::Density, mode: Mode::Radial, value, slope: value, rises: Pos::default(), origin }
     }
 
-    /// A density field that a packet of this mass at `p` is part of, as it is without that packet.
-    pub fn without(self, mass: f32, p: Pos) -> Field {
-        let value = self.value - mass;
-        if value < 1e-3 {
-            return Field { value: 0.0, slope: 0.0, ..self };
-        }
-        Field { value, slope: value, origin: (self.origin * self.value - p * mass) * (1.0 / value), ..self }
-    }
-
     /// A density field with one more packet in it, of this mass at `p`.
     pub fn with(self, mass: f32, p: Pos) -> Field {
         let value = self.value + mass;
