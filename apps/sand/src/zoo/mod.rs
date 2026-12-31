@@ -6,6 +6,7 @@
 //! slider through the phases. Nothing in the viewport is interactive.
 
 mod exhibits;
+mod model;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -20,6 +21,8 @@ use v4::{
 use crate::ledger::Ledger;
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE, hex_fill, hex_outline};
 use crate::view::Rect;
+use model::MODEL;
+
 use exhibits::{
     Exhibit, Item, LAYER_NAMES, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view, was_poured,
 };
@@ -61,7 +64,7 @@ fn layers(item: Item) -> Layers {
         Regions | IntoPool | Momentum | Resting | LedgerOne | LedgerThree | LedgerPool | Floorless | Slant => {
             Layers { held: true, ..PLAIN }
         }
-        Tossed | OntoTwo | Beside | ToRest | Mask => PLAIN,
+        Tossed | OntoTwo | Beside | ToRest | Mask | OneMask | OneCone | OneMove => PLAIN,
         _ => Layers { held: true, fields: true, ..PLAIN },
     }
 }
@@ -169,7 +172,7 @@ struct Shown {
 
 impl Default for Zoo {
     fn default() -> Self {
-        let (selected, picks) = (Item::Pool, HashMap::new());
+        let (selected, picks) = (Item::OneMask, HashMap::new());
         let stage = build(selected, &opening(selected));
         Zoo {
             selected,
@@ -184,7 +187,7 @@ impl Default for Zoo {
             menu: Scroll::default(),
             details: Scroll::default(),
             drag: None,
-            reveal: false,
+            reveal: true,
         }
     }
 }
@@ -280,7 +283,7 @@ impl Zoo {
                 Rect::new(panel.min + Vec2::new(0.0, body.y), Vec2::new(body.x, slider_h)),
             )
         } else {
-            let h = body.y * 0.46;
+            let h = body.y * 0.56;
             (
                 Rect::new(panel.min, Vec2::new(body.x, h)),
                 Rect::new(panel.min + Vec2::new(0.0, h), Vec2::new(body.x, body.y - h)),
@@ -318,7 +321,7 @@ impl Zoo {
         if std::mem::take(&mut self.reveal) {
             let rows = menu_rows();
             let on = exhibit(self.selected).name;
-            let row = rows.iter().position(|r| matches!(r, Row::Exhibit(e) if e.name == on)).unwrap_or(0);
+            let row = rows.iter().position(|r| r.2.is_some_and(|item| exhibit(item).name == on)).unwrap_or(0);
             let room = (rows.len() as f32 * a.size * ROW + a.size * 0.8 - a.menu.size.y).max(0.0);
             self.menu.at = (row as f32 * a.size * ROW - a.menu.size.y * 0.4).clamp(0.0, room);
         }
@@ -404,7 +407,10 @@ impl Zoo {
             Item::Modes => self.draw_modes(shapes, a),
             _ => {
                 for (shown, pane) in self.shown().zip(&self.stage.panes) {
-                    self.draw_universe(shapes, a, &shown);
+                    // These draw all there is to see of it themselves.
+                    if !matches!(self.selected, Item::OneMask | Item::OneCone | Item::OneMove) {
+                        self.draw_universe(shapes, a, &shown);
+                    }
                     self.draw_exhibit(shapes, a, &shown);
                     if !pane.caption.is_empty() {
                         let (least, most) = shown.u.physics.space.extent();
@@ -708,7 +714,7 @@ impl Zoo {
     /// Hands `draw` how dense a place is, as far as anything read to update the outlined packet says: its cell
     /// reads itself and every neighbour. In the three cells whose masks it is given it is just as those tell it.
     /// Farther off, nothing.
-    fn with_known(&self, w: &Shown, draw: impl FnOnce(&dyn Fn(Pos) -> Option<(u32, f32)>)) {
+    fn with_known(&self, w: &Shown, draw: impl FnOnce(&dyn Fn(Pos) -> Option<f32>)) {
         let Some((u, i, spot, n)) = self.sight(w).filter(|_| self.stage.follows) else { return };
         let (p, space) = (u.cells[i].cached[n], &u.physics.space);
         let feedback = u.feedback_for(i, n);
@@ -720,9 +726,9 @@ impl Zoo {
             if !space.holds(c, q) {
                 None
             } else if reads.contains(&c) {
-                Some(shade(laid.saturation(q - spot)))
+                Some(laid.saturation(q - spot))
             } else {
-                next.contains(&c).then(|| shade(u.saturation(q)))
+                next.contains(&c).then(|| u.saturation(q))
             }
         });
     }
@@ -737,7 +743,7 @@ impl Zoo {
                 // No farther than the cells next to its own reach.
                 let keep = |center, size, ink| fresh.push((center, size, ink));
                 self.with_known(w, |known| {
-                    let near = |q: Pos| known(p.position + q);
+                    let near = |q: Pos| known(p.position + q).map(shade);
                     shade_in(a.px(p.position), a.scale, Pos::new(2.1, 2.1), 220.0, near, keep);
                 });
             }
@@ -773,7 +779,11 @@ impl Zoo {
         if !picks {
             return;
         }
-        let path = p.path(&feedback, constants);
+        self.draw_way(shapes, at, scale, &p, &p.path(&feedback, constants), size);
+    }
+
+    /// Where a packet picked to go, what it runs into on the way, and where it gets to.
+    fn draw_way(&self, shapes: &mut Shapes, at: Vec2, scale: f32, p: &Packet, path: &v4::Path, size: f32) {
         let px = |q: Pos| at + Vec2::new(q.x - p.position.x, q.y - p.position.y) * scale;
         let end = path.stopped.first().map(|c| c.point);
         let ink = rgba(INK, 0.95);
@@ -798,7 +808,7 @@ impl Zoo {
         const REACH: f32 = 1.7;
         self.with_known(w, |known| {
             let ink = |q: Pos| {
-                let (color, much) = known(p.position + spot + q)?;
+                let (color, much) = shade(known(p.position + spot + q)?);
                 Some(match first {
                     "cone" => return None,
                     // Fuller the less it costs to go there.
@@ -865,7 +875,7 @@ impl Zoo {
         shapes.clip = Some((r.min, r.max()));
         let reach = half / scale;
         self.with_known(w, |known| {
-            sheet(shapes, at, scale, Pos::new(reach, reach), |q| known(p.position + spot + q));
+            sheet(shapes, at, scale, Pos::new(reach, reach), |q| known(p.position + spot + q).map(shade));
         });
         for c in 0..u.cells.len() {
             let c = u.physics.space.spot(c);
@@ -1256,6 +1266,9 @@ impl Zoo {
                 }
             }
             Mask => self.draw_layers(shapes, a, w),
+            OneMask => self.draw_mask(shapes, a, w),
+            OneCone => self.draw_cones(shapes, a, w),
+            OneMove => self.draw_move(shapes, a, w),
             Tossed | OntoTwo | Beside | ToRest => {
                 self.draw_density(shapes, a, w);
                 // The cells it reads.
@@ -1446,28 +1459,23 @@ impl Zoo {
         let mut hits = self.menu_hits.borrow_mut();
         hits.clear();
         let mut y = m.min.y + size * 0.4 - self.menu.at;
-        for entry in menu_rows() {
+        for (deep, name, item) in menu_rows() {
             let r = Rect::new(Vec2::new(m.min.x + size * 0.4, y), Vec2::new(m.size.x - size * 0.8, row));
             y += row;
             if r.min.y < m.min.y || r.max().y > m.max().y {
                 continue;
             }
-            let e = match entry {
-                Row::Heading(text) => {
-                    label(shapes, Vec2::new(r.min.x + size * 0.3, r.center().y + size * 0.2), size * 0.8, text, MUTED);
-                    continue;
-                }
-                Row::Exhibit(e) => e,
-            };
-            if e.name == exhibit(self.selected).name {
+            if item.is_some_and(|item| exhibit(item).name == exhibit(self.selected).name) {
                 shapes
                     .rounded_rect(r.center(), r.size * Vec2::new(1.0, 0.92), size * 0.4, rgba(SURFACE, 1.0))
                     .outline(size * 0.08, rgba(CELL, 1.0));
             }
-            let left = r.min.x + size * 0.8;
-            let text = fit(shapes, e.name, size, r.max().x - left - size * 0.3);
-            label(shapes, Vec2::new(left, r.center().y), text, e.name, INK);
-            hits.push((r, e.views[0].item));
+            let left = r.min.x + size * (0.5 + INDENT * deep as f32);
+            let text = fit(shapes, name, size, r.max().x - left - size * 0.3);
+            // What opens a picture stands out from what is only on the list.
+            let ink = if item.is_some() { INK } else { overlay::mix(MUTED, INK, 0.25) };
+            label(shapes, Vec2::new(left, r.center().y), text, name, ink);
+            hits.extend(item.map(|item| (r, item)));
         }
         self.menu.content.set(y + self.menu.at - m.min.y + size * 0.4);
         scroll_bar(shapes, m, &self.menu, size);
@@ -1573,7 +1581,7 @@ impl Zoo {
     fn draw_slider(&self, shapes: &mut Shapes, a: &Areas) {
         let n = self.stage.notches.len();
         if n < 2 {
-            let text = "nothing here changes with the phase";
+            let text = "a still picture";
             let at = Vec2::new(a.slider.min.x + self.slider_width(a) * 0.5, a.slider.center().y);
             shapes.text(at, a.size * 0.85, text, rgba(MUTED, 1.0));
             return;
@@ -1816,6 +1824,7 @@ impl Zoo {
                 };
                 row("my placeholder", text);
             }
+            OneMask | OneCone | OneMove => {}
             Tossed | OntoTwo | Beside | ToRest | Mask => {
                 let Some((u, i, _, n)) = self.sight(w) else { return out };
                 let (q, constants) = (u.cells[i].cached[n], &u.physics.constants);
@@ -1873,23 +1882,23 @@ impl Zoo {
     }
 }
 
-/// A line of the menu.
-enum Row {
-    Heading(&'static str),
-    Exhibit(&'static Exhibit),
-}
+/// A line of the menu: how far in it is, its name, and what it opens, if anything.
+type Row = (usize, &'static str, Option<Item>);
 
-/// How tall a line of the menu is, in text sizes.
+/// How tall a line of the menu is, in text sizes, and how far in each step of the list is.
 const ROW: f32 = 1.75;
+const INDENT: f32 = 0.9;
 
-/// The menu: every exhibit, under its heading.
+/// The menu: the conceptual model, and under it the toy cases.
 fn menu_rows() -> Vec<Row> {
-    let mut rows = Vec::new();
-    for (n, e) in MENU.iter().enumerate() {
-        if n == 0 || MENU[n - 1].heading != e.heading {
-            rows.push(Row::Heading(e.heading));
+    let mut rows = MODEL.to_vec();
+    rows.push((0, "toy cases", None));
+    let toys: Vec<&Exhibit> = MENU.iter().filter(|e| e.heading != exhibits::CONCEPTS).collect();
+    for (n, e) in toys.iter().enumerate() {
+        if n == 0 || toys[n - 1].heading != e.heading {
+            rows.push((1, e.heading, None));
         }
-        rows.push(Row::Exhibit(e));
+        rows.push((2, e.name, Some(e.views[0].item)));
     }
     rows
 }
