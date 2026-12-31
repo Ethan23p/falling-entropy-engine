@@ -46,6 +46,7 @@ pub enum Item {
     Slate,
     Dense,
     Everything,
+    Easing,
     Tossed,
     OntoTwo,
     Beside,
@@ -103,6 +104,9 @@ pub enum Set {
     Standing,
     /// A packet's capacity to turn.
     Turn,
+    /// How strongly an over-dense cell eases its packets out, and how many it keeps.
+    Easing,
+    Favorites,
     /// The mass of the outlined packet, and of the others.
     Mass,
     Others,
@@ -166,6 +170,9 @@ const COUNTS: Dial = d(Set::Counts, "adds up", &[("this phase", 1.0), ("half a s
 const THROWN: &[Dial] = &[COUNTS, mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const FALLS: &[Dial] = &[mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const ALONE: &[Dial] = &[TURN, GRAVITY, DRAG, FRICTION];
+const fn easing(opens: usize) -> Dial {
+    d(Set::Easing, "over-dense cells ease packets out", &[("no", 0.0), ("now and then", 0.3), ("yes", 1.0)], opens)
+}
 const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("stop there", 1.0)], 0);
 const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
 
@@ -241,6 +248,8 @@ impl Picked<'_> {
             set(&mut c.mass_effect, Set::MassEffect);
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
+            set(&mut c.easing, Set::Easing);
+            set(&mut c.favorites, Set::Favorites);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
             c.standing = self.find(Set::Standing).map_or(c.standing, |on| on != 0.0);
         })
@@ -268,6 +277,7 @@ pub const MENU: &[Exhibit] = &[
                 d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
                 TURN,
                 DENSER,
+                easing(0),
                 HALT,
                 TRANSFER,
                 d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
@@ -595,6 +605,23 @@ pub const MENU: &[Exhibit] = &[
                 ],
             ),
         ],
+    ),
+    e(
+        FIELDS,
+        "Over-dense cell",
+        &[v(
+            Easing,
+            "",
+            "Sixteen packets fall as one clump, so the cells they are in are over-dense (outlined in red). Such a cell keeps its favorites near its center of mass. The others it wants out (ringed): the longer one has been unwanted, the brighter its ring and the likelier it goes next. An arrow is the way one takes, always toward less dense. Once a cell is no longer over-dense, it leaves its packets alone.",
+            &[
+                easing(2),
+                d(Set::Favorites, "favorites kept", &[("0", 0.0), ("2", 2.0), ("5", 5.0)], 1),
+                d(Set::Mass, "mass of each", MASSES, 2),
+                LIMIT,
+                GRAVITY,
+                d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),
+            ],
+        )],
     ),
     e(
         FIELDS,
@@ -1278,6 +1305,19 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let mut packets = cluster(&p, middle(&p, 2, 2), on.get(Set::Others));
             packets.push(mark(thrown(on.get(Set::Mass), 0.5, 0.2, 0.026, 0.017)));
             play(p, &packets)
+        }
+        Easing => {
+            let p = on.tune(Physics::new(7, 6)).with(|c| {
+                c.transfer = true;
+                (c.drag, c.friction, c.mass_effect) = (0.0002, 0.006, 2.0);
+            });
+            let c = p.space.spot(middle(&p, 1, 3));
+            let place = |k: usize| {
+                let (far, angle) = (0.4 * ((k as f32 + 0.5) / 16.0).sqrt(), 2.4 * k as f32);
+                packet(on.get(Set::Mass), c.x + far * angle.cos(), c.y + far * angle.sin())
+            };
+            let s = play(p, &(0..16).map(place).collect::<Vec<_>>());
+            Stage { rate: RATE * on.get(Set::Pace), ..s }
         }
         Everything => {
             let mut packets = Vec::new();

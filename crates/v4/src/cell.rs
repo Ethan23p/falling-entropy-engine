@@ -1,5 +1,6 @@
 //! Cells, the environment: what one holds and publishes, and its update.
 
+use crate::cone::WayOut;
 use crate::packet::Locale;
 use crate::{Constants, Field, Impact, Kind, Mask, Packet, Pos, Solid};
 use std::cmp::Ordering;
@@ -285,6 +286,7 @@ impl Cell {
         };
         let all = self.cached.iter().fold(Body::default(), |all, p| all.with(p, 1.0));
         let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().map(move |p| (n, p)));
+        let mut unwanted = self.unwanted(neighbours, constants);
         let answer = |(n, p): (Neighbour, &Packet)| {
             let (passed, own) = (owed(&n, p), n.way == Pos::default());
             if !p.locale.cells().any(|way| way == n.way * -1.0) {
@@ -293,10 +295,47 @@ impl Cell {
             }
             // A packet meets the others in its cell's field, not itself.
             let body = constants.transfer.then(|| if own { all.with(p, -1.0) } else { all });
-            let mask = self.mask(&self.sees(&n, p), own, body);
+            let mut mask = self.mask(&self.sees(&n, p), own, body);
+            if own {
+                let k = unwanted.iter().position(|(q, _)| std::ptr::eq(*q, p));
+                mask.way_out = k.map(|k| self.way_out(neighbours, p, unwanted.swap_remove(k).1));
+            }
             Some(Feedback { by: Pos::default(), from: n.way, packet: *p, mask: Some(mask), passed })
         };
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
+    }
+
+    /// The packets this cell would rather have elsewhere, and how likely each is to take the way out it gives them. That
+    /// is none while the density at its center of mass, by everything it reads, is no more than it should be. Over that
+    /// it keeps a few, those it is the happiest with and then the nearest to its center of mass, by chance where that
+    /// says nothing. It never tries to get denser.
+    fn unwanted(&self, neighbours: &[Neighbour], constants: &Constants) -> Vec<(&Packet, f32)> {
+        if constants.easing <= 0.0 || self.cached.is_empty() {
+            return Vec::new();
+        }
+        let mine = Field::local_density(&self.cached);
+        let around = neighbours.iter().map(|n| n.cell.density().shifted(n.way).at(mine.origin).max(0.0));
+        if (mine.value + around.sum::<f32>()) / 3.0 <= constants.full * constants.dense {
+            return Vec::new();
+        }
+        let mut all: Vec<&Packet> = self.cached.iter().collect();
+        let far = |p: &Packet| p.position.distance(mine.origin);
+        all.sort_by(|a, b| (a.score.cmp(&b.score)).then(far(a).total_cmp(&far(b))).then(a.lot().total_cmp(&b.lot())));
+        let most = all.last().map_or(0, |p| p.score) as f32 + 1.0;
+        let odds = |p: &Packet| (constants.easing * (p.score as f32 + 1.0) / most).min(1.0);
+        all.into_iter().skip(constants.favorites.max(0.0) as usize).map(|p| (p, odds(p))).collect()
+    }
+
+    /// The bias toward somewhere less dense that this cell gives the mask of one of its packets.
+    fn way_out(&self, neighbours: &[Neighbour], packet: &Packet, odds: f32) -> WayOut {
+        // Its mass is where it was in the fields, which are a phase old.
+        let was = packet.position - packet.outcome.covered;
+        let home = self.region(was);
+        let field = |n: Neighbour| {
+            let f = n.cell.density().shifted(n.way);
+            if n.way == home { f.without(packet.mass, was) } else { f }
+        };
+        WayOut { odds, fields: self.and(neighbours).filter(|n| n.cell.density().value > 0.0).map(field).collect() }
     }
 
     /// The mask this cell gives a packet, positioned from here. `own` if it is one of its own packets.
@@ -309,6 +348,7 @@ impl Cell {
             solids: if own { self.solids_near.clone() } else { Arc::default() },
             slate: if own { self.slate_near.clone() } else { Arc::default() },
             density,
+            way_out: None,
             overlays: gravity.map(impulse).collect(),
             body,
         }

@@ -143,6 +143,11 @@ const ALL: &[(&str, &str, Change)] = &[
         c.constants.transfer = false
     }),
     (
+        "Sim: Cells don't ease (v4.52)",
+        "Over-dense cells do nothing about it. Good to compare with: packets come to rest sooner, but more squeezed.",
+        |c| c.constants.easing = 0.0,
+    ),
+    (
         "Sim: Shallow cells (v4.48)",
         "Cells hold a third as much, so piles are taller and collisions more common.",
         |c| c.constants.dense = 1.0,

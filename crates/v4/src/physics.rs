@@ -212,6 +212,14 @@ pub struct Constants {
     /// A packet's capacity to turn: the most its velocity could change by its own choice in a phase, in
     /// cells per phase. At 0 it goes straight ahead or not at all.
     pub turn: f32,
+    /// How strongly an over-dense cell eases its packets out: how likely the one that has been unwanted there the
+    /// longest is to take the way out that the cell's mask gives it, in a phase. At 0 cells don't.
+    pub easing: f32,
+    /// Where a cell counts as over-dense, as a share of `dense`: the density at its center of mass, by everything it
+    /// reads. It eases packets out until it is back under this.
+    pub full: f32,
+    /// How many packets an over-dense cell keeps and leaves alone: the nearest to its center of mass.
+    pub favorites: f32,
     /// How far everything that holds still is blurred, in cells. A static packet of slate makes 1 where it is, a solid
     /// or the play field's edge at its surface, and that falls to 0 this far away. It all adds up, with the packets'
     /// density over `dense`: where that comes to 1, no packet gets any farther in.
@@ -259,6 +267,9 @@ impl Physics {
             mass_effect: 0.0,
             contentment: 0.0,
             turn: 0.02,
+            easing: 0.0,
+            full: 1.0,
+            favorites: 2.0,
             blur: 0.25,
             transfer: false,
             standing: false,

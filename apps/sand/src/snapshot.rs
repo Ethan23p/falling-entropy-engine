@@ -28,7 +28,7 @@ const KEY: &str = "sand-scenes-v4";
 const SPLIT: &str = "\n=== ";
 
 /// The constants a scene keeps, by name.
-fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 8] {
+fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 11] {
     [
         ("gravity", &mut c.gravity),
         ("burn", &mut c.burn),
@@ -37,6 +37,9 @@ fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 8] {
         ("mass_effect", &mut c.mass_effect),
         ("dense", &mut c.dense),
         ("turn", &mut c.turn),
+        ("easing", &mut c.easing),
+        ("full", &mut c.full),
+        ("favorites", &mut c.favorites),
         ("blur", &mut c.blur),
     ]
 }

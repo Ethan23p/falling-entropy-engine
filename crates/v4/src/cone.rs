@@ -7,12 +7,14 @@
 use std::sync::Arc;
 
 use crate::cell::{Constraint, first_met};
-use crate::density::{Share, first_saturated, saturation, shares};
+use crate::density::{Share, first_saturated, saturation, shares, still};
 use crate::packet::FARTHEST;
 use crate::{Body, Constants, Feedback, Field, Impulse, Packet, Pos, Solid};
 
 /// How many places in its cone a packet draws before it takes the likeliest.
 const DRAWS: u32 = 16;
+/// The first number it draws for its way out of an over-dense cell, after all of those.
+const EASED: u32 = 3 * DRAWS;
 
 /// How much less likely a place is by how much more it is too dense.
 const LEAN: f32 = 2.0;
@@ -31,8 +33,20 @@ pub struct Mask {
     /// The impulses its fields lay over the mask, each a plain linear gradient: a place farther along one
     /// costs less to go to, and is likelier.
     pub overlays: Vec<Impulse>,
+    /// If the packet's cell is over-dense and would rather have it elsewhere: the bias it gives its mask.
+    pub way_out: Option<WayOut>,
     /// What its density field stands for, to this packet. None if it stands as firm as a boundary.
     pub body: Option<Body>,
+}
+
+/// How an over-dense cell biases the mask of one of its packets toward somewhere less dense. The packet still
+/// decides for itself: it picks, by chance, out of everywhere it could end up with what it has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WayOut {
+    /// How likely it is to take it.
+    pub odds: f32,
+    /// Every density field its cell reads, with the packet's own mass left out.
+    pub fields: Arc<[Field]>,
 }
 
 impl Mask {
@@ -53,6 +67,8 @@ pub struct Path {
     pub stopped: Vec<Constraint>,
     /// What stops it again, as it moves along that.
     pub then: Vec<Constraint>,
+    /// Whether it took the way out that its over-dense cell gave it.
+    pub eased: bool,
 }
 
 /// The masks a packet has been given, laid over one another. It answers with the same functions that decide
@@ -175,10 +191,41 @@ impl Packet {
         (0..draws).map(|n| (n, draw(n))).find(|(n, p)| goes(n, *p)).map_or(likeliest, |(_, p)| p)
     }
 
+    /// The way out of its over-dense cell, if it takes it. With what it has it could end up anywhere this far from
+    /// where it is, whichever way, the likelier the nearer to where it was heading, down to next to nothing right
+    /// behind it. That is cut down to where it is less dense than here, with nothing solid on the way, and biased: the
+    /// less dense a place, the likelier. So it never leads anywhere denser.
+    fn eased(&self, masks: &[&Mask], constants: &Constants) -> Option<Pos> {
+        let out = masks.iter().find_map(|m| m.way_out.as_ref())?;
+        if self.chance(EASED) >= out.odds {
+            return None;
+        }
+        let solid: Vec<Share> = masks.iter().flat_map(|m| still(&m.solids, &m.slate, m.by, constants)).collect();
+        let part = 1.0 / (3.0 * constants.dense);
+        let dense =
+            |p: Pos| out.fields.iter().map(|f| f.at(p).max(0.0)).sum::<f32>() * part + saturation(&solid, p).max(0.0);
+        let likeliest = self.cone_with(self.impulse, constants).0;
+        let (here, far) = (dense(self.position), likeliest.distance(self.position));
+        let place = |n: u32| {
+            let (sin, cos) = (self.chance(EASED + 3 * n + 1) * std::f32::consts::TAU).sin_cos();
+            let p = self.position + Pos::new(cos, sin) * (far * self.chance(EASED + 3 * n + 2).sqrt());
+            let (less, leg) = (here - dense(p), Packet { intention: p, ..*self });
+            let open = less > 0.0 && self.affords(p - self.position, self.impulse, constants);
+            (open && end_of(&leg, &solid, 0.0).is_empty())
+                .then(|| (n, p, less * (1.0 - p.distance(likeliest) / (2.0 * far)).max(0.0)))
+        };
+        let places: Vec<(u32, Pos, f32)> = (0..DRAWS).filter_map(place).collect();
+        let most = places.iter().map(|(_, _, odds)| *odds).fold(0.0, f32::max);
+        places.iter().find(|(n, _, odds)| odds / most > self.chance(EASED + 3 * n + 3)).map(|(_, p, _)| *p)
+    }
+
     /// Where it goes this phase. What it picks may be past where the masks end: it goes as far as they do,
     /// and on along what stops it, until something else is in the way, if it can afford to.
     pub fn path(&self, feedback: &[Feedback], constants: &Constants) -> Path {
         let masks = masks(feedback);
+        if let Some(picked) = self.eased(&masks, constants) {
+            return Path { picked, to: picked, eased: true, ..Path::default() };
+        }
         let shares = shares(&masks, constants);
         let picked = self.pick(&shares, constants);
         let leg = Packet { intention: picked, ..*self };
@@ -199,7 +246,12 @@ impl Packet {
             self.affords(to - self.position, self.impulse, constants).then_some((to, then))
         });
         let (to, then) = along.unwrap_or((from, Vec::new()));
-        Path { picked, to, stopped, then }
+        Path { picked, to, stopped, then, eased: false }
+    }
+
+    /// What it draws where two are alike in everything a cell goes by.
+    pub(crate) fn lot(&self) -> f32 {
+        self.chance(EASED + 3 * DRAWS + 1)
     }
 
     /// A number from 0 to 1 that nothing else about the packet tells: a hash of its state and `salt`.
