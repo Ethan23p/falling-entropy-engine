@@ -20,6 +20,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -33,9 +36,9 @@ jobs:
           repository: Ethan23p/Phosphor-Sand
           path: phosphor-src
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      # The runner comes with stable Rust; installing the newest one instead takes 10 seconds more.
+      - name: Add the web target
+        run: rustup target add wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
 
@@ -57,12 +60,8 @@ jobs:
         with:
           path: apps/sand/dist
 
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
+      # In the same job, so it doesn't wait for a second runner.
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          reporting_interval: 1000
