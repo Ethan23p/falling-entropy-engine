@@ -779,7 +779,11 @@ impl Zoo {
         if !picks {
             return;
         }
-        let path = p.path(&feedback, constants);
+        self.draw_way(shapes, at, scale, &p, &p.path(&feedback, constants), size);
+    }
+
+    /// Where a packet picked to go, what it runs into on the way, and where it gets to.
+    fn draw_way(&self, shapes: &mut Shapes, at: Vec2, scale: f32, p: &Packet, path: &v4::Path, size: f32) {
         let px = |q: Pos| at + Vec2::new(q.x - p.position.x, q.y - p.position.y) * scale;
         let end = path.stopped.first().map(|c| c.point);
         let ink = rgba(INK, 0.95);

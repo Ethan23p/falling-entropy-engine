@@ -329,7 +329,7 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             OneMask,
             "",
-            "What one cell (outlined) has to say about every place around: solid white is 1, where nothing can be, and dark is 0, open. In between is how close to it a place is. The floor and the full cell beside it are cut out of it, and gravity lies over all of it as a faint gradient.",
+            "One cell's mask, a value from 0 (dark, open) to 1 (white, solid) at every point. It is a pile of gradients, the three above: the floor's boundary, the density of its own packet and of the full cell to its right, and gravity, an impulse, which makes lower a little less dense than higher.",
             &[],
         )],
     ),
@@ -339,7 +339,7 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             OneCone,
             "",
-            "Everywhere a packet could go next with what it has, as if nothing were around it. It is strongest along its heading (dashed) and fades to nothing where the packet couldn't afford to go. All three are drawn at the same scale: a slow packet's cone is short and wide, a fast one's long and narrow.",
+            "Everywhere a packet could go next with the energy it has, as if nothing were around it. It is strongest along its heading (dashed) and fades the more of a turn it would be, to nothing where the packet couldn't afford to go. From top to bottom the packet has more energy: it can go everywhere it could with less, and farther.",
             &[],
         )],
     ),
@@ -349,7 +349,7 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             OneMove,
             "",
-            "One phase of one packet. Its cell lays the mask over its cone. It intends to go to the ring, encounters a full cell on the way (red), deflects, and ends up at the small dot. The arrow is where it is headed from there.",
+            "One phase of one packet. The mask is laid over its cone, which is cut off where the mask ends. It intends to go to the ring, encounters a full cell on the way (red), deflects, and ends up at the small dot. The arrow is where it is headed from there.",
             &[],
         )],
     ),
@@ -1516,13 +1516,13 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let (c, full) = (p.space.spot(middle(&p, 3, 2)), p.space.spot(middle(&p, 3, 3)));
             let start = [(0.12, -0.05), (-0.1, 0.12), (0.0, -0.2)].map(|(x, y)| packet(CYAN, full.x + x, full.y + y));
             let own = mark(packet(YELLOW, c.x + 0.1, c.y - 0.05));
-            one_moment(p, vec![Universe::new(p, &[start[0], start[1], start[2], own])], c - Pos::new(0.0, 0.3), 1.35)
+            one_moment(p, vec![Universe::new(p, &[start[0], start[1], start[2], own])], c - Pos::new(0.0, 0.36), 1.1)
         }
         OneCone => {
             let p = Physics::new(3, 3);
             let pane = |(k, caption): (usize, &'static str)| Pane {
                 frames: vec![Universe::new(p, &[mark(thrown(CYAN, 1.0, 1.0, [0.02, 0.05, 0.1][k], 0.0))])],
-                offset: Pos::new(-1.0, k as f32 * 0.75 - 1.0),
+                offset: Pos::new(-0.85, [0.1, 0.5, 1.25][k] - 1.0),
                 caption,
             };
             let mut s = one_moment(p, Vec::new(), Pos::new(0.5, 0.75), 0.95);
@@ -1530,7 +1530,8 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             s
         }
         OneMove => {
-            let p = Physics::new(5, 5).with(|c| (c.transfer, c.dense) = (true, 1.0));
+            // It takes the likeliest way.
+            let p = Physics::new(5, 5).with(|c| (c.transfer, c.dense, c.turn) = (true, 1.0, 0.0));
             let c = p.space.spot(middle(&p, 2, 2));
             let two = [-0.15, 0.15].map(|x| packet(CYAN, c.x + x, c.y));
             // Of a few starts, the one that has it run into something halfway through a phase.

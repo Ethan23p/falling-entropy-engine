@@ -74,31 +74,37 @@ pub const MODEL: &[Line] = &[
 ];
 
 impl Zoo {
-    /// The mask the outlined packet is given, over its cell and the places next to it: the fuller the denser, up to
-    /// `least` where it is only close to something, and `solid` where nothing can be. Gravity lies over all of it, a
-    /// little denser the higher up. It holds still, so it is worked out once.
+    /// The masks the outlined packet is given, over its cell and the places next to it: the fuller the denser, up to
+    /// `least` where it is only close to something, and `solid` where nothing can be. It holds still, so it is worked
+    /// out once.
     fn shade_mask(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, (least, solid): (f32, f32)) {
-        let mut kept = self.shades.borrow_mut();
-        let key = (self.selected, self.notch, a.origin, a.scale);
-        if kept.0 != Some(key) {
+        self.keep_shade(shapes, a, |fresh| {
             let Some((u, i, spot, n)) = self.sight(w) else { return };
-            let p = u.cells[i].cached[n];
             let feedback = u.feedback_for(i, n);
-            let laid = p.laid(&feedback, &u.physics.constants);
+            let laid = u.cells[i].cached[n].laid(&feedback, &u.physics.constants);
             let ways: Vec<Pos> = std::iter::once(Pos::default()).chain((0..6).map(way)).collect();
             let (from, to) = (self.stage.least, self.stage.most);
             let (middle, half) = ((from + to) * 0.5, (to - from) * 2.4);
             let half = Pos::new(half.x.min(1.9), half.y.min(1.9));
             let ink = |q: Pos| {
                 let q = q + middle - spot;
-                if !ways.iter().any(|c| (0..3).all(|k| (q - *c).dot(way(k)).abs() <= 0.5)) {
+                if !ways.iter().any(|c| inside(q - *c)) {
                     return None;
                 }
-                let (value, lifted) = (laid.saturation(q), 0.05 * (1.0 - q.y));
-                Some((INK, if value < 1.0 { (least * value + lifted).min(least) } else { solid }))
+                let much = laid.saturation(q);
+                Some((INK, if much < 1.0 { least * (much + lower(q)).min(1.0) } else { solid }))
             };
-            let mut fresh = Vec::new();
             shade_in(a.px(middle + w.offset), a.scale, half, 900.0, ink, |c, size, ink| fresh.push((c, size, ink)));
+        });
+    }
+
+    /// Draws what `shade` works out, and keeps it for as long as the picture is the same.
+    fn keep_shade(&self, shapes: &mut Shapes, a: &Areas, shade: impl FnOnce(&mut Vec<(Vec2, Vec2, [f32; 4])>)) {
+        let mut kept = self.shades.borrow_mut();
+        let key = (self.selected, self.notch, a.origin, a.scale);
+        if kept.0 != Some(key) {
+            let mut fresh = Vec::new();
+            shade(&mut fresh);
             *kept = (Some(key), fresh);
         }
         for (center, size, ink) in &kept.1 {
@@ -115,30 +121,57 @@ impl Zoo {
         hex_outline(shapes, a.px(spot), k, 4.0, rgba(CELL, 1.0));
     }
 
-    /// One cell's mask.
+    /// One cell's mask, and above it the gradients it is made of.
     pub(super) fn draw_mask(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let Some((u, i, spot, n)) = self.sight(w) else { return };
-        let (p, k) = (u.cells[i].cached[n], a.scale);
-        let at = a.px(p.position + spot + w.offset);
-        self.shade_mask(shapes, a, w, (0.45, 0.85));
-        self.outline_cells(shapes, a, spot);
-        for q in u.packets().filter(|q| !is_subject(q)) {
-            self.draw_other(shapes, a.px(q.position + w.offset), k * 0.06, &q);
+        let k = a.scale;
+        // Where each is drawn, and how large.
+        let small = |x: f32| (spot + Pos::new(x, -1.1), 0.55);
+        let drawn =
+            [("boundary", small(-0.68)), ("density", small(0.0)), ("gravity", small(0.68)), ("mask", (spot, 1.0))];
+        self.keep_shade(shapes, a, |fresh| {
+            let feedback = u.feedback_for(i, n);
+            let laid = u.cells[i].cached[n].laid(&feedback, &u.physics.constants);
+            let density = |q: Pos| (0..laid.cells().len()).map(|n| laid.cell(n, q)).sum::<f32>();
+            for (name, (at, size)) in drawn {
+                let ink = |q: Pos| {
+                    let much = match name {
+                        "boundary" => laid.still(q),
+                        "density" => density(q),
+                        "gravity" => lower(q),
+                        _ => laid.saturation(q) + lower(q),
+                    };
+                    inside(q).then_some((INK, much.clamp(0.0, 1.0) * 0.9))
+                };
+                let half = Pos::new(0.6, 0.6);
+                shade_in(a.px(at + w.offset), k * size, half, 500.0, ink, |c, size, ink| fresh.push((c, size, ink)));
+            }
+        });
+        for (name, (at, size)) in drawn {
+            let whole = name == "mask";
+            let (center, k) = (a.px(at + w.offset), k * size);
+            hex_outline(shapes, center, k, if whole { 4.0 } else { 1.5 }, rgba(if whole { CELL } else { MUTED }, 1.0));
+            if whole || name == "density" {
+                for q in &u.cells[i].cached {
+                    self.draw_other(shapes, center + Vec2::new(q.position.x, q.position.y) * k, k * 0.035, q);
+                }
+            }
+            let text = a.scale * 0.075;
+            let wide = shapes.text_width(text, name);
+            label(shapes, center + Vec2::new(-wide * 0.5, k * 0.58 + text * 0.8), text, name, INK);
         }
-        self.draw_outlined(shapes, at, k * 0.06, &p);
     }
 
-    /// Three packets' cones with nothing around them, from slow to fast.
+    /// Three packets' cones with nothing around them, by how much energy each has.
     pub(super) fn draw_cones(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let Some(p) = &w.subject else { return };
-        let (constants, k) = (&w.u.physics.constants, a.scale);
-        let at = a.px(p.position + w.offset);
+        let (at, k) = (a.px(p.position + w.offset), a.scale);
         // The packets hardly move in a phase, next to a cell: this close, a cone fills the picture.
         let (scale, size) = (k * CLOSER, k * 0.16);
-        draw_cone(shapes, (at, scale, size), p, Pos::default(), constants, None);
-        let way = p.cone(constants).0 - p.position;
+        let way = p.velocity();
+        draw_fan(shapes, at, scale, way, p.colour, |_| f32::MAX);
         dashed(shapes, at, at + Vec2::new(way.x, way.y) * scale, size * 0.12, rgba(INK, 0.9));
-        self.draw_outlined(shapes, at, k * 0.07, p);
+        self.draw_outlined(shapes, at, k * 0.05, p);
     }
 
     /// One packet over one phase: its cone with the mask over it, where it is headed, what it encounters, and where that
@@ -152,9 +185,16 @@ impl Zoo {
         for q in u.packets().filter(|q| !is_subject(q)) {
             self.draw_other(shapes, a.px(q.position + w.offset), k * 0.018, &q);
         }
-        self.draw_choice(shapes, px(p.position), k, w, k * 0.026, true);
+        let feedback = u.feedback_for(i, n);
+        let laid = p.laid(&feedback, constants);
+        let heading = p.cone_with(p.impulse, constants).0 - p.position;
+        // Past the point where a way is blocked, nothing of the cone is left.
+        let far = heading.length() * 1.5;
+        let open = |way: Pos| laid.end(p.position + way * far).map_or(f32::MAX, |end| end.distance(p.position));
+        draw_fan(shapes, px(p.position), k, heading, p.colour, open);
+        self.draw_way(shapes, px(p.position), k, &p, &p.path(&feedback, constants), k * 0.026);
         self.draw_outlined(shapes, px(p.position), k * 0.018, &p);
-        let path = p.path(&u.feedback_for(i, n), constants);
+        let path = p.path(&feedback, constants);
         let Some(next) = u.cells[i].cached.get(n).and(self.stage.panes[0].frames.get(1)) else { return };
         let Some(after) = next.packets().find(is_subject) else { return };
         let to = a.px(after.position + w.offset);
@@ -173,6 +213,42 @@ impl Zoo {
 
 /// How much closer than its cells the cones are drawn.
 const CLOSER: f32 = 9.0;
+
+/// A packet's cone, `scale` pixels to a cell: everywhere it could go with the energy it has, strongest straight ahead
+/// along `way`, fading the more of a turn it is, however far, to nothing where it couldn't afford to go. Moving somewhere
+/// and the change of velocity that takes are together all the energy it has. That is a circle from the packet to where
+/// it is headed: with more energy it holds every place that it holds with less. In each direction it ends where it isn't
+/// `open`.
+fn draw_fan(shapes: &mut Shapes, at: Vec2, scale: f32, way: Pos, colour: u32, open: impl Fn(Pos) -> f32) {
+    const WAYS: usize = 720;
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let (long, ahead) = (way.length(), way.y.atan2(way.x));
+    let ends: Vec<f32> = (0..WAYS)
+        .map(|n| {
+            let off = TAU * n as f32 / WAYS as f32 - PI;
+            let (sin, cos) = (ahead + off).sin_cos();
+            (long * off.cos()).min(open(Pos::new(cos, sin)))
+        })
+        .collect();
+    let ink = |q: Pos| {
+        let off = (q.y.atan2(q.x) - ahead + PI).rem_euclid(TAU) - PI;
+        let end = ends[((off + PI) / TAU * WAYS as f32) as usize % WAYS];
+        (q.length() <= end).then_some((colour & 0xff_ffff, 0.95 * (1.0 - off.abs() / FRAC_PI_2)))
+    };
+    shade_in(at, scale, Pos::new(long, long), 600.0, ink, |c, size, ink| {
+        shapes.rect(c, size, ink);
+    });
+}
+
+/// Whether `q` is in the place around the middle.
+fn inside(q: Pos) -> bool {
+    (0..3).all(|k| q.dot(way(k)).abs() <= 0.5)
+}
+
+/// Gravity in the mask: a plain linear gradient over all of it, less the lower it is.
+fn lower(q: Pos) -> f32 {
+    (0.2 - 0.3 * q.y).max(0.0)
+}
 
 /// The way to the `n`th of the six places next to one.
 fn way(n: usize) -> Pos {
