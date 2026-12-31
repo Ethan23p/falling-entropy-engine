@@ -835,8 +835,8 @@ impl Zoo {
                 y -= amount;
             }
         }
-        let names = [("height", PULL), ("momentum", VELOCITY), ("travel", CELL), ("change in velocity", BLOCKED)];
-        for ((text, color), x) in names.into_iter().zip([left, left + 0.65, left + 1.55, left + 2.15]) {
+        let names = [("height", PULL), ("momentum", VELOCITY), ("drag", CELL), ("friction", BLOCKED)];
+        for ((text, color), x) in names.into_iter().zip([left, left + 0.65, left + 1.65, left + 2.15]) {
             title(shapes, x, -0.3, text, color);
         }
         line(shapes, Pos::new(packet.position.x, packet.position.y), Pos::new(x(self.notch), packet.position.y), INK);
@@ -870,7 +870,7 @@ impl Zoo {
             let o = p.outcome;
             so_far.held = p.held() * one;
             so_far.moved += o.moving * one;
-            // What gravity grants it while it is held up goes straight into turning: no height was given for it.
+            // What gravity grants it while it is held up has no height given for it, so it is taken off what friction took.
             let granted = o.entered - u.physics.constants.gravity * p.mass * o.covered.y;
             so_far.turning += (o.turning + o.dropped - granted) * one;
             so_far.height = u.physics.space.extent().1.y - p.position.y;
@@ -1419,16 +1419,10 @@ impl Zoo {
                     y => format!("{}, so gravity {} as much", way(y), if y > 0.0 { "gives" } else { "takes back" }),
                 };
                 row("this phase it traveled", traveled);
-                row("", format!("travel costs {}", small(b.last.moving * b.one)));
-                row("", format!("changing velocity costs {}", small(b.last.turning * b.one)));
+                row("", format!("drag took {}", small(b.last.moving * b.one)));
+                row("", format!("friction took {}", small(b.last.turning * b.one)));
                 row("so far", format!("{:.2} down - {:.2} up = {:.2} lower", b.down, b.up, b.down - b.up));
-                row(
-                    "",
-                    format!(
-                        "= {:.2} momentum + {:.2} on travel + {:.2} on changing velocity",
-                        b.held, b.moved, b.turning
-                    ),
-                );
+                row("", format!("= {:.2} momentum + {:.2} to drag + {:.2} to friction", b.held, b.moved, b.turning));
                 row("still in its height", format!("{:.2}", b.height));
                 row("momentum is counted in", "what gravity gives over one cell of falling".into());
                 row("velocity is counted in", "what gravity adds in one phase".into());
@@ -1523,8 +1517,8 @@ impl Zoo {
                 let [pool, poured] = self.stage.books[self.notch];
                 row("momentum gravity gave the poured", format!("{:.2}", poured.given));
                 row("what they passed to the pool", format!("{:.2}", pool.got));
-                row("the poured spent", format!("{:.2} on travel, {:.2} on turning", poured.moving, poured.turning));
-                row("the pool spent", format!("{:.2} on travel, {:.2} on turning", pool.moving, pool.turning));
+                row("burned by the poured", format!("{:.2} to drag, {:.2} to friction", poured.moving, poured.turning));
+                row("burned by the pool", format!("{:.2} to drag, {:.2} to friction", pool.moving, pool.turning));
                 row("and on going up", format!("{:.2}", (-pool.given).max(0.0)));
             }
             Cradle => {
@@ -1570,7 +1564,7 @@ impl Zoo {
                 let text = if self.selected == Drag {
                     format!("{} of its velocity a phase", now.constants.drag)
                 } else {
-                    format!("{} of what the change in velocity holds", num(now.constants.friction))
+                    format!("{} of the energy of each exchange", num(now.constants.friction))
                 };
                 row("my placeholder", text);
             }

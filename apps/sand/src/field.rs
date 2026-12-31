@@ -492,7 +492,6 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         priority: pick(own.priority, usual.priority, tuned.priority),
         blur: pick(own.blur, usual.blur, tuned.blur),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
-        contacts: if own.contacts != usual.contacts { own.contacts } else { tuned.contacts },
         standing: if own.standing != usual.standing { own.standing } else { tuned.standing },
         contentment: pick(own.contentment, usual.contentment, tuned.contentment),
         ..*own
@@ -541,7 +540,6 @@ mod tests {
             ("no transfer", |c| c.transfer = false),
             ("nothing burns", |c| c.burn = 0.0),
             ("all burns", |c| c.burn = 100.0),
-            ("friction on contacts", |c| c.contacts = true),
             ("standing grant", |c| c.standing = true),
             ("wild", |c| (c.gravity, c.drag, c.friction, c.turn) = (0.5, 0.0, 0.0, 1.0)),
         ];
