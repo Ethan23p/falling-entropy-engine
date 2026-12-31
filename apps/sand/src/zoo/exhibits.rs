@@ -47,6 +47,7 @@ pub enum Item {
     Dense,
     Everything,
     Easing,
+    OneRegion,
     Tossed,
     OntoTwo,
     Beside,
@@ -137,6 +138,38 @@ pub enum Set {
 const fn d(sets: Set, name: &'static str, options: &'static [(&'static str, f32)], opens: usize) -> Dial {
     Dial { sets, name, options, opens }
 }
+
+/// What there is to set about a cell with too much in it, and about one packet's region in there.
+const OVERFULL: &[Dial] = &[
+    d(
+        Set::Start,
+        "packets start",
+        &[("at rest", 0.0), ("heading in", 1.0), ("heading out", 2.0), ("every way", 3.0)],
+        1,
+    ),
+    easing(2),
+    d(Set::Follow, "velocity follows the way picked", &[("yes", 1.0), ("no", 0.0)], 0),
+    d(Set::Mass, "mass of each", MASSES, 2),
+    d(Set::Count, "packets", &[("6", 6.0), ("12", 12.0), ("24", 24.0)], 1),
+    d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 2),
+    GRAVITY,
+    d(Set::Pace, "shown at", &[("a tenth of the speed", 0.1), ("a quarter", 0.25), ("full speed", 1.0)], 1),
+];
+const CLOSE: &[Dial] = &[
+    d(
+        Set::Start,
+        "packets start",
+        &[("at rest", 0.0), ("heading in", 1.0), ("heading out", 2.0), ("every way", 3.0)],
+        0,
+    ),
+    easing(2),
+    d(Set::Follow, "velocity follows the way picked", &[("yes", 1.0), ("no", 0.0)], 0),
+    d(Set::Mass, "mass of each", MASSES, 2),
+    d(Set::Count, "packets", &[("6", 6.0), ("12", 12.0), ("24", 24.0)], 1),
+    d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 2),
+    GRAVITY,
+    d(Set::Pace, "shown at", &[("a fortieth of the speed", 0.025), ("a tenth", 0.1), ("a quarter", 0.25)], 0),
+];
 
 const GRAVITY: Dial = d(Set::Gravity, "gravity", &[("0.0017", 0.00165), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1);
 const DRAG: Dial = d(Set::Drag, "drag", &[("0", 0.0), ("0.005", 0.005), ("0.02", 0.02)], 1);
@@ -612,26 +645,20 @@ pub const MENU: &[Exhibit] = &[
     e(
         FIELDS,
         "Over-dense cell",
-        &[v(
-            Easing,
-            "",
-            "One cell on the ground starts with far more mass than it has room for. Red cells have too much. In there, packets sense which way it gets less dense, and pick a way out of all those they could go (white arrow). Their velocity follows. The cell keeps as much as it has room for, nearest its center of mass, and tells the rest to move (ringed, brighter the longer it has been told). Switch the sense off to see packets halted by the density instead.",
-            &[
-                d(
-                    Set::Start,
-                    "packets start",
-                    &[("at rest", 0.0), ("heading in", 1.0), ("heading out", 2.0), ("every way", 3.0)],
-                    1,
-                ),
-                easing(2),
-                d(Set::Follow, "velocity follows the way picked", &[("yes", 1.0), ("no", 0.0)], 0),
-                d(Set::Mass, "mass of each", MASSES, 2),
-                d(Set::Count, "packets", &[("6", 6.0), ("12", 12.0), ("24", 24.0)], 1),
-                d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 2),
-                GRAVITY,
-                d(Set::Pace, "shown at", &[("a tenth of the speed", 0.1), ("a quarter", 0.25), ("full speed", 1.0)], 1),
-            ],
-        )],
+        &[
+            v(
+                Easing,
+                "the cell",
+                "One cell on the ground starts with far more mass than it has room for. Red cells have too much. In there, packets sense which way it gets less dense, and pick a way out of all those they could go (white arrow). Their velocity follows. The cell keeps as much as it has room for, nearest its center of mass, and tells the rest to move (ringed, brighter the longer it has been told). Switch the sense off to see packets halted by the density instead.",
+                OVERFULL,
+            ),
+            v(
+                OneRegion,
+                "one packet's region",
+                "The same cell, very slowly, with one packet up close. The lit area is its region: everywhere it could go next, brighter where a way is worth more. Ways are worth the most straight ahead, and where it gets less dense. The packet casts rays all around. Each ends where the packet can't afford to go farther, at something solid, or where it gets too dense. It picks one by chance (ringed), thicker rays being likelier. Watch the region change shape as the density around it does. Once it is somewhere with room it just goes ahead, and there is nothing to weigh.",
+                CLOSE,
+            ),
+        ],
     ),
     e(
         FIELDS,
@@ -1316,7 +1343,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             packets.push(mark(thrown(on.get(Set::Mass), 0.5, 0.2, 0.026, 0.017)));
             play(p, &packets)
         }
-        Easing => {
+        Easing | OneRegion => {
             let p = on.tune(Physics::new(7, 5)).with(|c| {
                 (c.transfer, c.standing) = (true, true);
                 (c.drag, c.friction, c.mass_effect) = (0.0002, 0.006, 2.0);
@@ -1335,8 +1362,15 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
                 };
                 thrown(on.get(Set::Mass), c.x + far * out.x, c.y + far * out.y, v.x, v.y)
             };
-            let s = play(p, &(0..count as usize).map(place).collect::<Vec<_>>());
-            Stage { rate: RATE * on.get(Set::Pace), ..s }
+            let mut packets: Vec<Packet> = (0..count as usize).map(place).collect();
+            let close_up = item == OneRegion;
+            if close_up {
+                // One near the edge of the cell: it has the farthest to its center of mass, so it is told to move.
+                let last = packets.pop().expect("at least one");
+                packets.push(mark(last));
+            }
+            let s = play(p, &packets);
+            Stage { rate: RATE * on.get(Set::Pace), close_up, ..s }
         }
         Everything => {
             let mut packets = Vec::new();

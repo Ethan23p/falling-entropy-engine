@@ -575,30 +575,39 @@ fn senses(u: &Universe, i: usize, n: usize) -> Option<v4::Senses> {
     u.feedback_for(i, n).iter().filter_map(|f| f.mask.as_ref()).find_map(|m| m.senses.clone())
 }
 
-/// By what it senses a packet never goes anywhere denser, nor into a cell that rejects it.
+/// Where a packet senses the density there is always a way to pick, it picks one of the rays it casts, and it gets to its
+/// end, whatever its cell is full of. No ray leads to where it is too dense and denser than here, but by a hair, and most
+/// of the time the packet ends up somewhere less dense.
 #[test]
-fn propose_a_sensed_way_only_leads_to_less_dense() {
-    let mut u = pile_up(easing(Physics::new(9, 9)), 3.0, 16);
-    let mut taken = 0;
+fn propose_a_region_always_has_a_ray_to_pick() {
+    let mut u = pile_up(easing(Physics::new(9, 9)).with(|c| c.standing = true), 3.0, 16);
+    let (mut all, mut down) = (0, 0);
     for _ in 0..200 {
         for i in 0..u.cells.len() {
             for (n, p) in u.cells[i].cached.iter().enumerate() {
-                let path = p.path(&u.feedback_for(i, n), &u.physics.constants);
-                let senses = senses(&u, i, n);
-                assert!(!path.eased || senses.is_some());
-                if let (true, Some(senses)) = (path.eased, senses) {
-                    let dense = |q: Pos| senses.fields.iter().map(|f| f.at(q).max(0.0)).sum::<f32>();
-                    // What is solid counts in it too, so beside an edge it may be a hair denser by the packets alone.
-                    let edge = u.physics.space.open_sides(i).count() > 0;
-                    assert!(edge || dense(path.to) < dense(p.position), "{p:?}");
-                    assert!(senses.rejects.iter().all(|c| path.to.distance(*c) >= path.to.length()), "{p:?}");
-                    taken += 1;
+                let feedback = u.feedback_for(i, n);
+                let path = p.path(&feedback, &u.physics.constants);
+                let Some(region) = p.region(&feedback, &u.physics.constants) else {
+                    assert!(!path.eased);
+                    continue;
+                };
+                // One that nothing has set in motion yet has nothing to go on.
+                if region.reach() == 0.0 {
+                    continue;
                 }
+                let rays = region.rays();
+                assert!((rays.iter().map(|r| r.chance).sum::<f32>() - 1.0).abs() < 1e-3, "{p:?}");
+                assert!(rays.iter().any(|r| r.to == path.picked && r.to != p.position), "{p:?}");
+                assert!(path.eased && path.to == path.picked && path.stopped.is_empty(), "{p:?}");
+                let limit = region.dense(p.position).max(1.0) + 0.01;
+                assert!(rays.iter().all(|r| r.to.distance(p.position) <= region.reach() * 1.001));
+                assert!(rays.iter().all(|r| region.dense(r.to) <= limit), "{p:?}");
+                (all, down) = (all + 1, down + usize::from(region.dense(path.to) < region.dense(p.position)));
             }
         }
         u.advance();
     }
-    assert!(taken > 100, "{taken}");
+    assert!(all > 100 && down * 10 > all * 6, "{down} of {all}");
 }
 
 /// A cell keeps as much as its limit has room for, whatever that is made of, and tells the rest to move. One with room
@@ -1341,5 +1350,24 @@ fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
         let o = a.outcome;
         let sum = b.held() + o.entered + o.exchanged - o.moving - o.turning;
         assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+    }
+}
+
+/// A ray that only just reaches the limit ends there, however flat the density is along it: none ever goes farther than
+/// the packet can, over a long run in a crowded pool.
+#[test]
+fn propose_a_ray_never_goes_too_far() {
+    let physics = easing(Physics::new(12, 16)).with(|c| (c.standing, c.dense) = (true, 3.0));
+    let packets: Vec<Packet> = (0..150)
+        .map(|k| {
+            let (c, far) = (physics.space.spot(k * 7 % physics.space.len()), 0.48 * (k as f32 * 0.7549).fract());
+            let (sin, cos) = (k as f32 * 2.4).sin_cos();
+            Packet::new((k % 5 + 1) as f32, c + Pos::new(cos, sin) * far, Pos::default(), k as u32)
+        })
+        .collect();
+    let mut u = Universe::new(physics, &packets);
+    for _ in 0..600 {
+        u.advance();
+        assert!(u.packets().all(|p| p.outcome.covered.length() < 1.0));
     }
 }

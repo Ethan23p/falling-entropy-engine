@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use crate::cell::{Constraint, first_met};
-use crate::density::{Share, first_saturated, saturation, shares, still};
+use crate::density::{Share, first_over, first_saturated, saturation, shares, still};
 use crate::packet::FARTHEST;
 use crate::{Body, Constants, Feedback, Field, Impulse, Packet, Pos, Solid};
 
@@ -16,9 +16,11 @@ const RESTING: f32 = 2.0;
 
 /// How many places in its cone a packet draws before it takes the likeliest.
 const DRAWS: u32 = 16;
-/// The first number it draws for its way by what it senses, after all of those, and how many ways it looks at.
+/// The first number it draws for its way by what it senses, after all of those, and how many rays it casts.
 const SENSED: u32 = 3 * DRAWS;
-const WAYS: u32 = 24;
+const RAYS: u32 = 12;
+/// How much denser than where the packet is a ray may still get, over what is too dense.
+const HAIR: f32 = 0.002;
 /// The most that being told to leave counts for.
 const MOST_LEAN: f32 = 4.0;
 
@@ -49,13 +51,9 @@ pub struct Mask {
 /// toward less dense. A pile of fields, worked out only where the packet asks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Senses {
-    /// Whether the packet is somewhere too dense already. Then density isn't in its way, and only tips its odds.
-    pub inside: bool,
     /// Whether its cell has told it to move: it is too many there, or in another one's spot.
     pub unwanted: bool,
     pub fields: Arc<[Field]>,
-    /// The ways to the neighbours that reject it: with it they would be denser than its own cell is.
-    pub rejects: Arc<[Pos]>,
 }
 
 impl Mask {
@@ -118,6 +116,167 @@ impl Laid<'_> {
     /// Where the mask ends on the straight way to `p`. None if `p` is open to the packet.
     pub fn end(&self, p: Pos) -> Option<Pos> {
         end_of(&Packet { intention: p, ..self.packet }, &self.shares, 0.0).first().map(|c| c.point)
+    }
+}
+
+/// Everywhere a packet could go with what it has, whichever way: its cone with the mask over it, as rays from where it
+/// is. It is no picture of them: a ray is worked out when it is asked about. The packet casts some, asks what each is
+/// worth and picks one by chance, the likelier the more it is worth, and goes to its end. So whatever changes the
+/// region changes what gets picked, and there is always something to pick.
+pub struct Region<'a> {
+    packet: Packet,
+    /// Its naive heading.
+    ahead: Pos,
+    /// How far it could go in a phase.
+    reach: f32,
+    /// How strongly it leans toward less dense.
+    lean: f32,
+    /// The momentum it can go on, as an amount, and what drag takes of it for every cell it goes.
+    held: f32,
+    drag: f32,
+    /// How dense it is where the packet is, over what is too dense, and which way that grows, and how fast.
+    here: f32,
+    grows: Pos,
+    /// Whether nothing solid is near enough to count, and no field starts or ends within reach.
+    plain: bool,
+    fields: Vec<Share<'a>>,
+    solid: Vec<Share<'a>>,
+    turn: f32,
+}
+
+/// One way a packet could go, as far as that is open to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ray {
+    pub to: Pos,
+    /// The chance that the packet picks it.
+    pub chance: f32,
+}
+
+impl<'a> Region<'a> {
+    fn new(packet: &Packet, senses: &Senses, solid: Vec<Share<'a>>, constants: &Constants) -> Region<'a> {
+        // What gravity grants one that is held up goes into its way out, if it was told to go.
+        let has = if senses.unwanted { packet.granted() } else { *packet };
+        let ahead = has.cone_with(packet.impulse, constants).0 - packet.position;
+        // One it was told to leave leans on it more, the longer it has been told.
+        let told = if senses.unwanted { 1.0 + packet.score as f32 } else { 1.0 };
+        let fields: Vec<Share> = senses.fields.iter().map(|f| Share::of_cell(f.origin, *f, constants)).collect();
+        let (p, reach) = (packet.position, ahead.length());
+        let plain = solid.iter().all(|s| s.out_of_reach(p, reach))
+            && fields.iter().all(|s| s.out_of_reach(p, reach) || s.all_around(p, reach));
+        let mut region = Region {
+            packet: *packet,
+            ahead: ahead.unit(),
+            reach,
+            lean: constants.easing * told.min(MOST_LEAN),
+            held: has.held(),
+            drag: constants.drag_on(packet.mass) * packet.mass,
+            here: 0.0,
+            grows: Pos::default(),
+            plain,
+            fields,
+            solid,
+            turn: constants.turn.max(1e-6),
+        };
+        (region.here, region.grows) = (region.dense(p), region.gradient(p));
+        region
+    }
+
+    /// How dense it is at `p`, over what is too dense.
+    pub fn dense(&self, p: Pos) -> f32 {
+        let cells = self.fields.iter().map(|f| f.at(p).max(0.0)).sum::<f32>();
+        if self.plain { cells } else { cells + saturation(&self.solid, p).max(0.0) }
+    }
+
+    /// Which way the cells' density grows the most at `p`, and how fast.
+    fn gradient(&self, p: Pos) -> Pos {
+        self.fields.iter().filter(|f| f.at(p) > 0.0).fold(Pos::default(), |all, f| all + f.steepest(p))
+    }
+
+    /// How far it could go in a phase.
+    pub fn reach(&self) -> f32 {
+        self.reach
+    }
+
+    /// Where the ray that way ends: as far as the packet can afford to go, up to something solid, or to where it gets
+    /// denser than the limit. If it is over the limit where the packet is, then to where it gets denser than there: by a
+    /// hair, so that even at the bottom of a dip there is a little way to go.
+    pub fn cast(&self, way: Pos) -> Pos {
+        let p = self.packet.position;
+        let tug = self.packet.impulse.dot(way);
+        let affords = if self.drag > 0.0 {
+            (tug + (tug * tug + 4.0 * self.drag * self.held).sqrt()) / (2.0 * self.drag)
+        } else if tug < 0.0 {
+            self.held / -tug
+        } else {
+            f32::MAX
+        };
+        let far = self.reach.min(affords);
+        let limit = self.here.max(1.0) + HAIR;
+        if !self.plain {
+            let leg = Packet { intention: p + way * far, ..self.packet };
+            let along = |met: Vec<Constraint>| met.first().map_or(1.0, |c| c.along);
+            let solid = along(end_of(&leg, &self.solid, 0.0));
+            let shares = [&self.fields[..], &self.solid].concat();
+            return p + way * (far * solid.min(along(first_over(&shares, &leg, limit))));
+        }
+        // With none of them starting or ending here, the fields add up to a hill that never curves upward, so a tangent
+        // to it never oversteps.
+        let (mut at, mut left, mut steep) = (0.0, limit - self.here, self.grows.dot(way));
+        for _ in 0..8 {
+            if steep <= 0.0 || left >= steep * (far - at) {
+                return p + way * far;
+            }
+            at += left / steep;
+            (left, steep) = (limit - self.dense(p + way * at), self.gradient(p + way * at).dot(way));
+            if left < 1e-6 {
+                break;
+            }
+        }
+        p + way * at
+    }
+
+    /// What a ray to `to` is worth, as the logarithm of its odds. By the cone, the most straight ahead, and less the
+    /// more of a turn it is. The mask makes it worth more the farther it goes, and the less dense it gets on the way.
+    pub fn worth(&self, to: Pos) -> f32 {
+        let way = to - self.packet.position;
+        let long = way.length().max(1e-9);
+        let less = (self.here - self.dense(to)) / self.reach.max(1e-9);
+        let turn = (way * (1.0 / long) - self.ahead).length() * self.reach / self.turn;
+        self.lean * LEAN * less - turn + (long / self.reach.max(1e-9)).ln()
+    }
+
+    /// The rays it casts, straight ahead first, with the chance of each to be picked. The others go all around from an
+    /// angle that chance turns, closest together near straight ahead, where its cone is. Each stands for the slice
+    /// between it and the next, and counts for as much as that is wide.
+    pub fn rays(&self) -> Vec<Ray> {
+        const EACH: f32 = 2.0 / (RAYS - 1) as f32;
+        let from = self.packet.chance(SENSED + 1);
+        let around = (0..RAYS - 1).map(|n| (n as f32 + from) * EACH - 1.0).map(|s| {
+            let (sin, cos) = (std::f32::consts::PI * s * s.abs()).sin_cos();
+            let way = Pos::new(self.ahead.x * cos - self.ahead.y * sin, self.ahead.x * sin + self.ahead.y * cos);
+            (way, s.abs())
+        });
+        let ends = std::iter::once((self.ahead, EACH * 0.25)).chain(around).map(|(way, wide)| (self.cast(way), wide));
+        let mut all: Vec<Ray> = ends
+            .filter(|(to, _)| *to != self.packet.position)
+            .map(|(to, wide)| Ray { to, chance: self.worth(to) + wide.max(1e-6).ln() })
+            .collect();
+        let most = all.iter().map(|r| r.chance).fold(f32::NEG_INFINITY, f32::max);
+        all.iter_mut().for_each(|r| r.chance = (r.chance - most).exp());
+        let sum: f32 = all.iter().map(|r| r.chance).sum();
+        all.iter_mut().for_each(|r| r.chance /= sum);
+        all
+    }
+
+    /// Where the ray it picks ends. Shut in by something solid on every side, it is where it can be.
+    fn pick(&self) -> Pos {
+        let all = self.rays();
+        let mut left = self.packet.chance(SENSED);
+        let mut passed = |chance: f32| {
+            left -= chance;
+            left <= 0.0
+        };
+        all.iter().find(|r| passed(r.chance)).or(all.last()).map_or(self.packet.position, |r| r.to)
     }
 }
 
@@ -214,65 +373,21 @@ impl Packet {
         self.held() <= RESTING * 0.5 * self.impulse.dot(self.impulse) / self.mass
     }
 
-    /// Picks where to go out of its whole cone, by the density it senses there. The cone is everywhere it could go
-    /// with what it has, whichever way: likeliest straight ahead, and the less likely the more of a turn it takes. It
-    /// is about the way, not how far: what is behind something solid is cut out with it. The mask over it tips the
-    /// odds by how steeply it gets less dense that way. Nowhere denser than here is left, nor any cell that rejects it,
-    /// so nothing ever gets denser by this. None if everything is cut out: then it is held up.
-    fn sense(&self, senses: &Senses, solid: &[Share], constants: &Constants) -> Option<Pos> {
-        // What gravity grants one that is held up goes into its way out, if it was told to go.
-        let has = if senses.unwanted { self.granted() } else { *self };
-        let part = 1.0 / (3.0 * constants.dense);
-        let dense =
-            |p: Pos| senses.fields.iter().map(|f| f.at(p).max(0.0)).sum::<f32>() * part + saturation(solid, p).max(0.0);
-        let ahead = has.cone_with(self.impulse, constants).0 - self.position;
-        let (here, far) = (dense(self.position), ahead.length());
-        // One it was told to leave leans on it more, the longer it has been told.
-        let lean = constants.easing * if senses.unwanted { 1.0 + self.score as f32 } else { 1.0 }.min(MOST_LEAN);
-        let odds = |way: Pos| {
-            let p = self.position + way;
-            let leg = Packet { intention: p, ..*self };
-            let less = here - dense(p);
-            // Every place is in the region of the cell it is nearest to.
-            let rejected = senses.rejects.iter().any(|c| p.distance(*c) < p.length());
-            if less <= 0.0
-                || rejected
-                || !has.affords(way, self.impulse, constants)
-                || !end_of(&leg, solid, 0.0).is_empty()
-            {
-                return None;
-            }
-            let turn = (way - ahead).length() / constants.turn.max(1e-6);
-            Some((p, lean * LEAN * less / far - turn))
-        };
-        let any = |n: u32| {
-            let (sin, cos) = (self.chance(SENSED + n) * std::f32::consts::TAU).sin_cos();
-            odds(Pos::new(cos, sin) * far)
-        };
-        let all: Vec<(Pos, f32)> = odds(ahead).into_iter().chain((1..WAYS).filter_map(any)).collect();
-        let most = all.iter().map(|(_, o)| *o).fold(f32::NEG_INFINITY, f32::max);
-        let share = |o: f32| (o - most).exp();
-        let mut left = self.chance(SENSED) * all.iter().map(|(_, o)| share(*o)).sum::<f32>();
-        let mut passed = |o: f32| {
-            left -= share(o);
-            left <= 0.0
-        };
-        all.iter().find(|(_, o)| passed(*o)).or(all.last()).map(|(p, _)| *p)
+    /// Its region, where its cell lets it sense the density: None elsewhere.
+    pub fn region<'a>(&self, feedback: &'a [Feedback], constants: &Constants) -> Option<Region<'a>> {
+        let masks = masks(feedback);
+        let senses = masks.iter().find_map(|m| m.senses.as_ref())?;
+        let solid = masks.iter().flat_map(|m| still(&m.solids, &m.slate, m.by, constants)).collect();
+        Some(Region::new(self, senses, solid, constants))
     }
 
     /// Where it goes this phase. What it picks may be past where the masks end: it goes as far as they do,
     /// and on along what stops it, until something else is in the way, if it can afford to.
     pub fn path(&self, feedback: &[Feedback], constants: &Constants) -> Path {
         let masks = masks(feedback);
-        if let Some(senses) = masks.iter().find_map(|m| m.senses.as_ref()) {
-            let solid: Vec<Share> = masks.iter().flat_map(|m| still(&m.solids, &m.slate, m.by, constants)).collect();
-            if let Some(picked) = self.sense(senses, &solid, constants) {
-                let open = senses.inside
-                    || end_of(&Packet { intention: picked, ..*self }, &shares(&masks, constants), 0.0).is_empty();
-                if open {
-                    return Path { picked, to: picked, eased: true, ..Path::default() };
-                }
-            }
+        if let Some(region) = self.region(feedback, constants) {
+            let picked = region.pick();
+            return Path { picked, to: picked, eased: true, ..Path::default() };
         }
         let shares = shares(&masks, constants);
         let picked = self.pick(&shares, constants);
@@ -299,7 +414,7 @@ impl Packet {
 
     /// What it draws where two are alike in everything a cell goes by.
     pub(crate) fn lot(&self) -> f32 {
-        self.chance(SENSED + WAYS)
+        self.chance(SENSED + RAYS)
     }
 
     /// A number from 0 to 1 that nothing else about the packet tells: a hash of its state and `salt`.
