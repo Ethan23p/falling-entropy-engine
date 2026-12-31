@@ -55,6 +55,47 @@ pub struct Path {
     pub then: Vec<Constraint>,
 }
 
+/// The masks a packet has been given, laid over one another. It answers with the same functions that decide
+/// where the packet goes. There is no map behind it: a place is worked out when it is asked about.
+pub struct Laid<'a> {
+    packet: Packet,
+    /// The way to each cell a mask is from, in the order of their shares, which come first.
+    cells: Vec<Pos>,
+    shares: Vec<Share<'a>>,
+}
+
+impl Laid<'_> {
+    /// The way to each cell a mask is from, the packet's own first.
+    pub fn cells(&self) -> &[Pos] {
+        &self.cells
+    }
+
+    /// What the density field of the `n`th cell adds to how saturated `p` is.
+    pub fn cell(&self, n: usize, p: Pos) -> f32 {
+        self.shares[n].at(p).max(0.0)
+    }
+
+    /// What everything that holds still adds: edges, solids and slate.
+    pub fn still(&self, p: Pos) -> f32 {
+        saturation(&self.shares[self.cells.len()..], p)
+    }
+
+    /// How saturated `p` is by all of them together. At 1 it is too dense.
+    pub fn saturation(&self, p: Pos) -> f32 {
+        saturation(&self.shares, p)
+    }
+
+    /// What density leaves of the odds of picking `p`: all of them, unless it is too dense there.
+    pub fn odds(&self, p: Pos) -> f32 {
+        thinned(self.packet.position, p, &self.shares)
+    }
+
+    /// Where the mask ends on the straight way to `p`. None if `p` is open to the packet.
+    pub fn end(&self, p: Pos) -> Option<Pos> {
+        end_of(&Packet { intention: p, ..self.packet }, &self.shares, 0.0).first().map(|c| c.point)
+    }
+}
+
 /// Where the masks end on `leg`: every hard constraint at the first point where any holds. One that it heads into
 /// by less than `graze` of its length doesn't.
 fn end_of(leg: &Packet, shares: &[Share], graze: f32) -> Vec<Constraint> {
@@ -104,12 +145,10 @@ impl Packet {
         self.held() + (impulse - way * (constants.drag_on(self.mass) * self.mass)).dot(way) >= 0.0
     }
 
-    /// What density leaves of its chance of going to `p`, and 0 where the mask ends before it.
-    pub fn leave_of(&self, p: Pos, feedback: &[Feedback], constants: &Constants) -> f32 {
+    /// The masks its cells give it, laid over one another, for looking at them the way it does.
+    pub fn laid<'a>(&self, feedback: &'a [Feedback], constants: &Constants) -> Laid<'a> {
         let masks = masks(feedback);
-        let shares = shares(&masks, constants);
-        let open = end_of(&Packet { intention: p, ..*self }, &shares, 0.0).is_empty();
-        if open { thinned(self.position, p, &shares) } else { 0.0 }
+        Laid { packet: *self, cells: masks.iter().map(|m| m.by).collect(), shares: shares(&masks, constants) }
     }
 
     /// The hard constraints on the way to the likeliest place in its cone.

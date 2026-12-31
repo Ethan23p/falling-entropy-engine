@@ -560,8 +560,10 @@ fn density_leaves_the_odds_alone_up_to_where_it_is_too_dense() {
     let u = Universe::new(physics, &[packet(1.0, c.x, c.y, 0.0, 0.0), packet(1.0, c.x - 0.9, c.y, 0.3, 0.0)]);
     let i = physics.space.region(Pos::new(c.x - 0.9, c.y));
     let (p, feedback) = (u.cells[i].cached[0], u.feedback_for(i, 0));
+    let laid = p.laid(&feedback, &physics.constants);
     let odds: Vec<f32> = (0..60)
-        .map(|k| p.leave_of(p.position + Pos::new(0.01 * k as f32, 0.0), &feedback, &physics.constants))
+        .map(|k| p.position + Pos::new(0.01 * k as f32, 0.0))
+        .map(|q| if laid.end(q).is_none() { laid.odds(q) } else { 0.0 })
         .collect();
     let end = odds.iter().position(|o| *o == 0.0).expect("it gets too dense");
     assert!(end > 5 && odds[..end].iter().all(|o| *o == 1.0) && odds[end..].iter().all(|o| *o == 0.0), "{odds:?}");

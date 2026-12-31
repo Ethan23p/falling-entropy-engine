@@ -46,7 +46,8 @@ pub enum Item {
     Slate,
     Dense,
     Everything,
-    Together,
+    IntoDense,
+    ToRest,
     Cone,
     Overlay,
     Mask,
@@ -116,6 +117,8 @@ pub enum Set {
     Wide,
     Floor,
     Size,
+    /// What a packet comes to rest on: the floor, or other packets.
+    Onto,
     /// How fast it plays, as a share of the usual.
     Pace,
     /// How many of the last phases an energy ledger adds up.
@@ -172,12 +175,27 @@ const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("sto
 const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
 
 const WIDER: Dial = d(Set::Turn, TURN.name, &[("0.02", 0.02), ("0.05", 0.05), ("0.1", 0.1)], 2);
-const CONES: &[Dial] = &[
+const PACE: Dial = d(Set::Pace, "phases a second", &[("1", 1.0), ("3", 3.0), ("8", 8.0)], 1);
+const CONES: &[Dial] = &[WIDER, d(Set::Drag, "drag", &[("0", 0.0), ("0.05", 0.05), ("0.1", 0.1)], 1), PACE];
+const LIMIT: Dial = d(Set::Dense, "too dense above", &[("0.5", 0.5), ("1", 1.0), ("2", 2.0), ("3", 3.0)], 1);
+const INTO: &[Dial] = &[
+    d(Set::Speed, "coming in at, cells per phase", &[("0.1", 0.1), ("0.2", 0.2), ("0.35", 0.35)], 1),
+    mass(1),
+    others(3),
+    LIMIT,
     WIDER,
-    d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("3", 3.0)], 2),
-    d(Set::Friction, "friction", FRICTION.options, 1),
-    d(Set::Pace, "phases a second", &[("1", 1.0), ("3", 3.0)], 0),
+    FRICTION,
+    PACE,
 ];
+const RESTS: &[Dial] = &[
+    d(Set::Onto, "comes to rest on", &[("the floor", 0.0), ("other packets", 1.0)], 0),
+    mass(1),
+    WIDER,
+    d(Set::Gravity, "gravity", &[("0.0033", 0.0033), ("0.01", 0.01), ("0.02", 0.02)], 1),
+    FRICTION,
+    d(Set::Pace, "phases a second", &[("3", 3.0), ("8", 8.0), ("20", 20.0)], 1),
+];
+const LAYERS: &[Dial] = &[others(3), LIMIT, WIDER];
 
 /// The options picked for a view's dials, in order.
 pub struct Picked<'a> {
@@ -571,15 +589,27 @@ pub const MENU: &[Exhibit] = &[
         "Cone and mask",
         &[
             v(
-                Together,
-                "together",
-                "Each packet picks one place by chance, the likelier the brighter. Where that is green, it goes there. Where it is red, the mask ends before it, so the packet runs into what is there and bounces. The ring is where it gets to. The capacity to turn is larger here than elsewhere, to be seen.",
-                CONES,
+                IntoDense,
+                "into a dense cell",
+                "A packet reads its three cells. Green is how dense they say a place is, red is too dense: the mask ends there. Its cone lies over that, brightest where it is likeliest to go. It goes for the place it picks (the ring). Where the mask ends first (the dot) it is turned back. It doesn't look for a way around.",
+                INTO,
+            ),
+            v(
+                ToRest,
+                "coming to rest",
+                "Falling, its cone is long and narrow. Every bounce leaves it shorter and wider. On the right is the same packet close up, zooming in as its cone shrinks. At rest it still picks a place every phase. Gravity makes the places below likeliest, and the mask ends right where it is, so it goes nowhere.",
+                RESTS,
+            ),
+            v(
+                Mask,
+                "layer by layer",
+                "One packet at one moment, worked out a layer per notch. First its own cone. Then the density of each of its three cells, laid over one another like transparent sheets, adding up. Where they come to too dense the mask is cut: 1 where it can get to, 0 where it can't. Then the packet picks from its cone, and goes as far as the mask lets it.",
+                LAYERS,
             ),
             v(
                 Cone,
                 "the packet's cone",
-                "Everywhere a packet could get to next, by a change of velocity it can afford. Brightest is its naive heading, where it goes most often, fading out to where it couldn't afford to go. A fast packet's cone is long and narrow, a slow one's short and wide.",
+                "Everywhere a packet could get to next, by a change of velocity it can afford. Brightest is its naive heading, where it goes most often, fading out to where it couldn't afford to go. The same packet at three speeds: the faster, the longer and narrower. As drag slows them, their cones get shorter and wider.",
                 CONES,
             ),
             v(
@@ -587,12 +617,6 @@ pub const MENU: &[Exhibit] = &[
                 "gravity as an overlay",
                 "One packet, shown twice. Above is its cone from its own momentum. Below, gravity is laid over it: a plain linear gradient from top to bottom (blue), so going anywhere lower costs less. That moves the likeliest place down, exactly to where gravity would push the packet. The ring is where it lands. Gravity is far stronger here than elsewhere, to be seen.",
                 OVERLAY,
-            ),
-            v(
-                Mask,
-                "the cells' mask",
-                "What the three nearest cells tell the outlined packet about every point near it. Red is past where the mask ends: farther into somewhere too dense, and whatever lies behind that or a wall. A packet that picks a place there runs into what is in the way. Everywhere green is open to it, however dense.",
-                CONES,
             ),
         ],
     ),
@@ -851,6 +875,11 @@ fn run_on(physics: Physics, start: Packet, (point, slant): Surface, until: usize
 /// The phase in which the floor goes.
 pub const GOES: usize = (RATE * 4.5) as usize;
 
+/// How wide the close-up of a packet coming to rest is, from its center, in cells.
+pub const CLOSE_UP: f32 = 1.15;
+/// What the notches of a packet's masks add, in the order it is worked out.
+const LAYER_NAMES: [&str; 7] = ["cone", "one", "two", "three", "mask", "pick", "after"];
+
 /// How many phases a packet gets to come to rest before it is looked at close up, and for how many.
 const RESTED: usize = 1500;
 const LOOKED_AT: usize = 24;
@@ -936,6 +965,14 @@ fn play(physics: Physics, packets: &[Packet]) -> Stage {
     let mut s = stage(physics, &[], 0);
     s.panes[0].frames = run(physics, packets, PLAYED);
     Stage { notches: vec![""; PLAYED], live: true, opens: 0, ..s }
+}
+
+/// A few phases, played one by one.
+fn slides(frames: Vec<Universe>, on: &Picked) -> Stage {
+    let mut s = stage(frames[0].physics, &[], 0);
+    s.notches = vec![""; frames.len()];
+    s.panes[0].frames = frames;
+    Stage { live: true, opens: 0, rate: on.get(Set::Pace), ..s }
 }
 
 /// The first of it, at a fifth of the speed: what happens within a few phases can be followed.
@@ -1217,23 +1254,70 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             s.panes[0].frames = follow(u, PLAYED);
             s
         }
-        Together | Cone | Mask => {
-            // All in one cell, each on its way somewhere, on a field small enough that they keep meeting.
-            let p = still(2, 2).with(|c| c.transfer = true);
-            let c = p.space.spot(middle(&p, 1, 0));
-            let start = |m, x: f32, y: f32, vx, vy| thrown(m, c.x + x, c.y + y, vx, vy);
+        IntoDense => {
+            let p = still(5, 3).with(|c| c.transfer = true);
+            let cell = middle(&p, 1, 3);
+            let c = p.space.spot(cell);
+            let mut packets = cluster(&p, cell, on.get(Set::Others));
+            packets.push(mark(thrown(on.get(Set::Mass), c.x - 2.3, c.y + 0.12, on.get(Set::Speed), 0.0)));
+            // From when its cells have first told it anything.
+            let s = slides(run(p, &packets, 25).split_off(1), on);
+            Stage { least: c - Pos::new(2.6, 0.9), most: c + Pos::new(0.8, 0.9), ..s }
+        }
+        ToRest => {
+            let p = on.tune(Physics::new(3, 3)).with(|c| (c.transfer, c.dense) = (true, 1.0));
+            let floor = p.space.spot(middle(&p, 2, 0)).y;
+            let laid = |packets: &[Packet]| {
+                let mut u = Universe::new(p, packets);
+                u.lay(Pos::new(0.0, floor), Pos::new(0.0, 1.0));
+                u
+            };
+            let mut packets = Vec::new();
+            if on.on(Set::Onto) {
+                let start = |k: usize| packet(PINK, 0.2 + 0.5 * k as f32, floor - 0.1 - 0.2 * (k % 2) as f32);
+                let mut u = laid(&(0..5).map(start).collect::<Vec<_>>());
+                (0..800).for_each(|_| u.advance());
+                packets.extend(u.packets().map(|q| packet(q.mass, q.position.x, q.position.y)));
+            }
+            packets.push(mark(packet(on.get(Set::Mass), 1.2, 0.0)));
+            let s = slides(follow(laid(&packets), 121).split_off(1), on);
+            // Room for it close up.
+            Stage { most: s.most + Pos::new(CLOSE_UP * 2.0 + 0.2, 0.0), ..s }
+        }
+        Mask => {
+            let p = still(4, 4);
+            let own = p.space.spot(middle(&p, 1, 1));
+            let at = |cell: usize, x: f32, y: f32, mass: f32| {
+                let c = p.space.spot(cell);
+                packet(mass, c.x + x, c.y + y)
+            };
+            let (dense, third) = (middle(&p, 1, 2), middle(&p, 2, 2));
             let packets = [
-                start(CYAN, -0.36, 0.02, 0.28, 0.0),
-                mark(start(YELLOW, 0.08, 0.06, -0.05, 0.16)),
-                start(GREEN, 0.3, -0.2, -0.16, 0.2),
-                start(PINK, -0.1, -0.4, 0.1, 0.24),
-                start(VIOLET, 0.0, 0.4, 0.05, -0.2),
+                at(middle(&p, 1, 1), -0.15, -0.2, YELLOW),
+                at(dense, 0.1, -0.1, on.get(Set::Others)),
+                at(dense, 0.0, 0.15, on.get(Set::Others)),
+                at(third, 0.05, 0.1, CYAN),
+                mark(thrown(CYAN, own.x + 0.05, own.y + 0.14, 0.3, 0.05)),
             ];
-            let frames = run(p, &packets, 30);
+            let mut frames = run(p, &packets, 3).split_off(1);
+            // The last notch is where it all ends up.
+            let after = frames.pop().expect("two of them");
+            frames = vec![frames[0].clone(); LAYER_NAMES.len() - 1];
+            frames.push(after);
             let mut s = stage(p, &[], 0);
-            s.notches = vec![""; frames.len()];
             s.panes[0].frames = frames;
-            Stage { live: true, opens: 0, rate: on.get(Set::Pace), ..s }
+            // Close to its three cells.
+            let (least, most) = (own - Pos::new(0.55, 0.6), own + Pos::new(1.55, 1.45));
+            Stage { notches: LAYER_NAMES.to_vec(), opens: 0, least, most, ..s }
+        }
+        Cone => {
+            // A row each, out of one another's reach.
+            let p = still(5, 3).with(|c| c.dense = f32::INFINITY);
+            let start = |row: i64, speed: f32| {
+                let c = p.space.spot(middle(&p, row, 0));
+                mark(thrown(CYAN, c.x, c.y, speed, 0.0))
+            };
+            slides(run(p, &[start(0, 0.4), start(1, 0.2), start(2, 0.07)], 13).split_off(1), on)
         }
         Overlay => {
             const LASTS: usize = 8;
@@ -1377,6 +1461,29 @@ mod tests {
     }
 
     /// Of two alike, one stops and the other goes on.
+    /// What the exhibits of cone and mask draw is what the packet then does.
+    #[test]
+    fn exhibits_a_packet_goes_where_its_masks_and_cone_say() {
+        for item in [IntoDense, ToRest, Mask] {
+            let frames = build(item, &opening(item)).panes.remove(0).frames;
+            let (mut stopped, mut seen) = (0, 0);
+            for two in frames.windows(2) {
+                let (u, next) = (&two[0], two[1].packets().find(is_subject).expect("it stays"));
+                let all = u.cells.iter().enumerate();
+                let (i, n) = all.clone().find_map(|(i, c)| Some((i, c.cached.iter().position(is_subject)?))).unwrap();
+                let p = u.cells[i].cached[n];
+                if two[1].cells[i].phase == u.cells[i].phase {
+                    continue;
+                }
+                let path = p.path(&u.feedback_for(i, n), &u.physics.constants);
+                let to = u.physics.space.spot(i) + path.to;
+                assert!(next.position.distance(to) < 1e-4, "{item:?}: {:?} for {to:?}", next.position);
+                (stopped, seen) = (stopped + usize::from(!path.stopped.is_empty()), seen + 1);
+            }
+            assert!(stopped > 0 && seen > 0, "{item:?}: {stopped} of {seen}");
+        }
+    }
+
     #[test]
     fn exhibits_a_packet_passes_its_motion_on() {
         let stage = build(Item::Passing, &opening(Item::Passing));
