@@ -223,6 +223,12 @@ pub struct Constants {
     pub full: f32,
     /// Two packets nearer than this are in the same spot, in cells: one of them has to go.
     pub apart: f32,
+    /// The set distance between a cell's natives, by their mass: 1 spreads them just as evenly as a full cell has room
+    /// for. 0 is off.
+    pub spacing: f32,
+    /// How strongly natives closer than that are nudged apart, as a share of what is too dense. It only turns them, and
+    /// adds no momentum. 0 is off.
+    pub nudge: f32,
     /// How far everything that holds still is blurred, in cells. A static packet of slate makes 1 where it is, a solid
     /// or the play field's edge at its surface, and that falls to 0 this far away. It all adds up, with the packets'
     /// density over `dense`: where that comes to 1, no packet gets any farther in.
@@ -274,6 +280,8 @@ impl Physics {
             follow: true,
             full: 1.0,
             apart: 0.05,
+            spacing: 1.0,
+            nudge: 0.3,
             blur: 0.25,
             transfer: false,
             standing: false,
