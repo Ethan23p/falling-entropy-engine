@@ -8,6 +8,9 @@ use crate::{Constants, Pos};
 /// region that ends in the same region or an adjacent one, whose cell can take the packet up.
 pub(crate) const FARTHEST: f32 = 0.577_35;
 
+/// As high as a stray's score counts. Past that they are all alike.
+pub const MOST_STRAY: u32 = 7;
+
 /// The three cells around a packet, each as the way there from the cell caching it: itself, then the
 /// others nearest first. A packet at the end of a column has two.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -45,7 +48,8 @@ pub struct Packet {
     /// How many others in its cell are the same in every way that counts: what the cell tells two such
     /// packets apart by, so that they never do the same.
     pub twin: u32,
-    /// Its cell's tag: for how many phases on end it has been unwanted where it is. The more, the sooner it is out.
+    /// Its tag, which goes with it from cell to cell: one more for every phase it is a stray, up to `MOST_STRAY`, and one
+    /// less for every phase it isn't. Of the strays around, the one with the most goes first.
     pub score: u32,
     /// For telling packets apart, nothing else.
     pub colour: u32,
@@ -134,7 +138,7 @@ impl Packet {
         let mut turning = Turned::default();
         let mut granted = 0.0;
         if path.eased && constants.follow {
-            if masks(feedback).iter().any(|m| m.senses.as_ref().is_some_and(|s| s.unwanted)) {
+            if masks(feedback).iter().any(|m| m.senses.as_ref().is_some_and(|s| s.stray)) {
                 next.momentum = self.granted().momentum;
             }
             granted = next.held() - self.held();
@@ -307,8 +311,11 @@ impl Packet {
             }
         }
         next.intention = next.cone_with(next.impulse, constants).0;
-        next.score =
-            if masks.iter().any(|m| m.senses.as_ref().is_some_and(|s| s.unwanted)) { self.score + 1 } else { 0 };
+        next.score = if masks.iter().any(|m| m.senses.as_ref().is_some_and(|s| s.stray)) {
+            (self.score + 1).min(MOST_STRAY)
+        } else {
+            self.score.saturating_sub(1)
+        };
         next.phase += 1;
         next
     }

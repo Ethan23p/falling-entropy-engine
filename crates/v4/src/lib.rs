@@ -39,7 +39,7 @@ pub use cone::{Laid, Mask, Path, Ray, Region, Senses};
 pub use field::{Field, Kind, Mode};
 pub use map::{Map, Placed};
 pub use overlap::{Overlap, overlaps};
-pub use packet::{Bounce, Impact, Locale, Outcome, Packet};
+pub use packet::{Bounce, Impact, Locale, MOST_STRAY, Outcome, Packet};
 pub use physics::{Constants, Lattice, Physics, ROW, Space};
 pub use pos::Pos;
 pub use slate::{dot, strokes};

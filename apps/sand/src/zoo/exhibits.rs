@@ -651,7 +651,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Easing,
                 "the cell",
-                "One cell on the ground starts with far more mass than it has room for. Red cells have too much. In there, packets sense which way it gets less dense, and pick a way out of all those they could go (white arrow). Their velocity follows. The cell keeps as much as it has room for, nearest its center of mass, and tells the rest to move (ringed, brighter the longer it has been told). Switch the sense off to see packets halted by the density instead.",
+                "One cell on the ground starts with far more mass than it has room for. Red cells have too much. A cell has room for some natives: the packets closest to its center of mass, and the slowest. The rest are strays (ringed), and it directs them toward less dense (white arrow). The longer one has been a stray, the brighter its ring, and the sooner it goes. Switch the sense off to see packets halted by the density instead.",
                 OVERFULL,
             ),
             v(
@@ -1365,7 +1365,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let mut packets: Vec<Packet> = (0..count as usize).map(place).collect();
             let close_up = item == OneRegion;
             if close_up {
-                // One near the edge of the cell: it has the farthest to its center of mass, so it is told to move.
+                // One near the edge of the cell: it has the farthest to its center of mass, so it is a stray.
                 let last = packets.pop().expect("at least one");
                 packets.push(mark(last));
             }

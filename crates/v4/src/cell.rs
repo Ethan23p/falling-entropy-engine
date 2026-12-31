@@ -286,7 +286,10 @@ impl Cell {
         };
         let all = self.cached.iter().fold(Body::default(), |all, p| all.with(p, 1.0));
         let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().map(move |p| (n, p)));
-        let extra = if constants.easing > 0.0 { self.extra(neighbours, constants) } else { Vec::new() };
+        let sensing = constants.easing > 0.0;
+        let own = self.cached.iter().filter(|_| sensing);
+        let beside: Vec<Option<Pos>> = own.map(|p| self.beside(neighbours, p, constants)).collect();
+        let strays = if sensing { self.strays(neighbours, &beside, constants) } else { Vec::new() };
         let answer = |(n, p): (Neighbour, &Packet)| {
             let (passed, own) = (owed(&n, p), n.way == Pos::default());
             if !p.locale.cells().any(|way| way == n.way * -1.0) {
@@ -296,48 +299,54 @@ impl Cell {
             // A packet meets the others in its cell's field, not itself.
             let body = constants.transfer.then(|| if own { all.with(p, -1.0) } else { all });
             let mut mask = self.mask(&self.sees(&n, p), own, body);
-            if own && constants.easing > 0.0 {
-                let k = self.cached.iter().position(|q| std::ptr::eq(q, p));
-                mask.senses = self.senses(neighbours, p, k.is_some_and(|k| extra[k]), constants);
+            if own && sensing {
+                let k = self.cached.iter().position(|q| std::ptr::eq(q, p)).expect("it is one of its own");
+                mask.senses = self.senses(neighbours, p, strays[k], beside[k], constants);
             }
             Some(Feedback { by: Pos::default(), from: n.way, packet: *p, mask: Some(mask), passed })
         };
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
     }
 
-    /// Which packets this cell would rather have elsewhere, in the order it has them cached. The rest are its natives.
+    /// How far from its center of mass one of its packets could be a phase from now. The closest and slowest make the
+    /// best natives.
+    fn roams(&self, packet: &Packet) -> f32 {
+        packet.position.distance(self.density().origin) + packet.velocity().length()
+    }
+
+    /// Which packets are strays, in the order this cell has them cached, given those that share a spot with a better
+    /// native. The rest are its natives.
     ///
-    /// It aims for as much mass as its limit has room for, and picks its natives up to that: those it is the happiest with
-    /// first, then the nearest to its center of mass. One is too many when there is no room for all of it with what
-    /// is kept already. A packet by itself stays, however heavy it is. The cell never tries to get denser.
-    fn extra(&self, neighbours: &[Neighbour], constants: &Constants) -> Vec<bool> {
-        let mut extra = vec![false; self.cached.len()];
+    /// It aims for as much mass as its limit has room for, and picks its natives up to that, the best ones first. One
+    /// is a stray when there is no room for all of it with the natives picked already. A packet by itself stays, however
+    /// heavy it is. The cell never tries to get denser.
+    fn strays(&self, neighbours: &[Neighbour], beside: &[Option<Pos>], constants: &Constants) -> Vec<bool> {
+        let mut strays: Vec<bool> = beside.iter().map(Option::is_some).collect();
         let mine = Field::local_density(&self.cached);
         let around: f32 = neighbours.iter().map(|n| n.cell.density().shifted(n.way).at(mine.origin).max(0.0)).sum();
         let room = 3.0 * constants.full * constants.dense - around;
         if mine.value <= room {
-            return extra;
+            return strays;
         }
-        let mut all: Vec<(usize, &Packet)> = self.cached.iter().enumerate().collect();
-        let far = |p: &Packet| p.position.distance(mine.origin);
-        all.sort_by(|(_, a), (_, b)| {
-            (a.score.cmp(&b.score)).then(far(a).total_cmp(&far(b))).then(a.lot().total_cmp(&b.lot()))
-        });
+        let mut all: Vec<(usize, &Packet)> = self.cached.iter().enumerate().filter(|(k, _)| !strays[*k]).collect();
+        all.sort_by(|(_, a), (_, b)| self.roams(a).total_cmp(&self.roams(b)).then(a.lot().total_cmp(&b.lot())));
         let mut kept = 0.0;
         for (k, p) in all {
-            extra[k] = kept > 0.0 && kept + p.mass > room;
-            kept += if extra[k] { 0.0 } else { p.mass };
+            strays[k] = kept > 0.0 && kept + p.mass > room;
+            kept += if strays[k] { 0.0 } else { p.mass };
         }
-        extra
+        strays
     }
 
-    /// Where the packet is that this one shares a spot with, if that is the one that stays. Whichever cells they are
-    /// in, both work it out from the same published state, so exactly one of the two goes.
+    /// Where the packet is that this one shares a spot with, if that is the better native: two inside each other are
+    /// never both natives. Whichever cells they are in, both work it out from the same published state, so exactly one
+    /// of the two is a stray.
     fn beside(&self, neighbours: &[Neighbour], packet: &Packet, constants: &Constants) -> Option<Pos> {
+        let mine = self.roams(packet);
         let near = |n: Neighbour| {
             let stays = move |q: &&Packet| {
                 (q.position + n.way).distance(packet.position) < constants.apart && {
-                    let by_lot = q.score.cmp(&packet.score).then_with(|| q.lot().total_cmp(&packet.lot()));
+                    let by_lot = n.cell.roams(q).total_cmp(&mine).then_with(|| q.lot().total_cmp(&packet.lot()));
                     by_lot.then(q.twin.cmp(&packet.twin)) == Ordering::Less
                 }
             };
@@ -348,25 +357,34 @@ impl Cell {
 
     /// What one of its packets senses of the density around it: every density field this cell reads, just as they are,
     /// with the packet in them, and never flattened, however dense it is. Only where that matters: in a place that is too
-    /// dense, for a packet too many, or for one that shares its spot.
-    fn senses(&self, neighbours: &[Neighbour], packet: &Packet, extra: bool, constants: &Constants) -> Option<Senses> {
-        let beside = self.beside(neighbours, packet, constants);
+    /// dense, and for a stray.
+    fn senses(
+        &self,
+        neighbours: &[Neighbour],
+        packet: &Packet,
+        stray: bool,
+        beside: Option<Pos>,
+        constants: &Constants,
+    ) -> Option<Senses> {
         // A native at rest is where it belongs. One on the move still reads which way it gets less dense.
-        if !extra && beside.is_none() && packet.resting() {
+        if !stray && packet.resting() {
             return None;
         }
         let field = |n: Neighbour| n.cell.density().shifted(n.way);
         let mut fields: Vec<Field> = self.and(neighbours).map(field).filter(|f| f.value > 0.0).collect();
         let here = fields.iter().map(|f| f.at(packet.position).max(0.0)).sum::<f32>() / 3.0;
         let inside = here >= constants.full * constants.dense;
-        if !inside && !extra && beside.is_none() {
+        if !inside && !stray {
             return None;
         }
         // One more little field, only in this packet's mask: the spot that is taken.
         let taken = 3.0 * constants.dense;
         let spot = |p| Field { value: taken, slope: taken / constants.apart, origin: p, ..Field::local_density([]) };
         fields.extend(beside.map(spot));
-        Some(Senses { unwanted: extra || beside.is_some(), fields: fields.into() })
+        // Which of the strays goes first is between it and those around: the ones that have been strays for longest.
+        let most = self.and(neighbours).flat_map(|n| &n.cell.cached).map(|q| q.score).max().unwrap_or(0);
+        let priority = (1 + packet.score) as f32 / (1 + most) as f32;
+        Some(Senses { stray, priority, fields: fields.into() })
     }
 
     /// The mask this cell gives a packet, positioned from here. `own` if it is one of its own packets.

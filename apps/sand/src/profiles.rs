@@ -144,7 +144,7 @@ const ALL: &[(&str, &str, Change)] = &[
     }),
     (
         "Sim: No sense of density (v4.53)",
-        "Packets bounce off density even inside a full cell, and no cell tells one to move. Good to compare with.",
+        "Packets bounce off density even inside a full cell, and no cell directs one out. Good to compare with.",
         |c| c.constants.easing = 0.0,
     ),
     ("Sim: Shallow cells (v4.55)", "Cells hold about half as much, just room for one violet. Piles are taller.", |c| {
