@@ -143,14 +143,19 @@ const ALL: &[(&str, &str, Change)] = &[
         c.constants.transfer = false
     }),
     (
+        "Sim: No sense of density (v4.53)",
+        "Packets bounce off density even inside a full cell, and no cell tells one to move. Good to compare with.",
+        |c| c.constants.easing = 0.0,
+    ),
+    (
         "Sim: Shallow cells (v4.48)",
         "Cells hold a third as much, so piles are taller and collisions more common.",
         |c| c.constants.dense = 1.0,
     ),
     (
-        "Sim: Rest as a balance (v4.47)",
-        "On trial. A packet at rest keeps pushing down and is pushed back up. Watch light ones hop on top of a pool.",
-        |c| c.constants.standing = true,
+        "Sim: No grant at rest (v4.53)",
+        "Gravity gives nothing to a packet that is held up. Pools come to rest completely, and stay there.",
+        |c| c.constants.standing = false,
     ),
     ("Sim: Airy piles (v4.33)", "Less mass fits in a cell, so piles are tall.", |c| c.constants.dense = 0.4),
     ("Sim: Exact test constants (v4.33)", "What the exact tests of the model run on: high costs, firm fields.", |c| {

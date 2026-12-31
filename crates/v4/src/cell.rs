@@ -1,5 +1,6 @@
 //! Cells, the environment: what one holds and publishes, and its update.
 
+use crate::cone::Senses;
 use crate::packet::Locale;
 use crate::{Constants, Field, Impact, Kind, Mask, Packet, Pos, Solid};
 use std::cmp::Ordering;
@@ -285,6 +286,7 @@ impl Cell {
         };
         let all = self.cached.iter().fold(Body::default(), |all, p| all.with(p, 1.0));
         let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().map(move |p| (n, p)));
+        let extra = if constants.easing > 0.0 { self.extra(neighbours, constants) } else { Vec::new() };
         let answer = |(n, p): (Neighbour, &Packet)| {
             let (passed, own) = (owed(&n, p), n.way == Pos::default());
             if !p.locale.cells().any(|way| way == n.way * -1.0) {
@@ -293,10 +295,89 @@ impl Cell {
             }
             // A packet meets the others in its cell's field, not itself.
             let body = constants.transfer.then(|| if own { all.with(p, -1.0) } else { all });
-            let mask = self.mask(&self.sees(&n, p), own, body);
+            let mut mask = self.mask(&self.sees(&n, p), own, body);
+            if own && constants.easing > 0.0 {
+                let k = self.cached.iter().position(|q| std::ptr::eq(q, p));
+                mask.senses = self.senses(neighbours, p, k.is_some_and(|k| extra[k]), constants);
+            }
             Some(Feedback { by: Pos::default(), from: n.way, packet: *p, mask: Some(mask), passed })
         };
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
+    }
+
+    /// Which packets this cell would rather have elsewhere, in the order it has them cached.
+    ///
+    /// It aims for as much mass as its limit has room for, and keeps packets up to that: those it is the happiest with
+    /// first, then the nearest to its center of mass. As ever, a packet meets the density of the others, so one is
+    /// too many when what is kept already fills the cell without it. The cell never tries to get denser.
+    fn extra(&self, neighbours: &[Neighbour], constants: &Constants) -> Vec<bool> {
+        let mut extra = vec![false; self.cached.len()];
+        let mine = Field::local_density(&self.cached);
+        let around: f32 = neighbours.iter().map(|n| n.cell.density().shifted(n.way).at(mine.origin).max(0.0)).sum();
+        let room = 3.0 * constants.full * constants.dense - around;
+        if mine.value <= room {
+            return extra;
+        }
+        let mut all: Vec<(usize, &Packet)> = self.cached.iter().enumerate().collect();
+        let far = |p: &Packet| p.position.distance(mine.origin);
+        all.sort_by(|(_, a), (_, b)| {
+            (a.score.cmp(&b.score)).then(far(a).total_cmp(&far(b))).then(a.lot().total_cmp(&b.lot()))
+        });
+        let mut kept = 0.0;
+        for (k, p) in all {
+            extra[k] = kept > room;
+            kept += if extra[k] { 0.0 } else { p.mass };
+        }
+        extra
+    }
+
+    /// Where the packet is that this one shares a spot with, if that is the one that stays. Whichever cells they are
+    /// in, both work it out from the same published state, so exactly one of the two goes.
+    fn beside(&self, neighbours: &[Neighbour], packet: &Packet, constants: &Constants) -> Option<Pos> {
+        let near = |n: Neighbour| {
+            let stays = move |q: &&Packet| {
+                (q.position + n.way).distance(packet.position) < constants.apart && {
+                    let by_lot = q.score.cmp(&packet.score).then_with(|| q.lot().total_cmp(&packet.lot()));
+                    by_lot.then(q.twin.cmp(&packet.twin)) == Ordering::Less
+                }
+            };
+            n.cell.cached.iter().find(stays).map(|q| q.position + n.way)
+        };
+        self.and(neighbours).find_map(near)
+    }
+
+    /// What one of its packets senses of the density around it: every density field this cell reads, without the
+    /// packet's own mass, and never flattened, however dense it is. Only where that matters: in a place that is too
+    /// dense, for a packet too many, or for one that shares its spot.
+    fn senses(&self, neighbours: &[Neighbour], packet: &Packet, extra: bool, constants: &Constants) -> Option<Senses> {
+        let beside = self.beside(neighbours, packet, constants);
+        // One at rest that may stay only wants down: it is held up, and keeps out of the way of those told to go.
+        if !extra && beside.is_none() && packet.resting() {
+            return None;
+        }
+        // Its mass is where it was in the fields, which are a phase old.
+        let was = packet.position - packet.outcome.covered;
+        let home = self.region(was);
+        let field = |n: Neighbour| {
+            let f = n.cell.density().shifted(n.way);
+            if n.way == home { f.without(packet.mass, was) } else { f }
+        };
+        let mut fields: Vec<Field> = self.and(neighbours).map(field).filter(|f| f.value > 0.0).collect();
+        let here = fields.iter().map(|f| f.at(packet.position).max(0.0)).sum::<f32>() / 3.0;
+        let inside = here >= constants.full * constants.dense;
+        if !inside && !extra && beside.is_none() {
+            return None;
+        }
+        // A full cell rejects what comes from outside, unless its own is the fuller one even without it.
+        let own = self.density().value - packet.mass;
+        let room = 3.0 * constants.full * constants.dense;
+        let full = |n: &&Neighbour| n.cell.density().value + packet.mass > room && n.cell.density().value > own;
+        let rejects = neighbours.iter().filter(full).map(|n| n.way).collect();
+        // One more little field, only in this packet's mask: the spot that is taken.
+        let taken = 3.0 * constants.dense;
+        let spot = |p| Field { value: taken, slope: taken / constants.apart, origin: p, ..Field::local_density([]) };
+        fields.extend(beside.map(spot));
+        Some(Senses { inside, unwanted: extra || beside.is_some(), fields: fields.into(), rejects })
     }
 
     /// The mask this cell gives a packet, positioned from here. `own` if it is one of its own packets.
@@ -309,6 +390,7 @@ impl Cell {
             solids: if own { self.solids_near.clone() } else { Arc::default() },
             slate: if own { self.slate_near.clone() } else { Arc::default() },
             density,
+            senses: None,
             overlays: gravity.map(impulse).collect(),
             body,
         }

@@ -57,7 +57,7 @@ fn layers(item: Item) -> Layers {
         CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
-        Everything => PLAIN,
+        Everything | Easing => PLAIN,
         Regions | IntoPool | Momentum | Resting | LedgerOne | LedgerThree | LedgerPool | Floorless | Slant => {
             Layers { held: true, ..PLAIN }
         }
@@ -555,6 +555,45 @@ impl Zoo {
                 if met > limit {
                     let size = Vec2::new(a.scale * step * 0.8, a.scale * 0.015);
                     shapes.rect(a.px(q + w.offset), size, rgba(BLOCKED, 0.8)).rotate(-0.8);
+                }
+            }
+        }
+    }
+
+    /// The cells with more mass than they have room for, the packets told to move, and the ways picked by sense.
+    fn draw_easing(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        let k = a.scale;
+        let at = |p: Pos| a.px(p + w.offset);
+        let over: Vec<&v4::Placed> = w.u.cells.iter().filter(|c| too_much(c, &w.u.physics.constants)).collect();
+        for c in &over {
+            cell_fill(shapes, &w.u, at(c.position), k * 0.98, overlay::mix(SURFACE, BLOCKED, 0.2));
+        }
+        for c in &over {
+            hex_outline(shapes, at(c.position), k * 0.98, k * 0.03, rgba(BLOCKED, 0.9));
+        }
+        for p in w.u.packets() {
+            self.draw_packet(shapes, a, w.offset, p, 1.0);
+        }
+        for f in w.u.cells.iter().flat_map(|c| &c.feedback).filter(|f| wants_out(f)) {
+            // Next to none for one just tagged, up to all of it.
+            let bright = 0.25 + 0.75 * (1.0 - 1.0 / (1.0 + f.packet.score as f32 / 8.0));
+            ring(shapes, at(f.packet.position), k * WIDE * 0.62, rgba(CELL, bright), k * 0.03);
+        }
+        let Some(pane) = self.stage.panes.iter().find(|p| p.offset == w.offset) else { return };
+        let u = &pane.frames[self.notch];
+        for (i, c) in u.cells.iter().enumerate() {
+            let spot = u.physics.space.spot(i);
+            for (n, p) in c.cached.iter().enumerate() {
+                let path = p.path(&u.feedback_for(i, n), &u.physics.constants);
+                if path.eased {
+                    let way = (path.to - p.position).unit() * 0.42;
+                    overlay::arrow(
+                        shapes,
+                        at(spot + p.position),
+                        at(spot + p.position + way),
+                        k * 0.035,
+                        rgba(INK, 1.0),
+                    );
                 }
             }
         }
@@ -1130,6 +1169,7 @@ impl Zoo {
                     self.draw_packet(shapes, a, w.offset, q, 1.0);
                 }
             }
+            Easing => self.draw_easing(shapes, a, w),
             Passing | PassingFew => self.draw_passing(shapes, a, w),
             Cradle => {
                 for p in u.packets() {
@@ -1670,6 +1710,17 @@ impl Zoo {
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
+            Easing => {
+                let said = || u.cells.iter().flat_map(|c| &c.feedback).filter(|f| wants_out(f));
+                let over = u.cells.iter().filter(|c| too_much(c, &p.constants)).count();
+                row("cells with too much", over.to_string());
+                let most = u.cells.iter().map(|c| c.density().value).fold(0.0, f32::max);
+                let room = 3.0 * p.constants.full * p.constants.dense;
+                row("most in one cell", format!("{}, room for {}", num(most), num(room)));
+                row("told to move", said().count().to_string());
+                let longest = said().map(|f| f.packet.score).max().unwrap_or(0);
+                row("told the longest", format!("{longest} phases"));
+            }
             Walls | Straight | Slate => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
             Pull => {
                 row(
@@ -1988,6 +2039,16 @@ fn num1(v: f32) -> String {
 }
 
 // Drawing.
+
+/// Whether the cell that gave this feedback told the packet to move.
+fn wants_out(f: &Feedback) -> bool {
+    f.mask.as_ref().is_some_and(|m| m.senses.as_ref().is_some_and(|s| s.unwanted))
+}
+
+/// Whether a cell has more mass than it aims for.
+fn too_much(c: &v4::Placed, constants: &v4::Constants) -> bool {
+    c.density().value > 3.0 * constants.full * constants.dense
+}
 
 fn cell_fill(shapes: &mut Shapes, u: &Map, c: Vec2, scale: f32, color: u32) {
     match u.physics.space.lattice {

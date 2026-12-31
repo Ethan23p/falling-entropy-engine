@@ -82,6 +82,7 @@ pub fn physics(columns: usize, rows: usize) -> Physics {
     Physics::new(columns, rows).with(|c| {
         c.transfer = true;
         (c.dense, c.drag, c.friction, c.mass_effect) = (3.0, 0.0002, 0.006, 2.0);
+        (c.easing, c.standing) = (1.0, true);
     })
 }
 
@@ -374,6 +375,37 @@ pub const ALL: &[Scene] = &[
         times: &[0, 60, 150, 300, 600, 900, 1200, 1500],
         watch: Some(Watch { name: "out", rows: 8..16, columns: 0..24 }),
         checks: &[Check::AtLeast("out", 30.0)],
+    },
+    Scene {
+        name: "Pit",
+        intent: "Pit: a block of mixed packets drops into a narrow pit, far too many at once for the cells down there.",
+        expect: &[
+            "packets in the over-dense cells at the bottom find their way to where it is less dense",
+            "in the end hardly any place is too dense, unlike with `easing` at 0",
+        ],
+        map: &[
+            "................",
+            "....53142531....",
+            "....21534215....",
+            "....45213453....",
+            "....13452134....",
+            "....52341521....",
+            "................",
+            "................",
+            "................",
+            "#####......#####",
+            "#####......#####",
+            "#####......#####",
+            "#####......#####",
+        ],
+        solids: AS_CELLS,
+        slate: NO_SLATE,
+        pours: None,
+        tune: AS_IS,
+        settle: 0,
+        times: &[0, 40, 70, 100, 150, 240, 400, 700, 1200, 2000],
+        watch: Some(Watch { name: "in the pit", rows: 9..13, columns: 5..11 }),
+        checks: &[Check::AtMost("fastest", 0.1)],
     },
     Scene {
         name: "Basin",
@@ -775,6 +807,14 @@ impl Run {
         self.lately.clear();
     }
 
+    /// How far over too dense it is where a packet is, by the others, as a share of that: the average of all of them.
+    fn squeezed(&self) -> f32 {
+        let map = self.universe.map();
+        let dense = self.universe.physics.constants.dense;
+        let over = |p: &Packet| (map.density_met(p, p.position) / dense - 1.0).max(0.0);
+        map.packets().map(over).sum::<f32>() / map.packets().count().max(1) as f32
+    }
+
     /// One more packet, from outside.
     pub fn pour(&mut self, p: &Packet) {
         self.ledger.supernatural += p.held() as f64;
@@ -879,6 +919,7 @@ impl Run {
             ("outside".into(), (0..u.cells.len()).map(outside).sum::<usize>() as f32),
             ("overlaps".into(), overlaps(all.iter().copied(), 0.05).len() as f32),
             ("fastest".into(), fastest),
+            ("squeezed".into(), self.squeezed()),
         ];
         for (mass, ..) in matter::MATTER {
             let of: Vec<f32> = all.iter().filter(|p| p.mass == mass).map(|p| floor - p.position.y).collect();

@@ -212,6 +212,16 @@ pub struct Constants {
     /// A packet's capacity to turn: the most its velocity could change by its own choice in a phase, in
     /// cells per phase. At 0 it goes straight ahead or not at all.
     pub turn: f32,
+    /// How much a packet somewhere too dense leans toward less dense, by how steeply that falls off. At 0 packets
+    /// don't sense it, and cells tell none to move.
+    pub easing: f32,
+    /// Whether a packet's velocity follows the way it picked by what it senses, or only its position does.
+    pub follow: bool,
+    /// How much mass a cell aims for, as a share of what its limit, `dense`, has room for. It keeps packets up to that
+    /// and eases out the rest.
+    pub full: f32,
+    /// Two packets nearer than this are in the same spot, in cells: one of them has to go.
+    pub apart: f32,
     /// How far everything that holds still is blurred, in cells. A static packet of slate makes 1 where it is, a solid
     /// or the play field's edge at its surface, and that falls to 0 this far away. It all adds up, with the packets'
     /// density over `dense`: where that comes to 1, no packet gets any farther in.
@@ -219,7 +229,7 @@ pub struct Constants {
     /// Whether a density field passes on what bounces off it to the packets making it. If not, it
     /// stands as firm as a boundary.
     pub transfer: bool,
-    /// On trial: whether gravity grants a packet its momentum where its way is refused, too, so that at rest it
+    /// Whether gravity grants a packet its momentum where its way is refused, too, so that at rest it
     /// has something to push with. That is worth starting from a standstill, whatever the packet had already.
     pub standing: bool,
     /// Whether a cell throws when it comes to add up two packets in the same spot, for finding out how
@@ -259,6 +269,10 @@ impl Physics {
             mass_effect: 0.0,
             contentment: 0.0,
             turn: 0.02,
+            easing: 0.0,
+            follow: true,
+            full: 1.0,
+            apart: 0.05,
             blur: 0.25,
             transfer: false,
             standing: false,
