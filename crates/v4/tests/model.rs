@@ -29,6 +29,16 @@ fn alone(physics: Physics, start: Packet, phases: usize) -> Vec<Packet> {
     (0..phases).map(step).collect()
 }
 
+/// What gravity pushes a packet with in a phase, with the constants of these tests.
+fn tug(p: &Packet) -> Pos {
+    Pos::new(0.0, p.mass * Physics::new(3, 3).constants.gravity)
+}
+
+/// The energy one push of gravity's gives a packet from a standstill: as much as it has to push with where it is held up.
+fn one_push(p: &Packet) -> f32 {
+    0.5 * tug(p).dot(tug(p)) / p.mass
+}
+
 /// Density fields pass on what bounces off them.
 fn passing(physics: Physics) -> Physics {
     physics.with(|c| c.transfer = true)
@@ -136,7 +146,9 @@ fn gravity_counts_once_however_many_cells_signal_it() {
         3
     );
     u.advance();
-    assert!((u.packets().next().unwrap().impulse.y - 2.0 * physics.constants.gravity).abs() < 1e-7);
+    let first = u.packets().next().unwrap().outcome.arrived.y;
+    // Less a hair of drag.
+    assert!((first / (2.0 * physics.constants.gravity) - 1.0).abs() < 0.03, "{first}, in its first phase already");
 }
 
 #[test]
@@ -271,10 +283,13 @@ fn every_packets_books_add_up(physics: Physics) {
             assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0, "{b:?} to {a:?}");
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
-            // An impulse gives by how far the packet went.
-            assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+            // Gravity gives by how far the packet went. Held up, it pushes too, and that never comes to more than one push.
+            let held_up = o.entered - tug(b).dot(o.covered);
+            let fell = 0.5 * o.arrived.dot(o.arrived) / a.mass;
+            assert!(held_up > -1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+            assert!(held_up < 1e-6 * (1.0 + b.held()) || fell < 1.01 * one_push(b), "{b:?} to {a:?}");
             // Whichever way it turned, it got no farther than straight ahead.
-            let farthest = b.velocity().length() + 0.5 * b.impulse.length() / b.mass;
+            let farthest = b.velocity().length() + 0.5 * tug(b).length() / b.mass;
             assert!(o.covered.length() <= farthest + 1e-5, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
@@ -296,11 +311,13 @@ fn momentum_and_position_are_one_statement() {
     let physics = Physics::of(Space::column(7));
     let path = alone(physics, packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
     let weight = 2.0 * physics.constants.gravity;
-    let (mut moved, mut burned) = (0.0, 0.0);
+    let (mut moved, mut burned, mut held_up) = (0.0, 0.0, 0.0);
     for p in &path {
         moved += p.outcome.moving;
         burned += p.outcome.turning + p.outcome.dropped;
-        let fallen = (p.held() + moved + burned) / weight;
+        // Where its way is refused, gravity pushes without covering anything.
+        held_up += p.outcome.entered - weight * p.outcome.covered.y;
+        let fallen = (p.held() + moved + burned - held_up) / weight;
         assert!((fallen - p.position.y).abs() < 1e-3, "{fallen} for {p:?}");
     }
 }
@@ -316,32 +333,36 @@ fn momentum_turning_around_pays_for_the_whole_swing() {
     assert!((bounce.momentum.x - 0.12).abs() < 1e-5, "{bounce:?}");
 }
 
+/// Gravity is a constant force, at rest too: it pushes the packet down, what holds it up pushes it back up, and what it
+/// has never comes to more than one of those pushes.
 #[test]
-fn momentum_rest_covers_nothing_so_nothing_is_given() {
-    let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
-    for w in path[430..].windows(2) {
-        let o = w[1].outcome;
-        // It means to go down and is refused. No distance, so gravity gives nothing for it.
-        assert!(w[0].intention.y > w[0].position.y, "{:?}", w[0]);
-        assert!(o.covered.length() < 1e-5 && o.entered.abs() < 1e-7 && o.moving.abs() < 1e-7, "{:?}", w[1]);
-        // Turning takes from what it has left, so that only gets less.
-        assert!(w[1].held() <= w[0].held(), "{w:?}");
-    }
-    assert!(path[479].held() < 1e-3 * path[430].held().max(1e-9), "{:?}", path[479]);
+fn momentum_rest_is_one_push_down_and_one_back_up() {
+    let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 1500);
+    let late = &path[450..];
+    assert!(late.iter().all(|p| p.held() < one_push(p)), "never more than one push");
+    let off = |p: &Packet| p.position - late[0].position;
+    let most = late.iter().map(off).fold(Pos::default(), |a, o| Pos::new(a.x.max(o.x.abs()), a.y.max(o.y.abs())));
+    assert!(most.x < 0.02 && most.y < 0.002, "and it stays where it is: {most:?}");
+    let refused = late.iter().filter(|p| p.outcome.arrived.y > 0.0 && p.momentum.y < 0.0).count();
+    assert!(refused * 3 > late.len(), "again and again: {refused} of {}", late.len());
 }
 
-/// Rest is the same for a packet held up by others' fields as for one on the floor. When exactly it comes is
-/// down to chance, and to how a machine rounds, so this gives it time. Two of them may share a spot: nothing keeps
-/// packets of one cell apart here.
+/// Rest is the same for a packet held up by others' fields as for one on the floor: it stays in place, with a few pushes
+/// of gravity's at most, its own and those of the ones on top of it. Two of them may share a spot: nothing keeps packets
+/// of one cell apart here.
 #[test]
 fn momentum_rest_comes_to_every_packet_of_a_pool() {
     for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
-        let mut phase = 0;
+        let (mut phase, mut from) = (0, Vec::new());
         pool(Some(3.0), masses, 1200, |u| {
             phase += 1;
-            for p in u.packets().filter(|_| phase > 1180) {
-                assert!(p.outcome.covered.length() < 1e-3, "still moving in phase {phase}: {p:?}");
-                assert!(p.intention.y > p.position.y, "it still means to go down: {p:?}");
+            if phase == 1140 {
+                from = u.packets().map(|p| p.position).collect();
+            }
+            for p in u.packets().filter(|_| phase > 1140) {
+                let moved = from.iter().map(|q| q.distance(p.position)).fold(f32::MAX, f32::min);
+                assert!(moved < 0.1, "still moving in phase {phase}: {p:?}");
+                assert!(p.momentum.length() < 6.0 * tug(&p).length(), "{p:?}");
             }
         });
     }
@@ -353,12 +374,13 @@ fn momentum_rest_still_means_to_go_down_and_falls_without_the_boundary() {
     for contentment in [0.0, 0.0005] {
         let column = |rows| Physics::of(Space::column(rows)).with(|c| c.contentment = contentment);
         let rested = alone(column(3), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
-        assert!(rested[400..].iter().all(|p| p.intention.y > p.position.y), "it means to go down");
+        let down = rested[400..].iter().filter(|p| p.intention.y > p.position.y).count();
+        assert!(down > 26, "it means to go down again and again: {down} of 80");
         // The same packet, just as it rests, where the column goes on below it.
         let resting = *rested.last().unwrap();
         let fall = alone(column(7), Packet { phase: 0, ..resting }, 30);
-        assert!(fall[0].position.y > resting.position.y, "at once: {:?}", fall[0]);
-        assert!(fall.windows(2).all(|w| w[1].position.y > w[0].position.y), "and all the way");
+        assert!(fall[2].position.y > resting.position.y, "at once: {:?}", fall[2]);
+        assert!(fall[1..].windows(2).all(|w| w[1].position.y > w[0].position.y), "and all the way");
         assert!(fall[29].position.y - resting.position.y > 1.0, "{:?}", fall[29]);
     }
 }
@@ -366,9 +388,10 @@ fn momentum_rest_still_means_to_go_down_and_falls_without_the_boundary() {
 #[test]
 fn momentum_rest_without_friction_gains_nothing() {
     let physics = frictionless(Physics::of(Space::column(3))).with(|c| c.gravity = 0.0033);
-    let path = alone(physics, packet(2.0, 0.0, 2.5, 0.0, 0.001), 400);
-    // Turning costs nothing here, so gravity has nothing to give for it: the swing never grows.
-    assert!(path.iter().all(|p| p.velocity().length() <= 0.0033 && p.position.y > 2.49), "{:?}", path.last());
+    let path = alone(physics, packet(2.0, 0.0, 2.4425, 0.0, 0.001), 3000);
+    // Nothing burns here, and still what it has never builds up to more than what it came with and one push.
+    let most = path.iter().map(|p| p.held() / one_push(p)).fold(0.0, f32::max);
+    assert!(most < 1.1 && path.iter().all(|p| p.position.y > 2.43), "{most} pushes, {:?}", path.last());
 }
 
 #[test]
@@ -378,14 +401,15 @@ fn boundary_a_slant_turns_a_fall_into_movement_along_it() {
     let (point, out) = (Pos::new(0.0, 0.7), Pos::new(-0.5, 0.75f32.sqrt()));
     u.lay(point, out);
     let weight = 2.0 * physics.constants.gravity;
-    let mut spent = 0.0;
+    let (mut spent, mut held_up) = (0.0, 0.0);
     for _ in 0..480 {
         u.advance();
         let p = u.packets().next().unwrap();
         let o = p.outcome;
         spent += o.moving + o.turning + o.dropped;
+        held_up += o.entered - weight * o.covered.y;
         assert!((p.position - point).dot(out) < 1e-3, "never through it: {p:?}");
-        assert!(((p.held() + spent) / weight - p.position.y).abs() < 2e-3, "energy and height agree: {p:?}");
+        assert!(((p.held() + spent - held_up) / weight - p.position.y).abs() < 2e-3, "energy and height agree: {p:?}");
     }
     assert!(u.packets().next().unwrap().position.x > 6.0, "it went downhill");
 }
@@ -534,7 +558,7 @@ fn pool(dense: Option<f32>, masses: [f32; 5], phases: usize, mut each: impl FnMu
 #[test]
 fn cone_ten_packets_alike_in_one_spot_come_apart() {
     let start = vec![packet(1.0, 4.5, 0.3, 0.0, 0.05); 10];
-    let mut u = Universe::new(easing(passing(Physics::new(9, 9))).with(|c| c.standing = true), &start);
+    let mut u = Universe::new(easing(passing(Physics::new(9, 9))), &start);
     for _ in 0..200 {
         u.advance();
     }
@@ -603,7 +627,7 @@ fn senses(u: &Universe, i: usize, n: usize) -> Option<v4::Senses> {
 /// of the time the packet ends up somewhere less dense.
 #[test]
 fn propose_a_region_always_has_a_ray_to_pick() {
-    let mut u = pile_up(easing(Physics::new(9, 9)).with(|c| c.standing = true), 3.0, 16);
+    let mut u = pile_up(easing(Physics::new(9, 9)), 3.0, 16);
     let (mut all, mut down) = (0, 0);
     for _ in 0..200 {
         for i in 0..u.cells.len() {
@@ -693,8 +717,7 @@ fn propose_a_cell_picks_the_closest_and_slowest_as_natives() {
 #[test]
 fn resolve_natives_spread_out_to_their_set_distance() {
     let nearest = |nudge: f32, mass: f32| {
-        let physics =
-            easing(Physics::new(5, 3)).with(|c| (c.dense, c.easing, c.nudge, c.standing) = (3.0, 4.0, nudge, true));
+        let physics = easing(Physics::new(5, 3)).with(|c| (c.dense, c.easing, c.nudge) = (3.0, 4.0, nudge));
         let c = physics.space.spot(physics.space.at(2, 2).unwrap());
         let count = (9.0 / mass) as usize;
         let place = |k: usize| {
@@ -762,7 +785,7 @@ fn resolve_two_in_one_spot_come_apart() {
 /// An overfull cell on the ground comes down to about what it has room for, whichever way its packets start.
 #[test]
 fn resolve_an_overfull_cell_on_the_ground_empties() {
-    let physics = easing(Physics::new(9, 8)).with(|c| (c.dense, c.standing) = (3.0, true));
+    let physics = easing(Physics::new(9, 8)).with(|c| c.dense = 3.0);
     let i = physics.space.at(7, 4).unwrap();
     let c = physics.space.spot(i);
     let starts: [fn(Pos, f32) -> Pos; 4] =
@@ -1287,7 +1310,9 @@ fn column_three_come_to_rest_in_order_and_stay() {
         assert!(at[0].position.y > at[1].position.y && at[1].position.y > at[2].position.y, "{at:?}");
     }
     for (before, after) in all[600].iter().zip(&all[1199]) {
-        assert!(before.position.distance(after.position) < 1e-4 && after.held() < 1e-9, "{after:?}");
+        // Each stays in its place, still pushing down and being pushed back up, the lowest under all three.
+        assert!(before.position.distance(after.position) < 0.03, "{before:?} to {after:?}");
+        assert!(after.momentum.length() < 5.0 * tug(after).length(), "{after:?}");
     }
 }
 
@@ -1308,18 +1333,17 @@ fn column_a_landing_goes_down_to_the_floor_and_comes_back_weaker() {
 
 #[test]
 fn column_at_rest_the_floor_bears_the_weight_of_all_three() {
-    let at = three_in_a_column(1200)[1199];
-    let weight = |p: &Packet| p.outcome.bears.y / p.impulse.y;
-    // What each leaves with others' fields is borne by them in turn. The rest is on the floor.
     let mut u = column_of_three();
-    (0..1200).for_each(|_| u.advance());
-    let on = |p: &Packet| p.bounces.iter().map(|b| b.left.weight.y).sum::<f32>() / p.impulse.y;
-    let floor: f32 = u.cells.iter().flat_map(|c| &c.moved).map(|p| weight(p) - on(p)).sum();
-    let [bottom, middle, top] = at.each_ref().map(weight);
-    assert!((top - 1.0).abs() < 1e-3 && (floor - 3.0).abs() < 1e-3, "{top}, {middle}, {bottom}, {floor}");
-    assert!(middle > top && bottom > top, "{top}, {middle}, {bottom}");
-    // A weight has no energy: nothing moved.
-    assert!(at.iter().all(|p| p.outcome.entered == 0.0 && p.outcome.exchanged == 0.0), "{at:?}");
+    (0..600).for_each(|_| u.advance());
+    // What each leaves with others' fields is borne by them in turn. The rest is on the floor. A packet at rest leans on
+    // what holds it up in one phase and not in the next, so this is over many.
+    let on = |p: &Packet| p.bounces.iter().map(|b| b.left.weight.y).sum::<f32>();
+    let mut floor = 0.0;
+    for _ in 0..1200 {
+        u.advance();
+        floor += u.packets().map(|p| (p.outcome.bears.y - on(&p)) / tug(&p).y).sum::<f32>() / 1200.0;
+    }
+    assert!((floor - 3.0).abs() < 0.15, "{floor}");
 }
 
 /// Not so yet. With one close above it, the middle packet meets both their densities at once, and the
@@ -1340,7 +1364,7 @@ fn column_nothing_hangs_in_place_on_its_way_down() {
 #[test]
 fn standing_a_column_falls_by_moving_and_rests_by_changing_velocity() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.standing, c.dense, c.drag, c.friction, c.mass_effect) = (true, 5.0 / 3.0, 0.0002, 0.006, 2.0);
+        (c.dense, c.drag, c.friction, c.mass_effect) = (5.0 / 3.0, 0.0002, 0.006, 2.0);
     });
     let start = |y, speed| packet(5.0, 0.0, y, 0.0, speed);
     let mut u = Universe::new(physics, &[start(4.3, 0.0), start(3.6, 0.0), start(2.4, 0.05)]);
@@ -1447,7 +1471,7 @@ fn burn_is_all_the_resistance_there_is() {
 #[test]
 fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.standing, c.dense, c.drag, c.friction, c.mass_effect) = (true, 5.0 / 3.0, 0.0002, 0.006, 2.0);
+        (c.dense, c.drag, c.friction, c.mass_effect) = (5.0 / 3.0, 0.0002, 0.006, 2.0);
     });
     let all = alone(physics, packet(5.0, 0.0, 4.0, 0.0, 0.0), 3000);
     let (late, grant) = (&all[2000..], 5.0 * physics.constants.gravity);
@@ -1465,7 +1489,7 @@ fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
 /// the packet can, over a long run in a crowded pool.
 #[test]
 fn propose_a_ray_never_goes_too_far() {
-    let physics = easing(Physics::new(12, 16)).with(|c| (c.standing, c.dense) = (true, 3.0));
+    let physics = easing(Physics::new(12, 16)).with(|c| c.dense = 3.0);
     let packets: Vec<Packet> = (0..150)
         .map(|k| {
             let (c, far) = (physics.space.spot(k * 7 % physics.space.len()), 0.48 * (k as f32 * 0.7549).fract());

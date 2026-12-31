@@ -775,7 +775,7 @@ impl Zoo {
         let (p, constants) = (u.cells[i].cached[n], &u.physics.constants);
         let feedback = u.feedback_for(i, n);
         let laid = p.laid(&feedback, constants);
-        draw_cone(shapes, (at, scale, size), &p, p.impulse, constants, Some(&laid));
+        draw_cone(shapes, (at, scale, size), &p, laid.impulse(), constants, Some(&laid));
         if !picks {
             return;
         }
@@ -806,13 +806,14 @@ impl Zoo {
         let first = LAYER_NAMES[self.notch];
         // Every place in its cell and the ones next to that.
         const REACH: f32 = 1.7;
+        let impulse = p.laid(&u.feedback_for(i, n), constants).impulse();
         self.with_known(w, |known| {
             let ink = |q: Pos| {
                 let (color, much) = shade(known(p.position + spot + q)?);
                 Some(match first {
                     "cone" => return None,
                     // Fuller the less it costs to go there.
-                    "gravity" => (PULL, 0.28 + 0.22 * q.dot(p.impulse.unit()) / REACH),
+                    "gravity" => (PULL, 0.28 + 0.22 * q.dot(impulse.unit()) / REACH),
                     // 1 or 0: whether it can be there at all.
                     "mask" | "pick" if color == BLOCKED => (BLOCKED, 0.55),
                     "mask" | "pick" => (INK, 0.25),
@@ -840,7 +841,7 @@ impl Zoo {
                 let to = p.position + spot + p.velocity();
                 overlay::arrow(shapes, at, a.px(to + w.offset), k * 0.02, rgba(VELOCITY, 1.0));
             }
-            _ => draw_cone(shapes, (at, k, k * 0.06), &p, p.impulse, constants, None),
+            _ => draw_cone(shapes, (at, k, k * 0.06), &p, impulse, constants, None),
         }
         self.draw_outlined(shapes, at, k * 0.04, &p);
     }
@@ -860,10 +861,8 @@ impl Zoo {
         let frames = &self.stage.panes[0].frames;
         // As far as its cone reaches these few phases, so that a turn doesn't make it jump.
         let near = &frames[self.notch.saturating_sub(1)..(self.notch + 2).min(frames.len())];
-        let reaches = near
-            .iter()
-            .filter_map(|u| u.packets().find(is_subject))
-            .map(|q| q.cone_with(q.impulse).distance(q.position));
+        let reaches =
+            near.iter().filter_map(|u| u.packets().find(is_subject)).map(|q| q.intention.distance(q.position));
         let far = reaches.fold(1e-4, f32::max);
         let (r, half) = (a.close, a.close.size.x * 0.5);
         let times = (0.75 * half / (far * a.scale)).log2().floor().exp2().max(1.0);
@@ -1829,7 +1828,7 @@ impl Zoo {
                 let (q, constants) = (u.cells[i].cached[n], &u.physics.constants);
                 let feedback = u.feedback_for(i, n);
                 let laid = q.laid(&feedback, constants);
-                row("its cone", cone_text(&q, q.cone_with(q.impulse)));
+                row("its cone", cone_text(&q, q.cone_with(laid.impulse())));
                 let path = q.path(&feedback, constants);
                 let does = match path.stopped.first() {
                     None => format!("goes there, {} cells", fine(path.to.distance(q.position))),

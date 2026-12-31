@@ -105,8 +105,6 @@ pub enum Set {
     MassEffect,
     Dense,
     Transfer,
-    /// Whether gravity grants a packet at rest its momentum, too.
-    Standing,
     /// A packet's capacity to turn.
     Turn,
     /// How strongly packets in an over-dense cell lean toward less dense.
@@ -302,7 +300,6 @@ impl Picked<'_> {
             set(&mut c.nudge, Set::Nudge);
             c.follow = self.find(Set::Follow).map_or(c.follow, |on| on != 0.0);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
-            c.standing = self.find(Set::Standing).map_or(c.standing, |on| on != 0.0);
         })
     }
 }
@@ -391,7 +388,6 @@ pub const MENU: &[Exhibit] = &[
                     COUNTS,
                     d(Set::Others, "mass of each", MASSES, 4),
                     d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
-                    d(Set::Standing, "at rest, gravity grants", &[("nothing", 0.0), ("as ever, on trial", 1.0)], 1),
                     DENSE,
                     TRANSFER,
                     d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 1),
@@ -524,12 +520,11 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Rest,
                 "how three come to rest",
-                "Three packets, the top one moving down a little faster. It lands, its push goes down to the floor and comes back up weaker, and they come to rest. The arrows are the weight each one leaves with what holds it up: its own, and what rests on it. While they fall, watch the middle one: it hangs in place for a moment as the top one comes near.",
+                "Three packets, the top one moving down a little faster. It lands, its push goes down to the floor and comes back up weaker, and they come to rest. The arrows are the weight each one leaves with what holds it up: its own, and what rests on it. At rest they come and go, because each one is pushed down and back up. While they fall, watch the middle one: it hangs in place for a moment as the top one comes near.",
                 &[
                     d(Set::Others, "mass of each", MASSES, 4),
                     d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
                     DENSE,
-                    d(Set::Standing, "at rest, gravity grants", &[("nothing", 0.0), ("as ever, on trial", 1.0)], 0),
                     TRANSFER,
                     GRAVITY,
                     d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),
@@ -738,7 +733,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 ToRest,
                 "coming to rest",
-                "Every bounce leaves its cone shorter, and the close-up zooms in to follow. At rest it still picks a way every phase. Gravity makes down the likeliest, and it can't afford to go up. But the mask ends right where it is, so its whole cone is cut off and it goes nowhere.",
+                "Every bounce leaves its cone shorter, and the close-up zooms in to follow. At rest its cone is tiny. Gravity turns it down, but the mask ends right there, so it is pushed back up by a hair, again and again.",
                 RESTS,
             ),
             v(
@@ -1019,7 +1014,7 @@ const LOOKED_AT: usize = 24;
 
 /// One packet at the top of a column of `rows` cells.
 fn column(rows: usize, on: &Picked) -> Stage {
-    let physics = on.tune(Physics::of(Space::column(rows))).with(|c| c.standing = true);
+    let physics = on.tune(Physics::of(Space::column(rows)));
     let s = play(physics, &[mark(packet(on.get(Set::Mass), 0.0, 0.0))]);
     Stage { least: Pos::new(-0.7, -0.6), most: Pos::new(0.7, rows as f32 - 0.4), ..s }
 }
@@ -1421,7 +1416,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         }
         Easing | OneRegion => {
             let p = on.tune(Physics::new(7, 5)).with(|c| {
-                (c.transfer, c.standing) = (true, true);
+                c.transfer = true;
                 (c.drag, c.friction, c.mass_effect) = (0.0002, 0.006, 2.0);
             });
             let c = p.space.spot(middle(&p, 4, 3));
@@ -1450,7 +1445,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         }
         Natives => {
             let p = on.tune(Physics::new(5, 3)).with(|c| {
-                (c.transfer, c.standing, c.easing) = (true, true, 4.0);
+                (c.transfer, c.easing) = (true, 4.0);
                 (c.dense, c.drag, c.friction, c.mass_effect) = (3.0, 0.0002, 0.006, 2.0);
             });
             let c = p.space.spot(middle(&p, 2, 2));
@@ -1594,7 +1589,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         }
         Resting => {
             // Once it has come to rest, slow enough to follow every phase.
-            let physics = on.tune(Physics::of(Space::column(2))).with(|c| c.standing = true);
+            let physics = on.tune(Physics::of(Space::column(2)));
             let start = mark(packet(on.get(Set::Mass), 0.0, 1.0));
             let mut s = play(physics, &[start]);
             s.panes[0].frames = run(physics, &[start], RESTED + LOOKED_AT).split_off(RESTED);
@@ -1614,7 +1609,6 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         }
         Slant => {
             let (steep, gentle) = (on.tune(Physics::new(7, 5)), on.tune(Physics::new(7, 3)));
-            let (steep, gentle) = (steep.with(|c| c.standing = true), gentle.with(|c| c.standing = true));
             let mut s = both(("steep", steep, &[]), ("gentle, starting at rest on it", gentle, &[]));
             s.panes[0].frames = run_on(steep, packet(on.get(Set::Mass), 0.3, 0.0), (Pos::new(0.0, 0.7), 30.0), PLAYED);
             s.panes[1].frames =
@@ -1677,8 +1671,9 @@ mod tests {
         let stage = build(Item::Floorless, &opening(Item::Floorless));
         let y = |k: usize| stage.panes[0].frames[k].packets().next().unwrap().position.y;
         // Its own density adds to the floor's, so it rests that much above it.
-        assert!((GOES - 60..=GOES).all(|k| (y(k) - y(GOES)).abs() < 1e-3) && y(GOES) > 2.1, "{}", y(GOES));
-        assert!((GOES..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
+        // At rest it is pushed down and back up, by a hair.
+        assert!((GOES - 60..=GOES).all(|k| (y(k) - y(GOES)).abs() < 2e-3) && y(GOES) > 2.1, "{}", y(GOES));
+        assert!((GOES + 2..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
     }
 
     /// At rest it goes down and is pushed back up, over and over, and hardly moves.

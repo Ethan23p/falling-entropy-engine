@@ -1,6 +1,5 @@
 //! Cells, the environment: what one holds and publishes, and its update.
 
-use crate::cone::Senses;
 use crate::packet::Locale;
 use crate::{Constants, Field, Impact, Kind, Mask, Packet, Pos, Solid};
 use std::cmp::Ordering;
@@ -308,116 +307,29 @@ impl Cell {
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
     }
 
-    /// How far from its center of mass one of its packets could be a phase from now. The closest and slowest make the
-    /// best natives.
-    fn roams(&self, packet: &Packet) -> f32 {
-        packet.position.distance(self.density().origin) + packet.velocity().length()
-    }
-
-    /// Which packets are strays, in the order this cell has them cached, given those that share a spot with a better
-    /// native. The rest are its natives.
-    ///
-    /// It aims for as much mass as its limit has room for, and picks its natives up to that, the best ones first. One
-    /// is a stray when there is no room for all of it with the natives picked already. A packet by itself stays, however
-    /// heavy it is. The cell never tries to get denser.
-    fn strays(&self, neighbours: &[Neighbour], beside: &[Option<Pos>], constants: &Constants) -> Vec<bool> {
-        let mut strays: Vec<bool> = beside.iter().map(Option::is_some).collect();
-        let mine = Field::local_density(&self.cached);
-        let around: f32 = neighbours.iter().map(|n| n.cell.density().shifted(n.way).at(mine.origin).max(0.0)).sum();
-        let room = 3.0 * constants.full * constants.dense - around;
-        if mine.value <= room {
-            return strays;
-        }
-        let mut all: Vec<(usize, &Packet)> = self.cached.iter().enumerate().filter(|(k, _)| !strays[*k]).collect();
-        all.sort_by(|(_, a), (_, b)| self.roams(a).total_cmp(&self.roams(b)).then(a.lot().total_cmp(&b.lot())));
-        let mut kept = 0.0;
-        for (k, p) in all {
-            strays[k] = kept > 0.0 && kept + p.mass > room;
-            kept += if strays[k] { 0.0 } else { p.mass };
-        }
-        strays
-    }
-
-    /// Where the packet is that this one shares a spot with, if that is the better native: two inside each other are
-    /// never both natives. Whichever cells they are in, both work it out from the same published state, so exactly one
-    /// of the two is a stray.
-    fn beside(&self, neighbours: &[Neighbour], packet: &Packet, constants: &Constants) -> Option<Pos> {
-        let mine = self.roams(packet);
-        let near = |n: Neighbour| {
-            let stays = move |q: &&Packet| {
-                (q.position + n.way).distance(packet.position) < constants.apart && {
-                    let by_lot = n.cell.roams(q).total_cmp(&mine).then_with(|| q.lot().total_cmp(&packet.lot()));
-                    by_lot.then(q.twin.cmp(&packet.twin)) == Ordering::Less
-                }
-            };
-            n.cell.cached.iter().find(stays).map(|q| q.position + n.way)
-        };
-        self.and(neighbours).find_map(near)
-    }
-
-    /// What nudges one of its natives: a little field around each of the others closer to it than their set distance,
-    /// only in its own mask. The distance goes by mass: at `Constants::spacing` 1, it is how far apart packets are when
-    /// they fill a cell to what it has room for, evenly. Strays don't count, they are on their way out.
-    fn nudges(&self, k: usize, strays: &[bool], constants: &Constants) -> Vec<Field> {
-        let (packet, room) = (&self.cached[k], 3.0 * constants.full * constants.dense);
-        let half = |p: &Packet| 0.5 * constants.spacing * (p.mass / room).sqrt();
-        let others = self.cached.iter().enumerate().filter(|(n, _)| *n != k && !strays[*n]);
-        let nudge = |(_, q): (usize, &Packet)| {
-            let far = half(q) + half(packet);
-            let value = 3.0 * constants.dense * constants.nudge;
-            let near = value > 0.0 && q.position.distance(packet.position) < far;
-            near.then(|| Field { value, slope: value / far, origin: q.position, ..Field::local_density([]) })
-        };
-        others.filter_map(nudge).collect()
-    }
-
-    /// What one of its packets senses of the density around it: every density field this cell reads, just as they are,
-    /// with the packet in them, and never flattened, however dense it is. Only where that matters: in a place that is too
-    /// dense, for a stray, and for a native too close to another.
-    fn senses(
-        &self,
-        neighbours: &[Neighbour],
-        k: usize,
-        strays: &[bool],
-        beside: Option<Pos>,
-        constants: &Constants,
-    ) -> Option<Senses> {
-        let (packet, stray) = (&self.cached[k], strays[k]);
-        let nudges = if stray { Vec::new() } else { self.nudges(k, strays, constants) };
-        // A native at rest is where it belongs. One on the move still reads which way it gets less dense.
-        if !stray && nudges.is_empty() && packet.resting() {
-            return None;
-        }
-        let field = |n: Neighbour| n.cell.density().shifted(n.way);
-        let mut fields: Vec<Field> = self.and(neighbours).map(field).filter(|f| f.value > 0.0).collect();
-        let here = fields.iter().map(|f| f.at(packet.position).max(0.0)).sum::<f32>() / 3.0;
-        let inside = here >= constants.full * constants.dense;
-        if !inside && !stray && nudges.is_empty() {
-            return None;
-        }
-        // One more little field, only in this packet's mask: the spot that is taken.
-        let taken = 3.0 * constants.dense;
-        let spot = |p| Field { value: taken, slope: taken / constants.apart, origin: p, ..Field::local_density([]) };
-        fields.extend(beside.map(spot));
-        // Which of the strays goes first is between it and those around: the ones that have been strays for longest.
-        let most = self.and(neighbours).flat_map(|n| &n.cell.cached).map(|q| q.score).max().unwrap_or(0);
-        let priority = (1 + packet.score) as f32 / (1 + most) as f32;
-        Some(Senses { stray, priority, fields: fields.into(), nudges: nudges.into() })
-    }
-
     /// The mask this cell gives a packet, positioned from here. `own` if it is one of its own packets.
     fn mask(&self, packet: &Packet, own: bool, body: Option<Body>) -> Mask {
-        let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
-        let impulse = |f: &Field| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) };
         Mask {
             by: Pos::default(),
             solids: if own { self.solids_near.clone() } else { Arc::default() },
             slate: if own { self.slate_near.clone() } else { Arc::default() },
             density: *self.density(),
             senses: None,
-            overlays: gravity.map(impulse).collect(),
+            overlays: self.impulses(packet).collect(),
             body,
         }
+    }
+
+    /// The impulses its fields lay over a packet's mask.
+    fn impulses(&self, packet: &Packet) -> impl Iterator<Item = Impulse> {
+        let mass = packet.mass;
+        let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
+        gravity.map(move |f| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * mass) })
+    }
+
+    /// All of those together.
+    pub(crate) fn impulse_on(&self, packet: &Packet) -> Pos {
+        self.impulses(packet).fold(Pos::default(), |all, i| all + i.momentum)
     }
 
     fn update_fields(&self, constants: &Constants) -> Cell {
@@ -436,7 +348,7 @@ impl Cell {
     }
 
     /// This cell and its neighbours: everything it can read.
-    fn and<'a>(&'a self, neighbours: &'a [Neighbour<'a>]) -> impl Iterator<Item = Neighbour<'a>> {
+    pub(crate) fn and<'a>(&'a self, neighbours: &'a [Neighbour<'a>]) -> impl Iterator<Item = Neighbour<'a>> {
         std::iter::once(Neighbour { way: Pos::default(), cell: self }).chain(neighbours.iter().copied())
     }
 }
