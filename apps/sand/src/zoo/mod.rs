@@ -54,7 +54,7 @@ fn layers(item: Item) -> Layers {
         CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
-        Everything | Contention => PLAIN,
+        Everything => PLAIN,
         Regions | IntoPool | Momentum | Resting | LedgerOne | LedgerThree | LedgerPool | Floorless | Slant
         | Together | Cone | Overlay | Mask => Layers { held: true, ..PLAIN },
         _ => Layers { held: true, fields: true, ..PLAIN },
@@ -1003,17 +1003,6 @@ impl Zoo {
                     self.draw_packet(shapes, a, w.offset, q, 1.0);
                 }
             }
-            Contention => {
-                for q in u.packets().filter(|q| q.claimed > 0) {
-                    ring(shapes, at(q.position), k * 0.24, rgba(lit, 1.0), k * 0.03);
-                }
-            }
-            Overfull => {
-                let said = u.cells.iter().flat_map(|c| &c.feedback);
-                for f in said.filter(|f| f.mask.as_ref().is_some_and(|m| m.spare)) {
-                    ring(shapes, at(f.packet.position), k * 0.24, rgba(lit, 1.0), k * 0.03);
-                }
-            }
             Passing | PassingFew => self.draw_passing(shapes, a, w),
             Cradle => {
                 for p in u.packets() {
@@ -1548,9 +1537,7 @@ impl Zoo {
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
-            Walls | Straight | Slate | Contention | Overfull => {
-                each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE)))
-            }
+            Walls | Straight | Slate => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
             Pull => {
                 row(
                     "my placeholder",
@@ -1809,19 +1796,11 @@ mod tests {
             for v in MENU.iter().flat_map(|e| e.views).filter(|v| !v.dials.is_empty()) {
                 scope.spawn(move || {
                     let plain = seen(v.item, &opening(v.item));
-                    // Packets only come that near one another where it may get dense.
-                    let mut dense = opening(v.item);
-                    if let Some(n) = v.dials.iter().position(|d| d.sets == exhibits::Set::Dense) {
-                        dense[n] = v.dials[n].options.len() - 1;
-                    }
-                    let crowded = seen(v.item, &dense);
                     for (n, dial) in v.dials.iter().enumerate() {
-                        let near = dial.sets == exhibits::Set::Room;
-                        let plain = if near { &crowded } else { &plain };
                         let differs = |k: usize| {
-                            let mut picks = if near { dense.clone() } else { opening(v.item) };
+                            let mut picks = opening(v.item);
                             picks[n] = k;
-                            seen(v.item, &picks) != *plain
+                            seen(v.item, &picks) != plain
                         };
                         let any = (0..dial.options.len()).filter(|k| *k != dial.opens).any(differs);
                         assert!(any, "{:?}: {}", v.item, dial.name);

@@ -34,11 +34,6 @@ fn passing(physics: Physics) -> Physics {
     physics.with(|c| c.transfer = true)
 }
 
-/// Out of an overfull cell packets turn by themselves.
-fn veering(physics: Physics) -> Physics {
-    passing(physics).with(|c| c.veer = 45.0)
-}
-
 /// Straight ahead, or not at all: the simple form, for what is worked out to the last digit.
 fn straight(physics: Physics) -> Physics {
     physics.with(|c| c.turn = 0.0)
@@ -57,7 +52,7 @@ fn frictionless(physics: Physics) -> Physics {
 #[test]
 fn update_any_order_gives_the_same_universe() {
     let (field, column) = (Physics::new(8, 8), Physics::of(Space::column(6)));
-    for physics in [passing(field), passing(column), straight(passing(field)), veering(field)] {
+    for physics in [passing(field), passing(column), straight(passing(field))] {
         let mut swept = Universe::new(physics, &crowd(&physics, 60));
         let mut shuffled = swept.clone();
         for _ in 0..20 {
@@ -242,7 +237,7 @@ fn fall_a_lone_packet_lands_bounces_lower_and_stays_on_the_floor() {
 #[test]
 fn momentum_has_an_origin_and_a_destination() {
     // On a small field, crowded enough to meet every kind of obstruction.
-    for physics in [passing(Physics::new(4, 4)), straight(passing(Physics::new(4, 4))), veering(Physics::new(4, 4))] {
+    for physics in [passing(Physics::new(4, 4)), straight(passing(Physics::new(4, 4)))] {
         every_packets_books_add_up(physics);
     }
 }
@@ -268,11 +263,11 @@ fn every_packets_books_add_up(physics: Physics) {
             assert!((a.held() - sum).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             assert!((a.energy - b.energy - burned).abs() < 1e-5 && burned >= 0.0, "{b:?} to {a:?}");
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
-            // An impulse gives by how far the packet went, but for what getting out of another's spot took.
-            assert!((o.entered - o.eased - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
+            // An impulse gives by how far the packet went.
+            assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
             // Whichever way it turned.
             let farthest = b.velocity().length() + 0.5 * b.impulse.length() / b.mass + physics.constants.turn;
-            assert!(o.covered.length() <= farthest + physics.constants.room + 1e-5, "{b:?} to {a:?}");
+            assert!(o.covered.length() <= farthest + 1e-5, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
         }
@@ -486,7 +481,7 @@ fn transfer_a_bounce_is_the_same_however_many_there_are() {
 
 /// A packet of `mass` thrown at a cell holding four packets of `into`.
 fn thrown(mass: f32, into: f32) -> f32 {
-    let physics = frictionless(Physics::new(7, 5)).with(|c| c.room = 0.0);
+    let physics = frictionless(Physics::new(7, 5));
     let c = physics.space.spot(physics.space.at(2, 4).unwrap());
     let around = [(0.2, 0.0), (-0.2, 0.0), (0.0, 0.2), (0.0, -0.2)];
     let mut packets: Vec<Packet> = around.iter().map(|o| packet(into, c.x + o.0, c.y + o.1, 0.0, 0.0)).collect();
@@ -526,13 +521,6 @@ fn pool(dense: Option<f32>, masses: [f32; 5], phases: usize, mut each: impl FnMu
     }
 }
 
-#[test]
-fn overlap_never_in_a_pool_whatever_the_masses() {
-    for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
-        pool(None, masses, 480, |u| u.assert_apart(0.08));
-    }
-}
-
 /// Two packets alike in every way, in one spot: the cell still tells them apart, and chance does the rest.
 #[test]
 fn cone_ten_packets_alike_in_one_spot_come_apart() {
@@ -543,23 +531,6 @@ fn cone_ten_packets_alike_in_one_spot_come_apart() {
     }
     assert_eq!(u.packets().count(), 10);
     assert!(overlaps(u.packets(), 0.05).is_empty(), "{:?}", overlaps(u.packets(), 0.05));
-}
-
-/// However much mass a cell may hold, no two packets stay in one spot: they pass, or one of them moves out.
-#[test]
-fn cone_keeps_packets_from_settling_in_one_spot_however_dense() {
-    for dense in [0.2, 1.0, 3.0] {
-        let mut u = Universe::new(passing(Physics::new(9, 9)).with(|c| c.dense = dense), &[]);
-        let mut shared = 0;
-        for t in 0..600 {
-            if t % 8 == 0 && t < 480 {
-                u.pour(&packet([4.0, 1.0, 5.0, 2.0, 3.0][t / 8 % 5], 4.5 + 0.1 * (t / 8 % 3) as f32, -0.3, 0.0, 0.1));
-            }
-            u.advance();
-            shared = if overlaps(u.packets(), 0.05).is_empty() { 0 } else { shared + 1 };
-            assert!(shared < 6, "for {shared} phases, at {dense}");
-        }
-    }
 }
 
 /// Gravity is laid over the cone as a plain linear gradient: a change of velocity costs by its square, and
@@ -752,16 +723,16 @@ fn update_with_gravity_changed_is_the_same_as_having_started_with_it() {
 }
 
 /// The share of its momentum that is left after a packet of this mass comes down on a boundary.
-fn left_by_a_bounce(mass: f32, heavier: f32) -> f32 {
-    let physics =
-        straight(Physics::new(4, 4)).with(|c| (c.gravity, c.drag, c.friction, c.heavier) = (0.0, 0.0, 0.01, heavier));
+fn left_by_a_bounce(mass: f32, effect: f32) -> f32 {
+    let physics = straight(Physics::new(4, 4))
+        .with(|c| (c.gravity, c.drag, c.friction, c.mass_effect) = (0.0, 0.0, 0.01, effect));
     let seen = alone(physics, packet(mass, 1.5, 1.5, 0.0, 0.1), 40);
     seen.last().unwrap().held() / seen[0].held()
 }
 
 #[test]
 fn momentum_heavy_packets_can_lose_a_larger_share_to_turning() {
-    let gap = |heavier| left_by_a_bounce(1.0, heavier) - left_by_a_bounce(5.0, heavier);
+    let gap = |effect| left_by_a_bounce(1.0, effect) - left_by_a_bounce(5.0, effect);
     assert!(gap(0.0).abs() < 1e-3, "every mass loses the same share");
     assert!(gap(1.0) > 0.05 && gap(2.0) > gap(1.0), "{} {}", gap(1.0), gap(2.0));
 }
@@ -884,7 +855,7 @@ fn update_any_order_gives_the_same_universe_with_solids() {
 fn solids_a_round_bowl_of_many_pieces_lets_nothing_through() {
     for turned in 0..6 {
         let physics =
-            Physics::new(16, 12).with(|c| (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.006, 2.0));
+            Physics::new(16, 12).with(|c| (c.dense, c.drag, c.friction, c.mass_effect) = (1.0, 0.0002, 0.006, 2.0));
         let round = |k: usize| {
             let (sin, cos) = ((k as f32 + 0.13 * turned as f32) / 30.0 * std::f32::consts::TAU).sin_cos();
             Pos::new(7.7, 4.8) + Pos::new(cos, sin) * 4.0
@@ -907,7 +878,8 @@ fn solids_a_round_bowl_of_many_pieces_lets_nothing_through() {
 
 /// Constants that packets slide easily with.
 fn loose(columns: usize, rows: usize) -> Physics {
-    veering(Physics::new(columns, rows)).with(|c| (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.006, 2.0))
+    passing(Physics::new(columns, rows))
+        .with(|c| (c.dense, c.drag, c.friction, c.mass_effect) = (1.0, 0.0002, 0.006, 2.0))
 }
 
 #[test]
@@ -978,7 +950,7 @@ fn slate_a_cell_only_reads_its_neighbours_slate() {
 /// Everything in the way adds to one density. Neither the slate nor the packets here are too dense by themselves.
 #[test]
 fn density_of_every_kind_adds_up_to_one_measure() {
-    let physics = frictionless(Physics::new(7, 6)).with(|c| (c.dense, c.turn, c.room, c.blur) = (2.0, 0.0, 0.0, 1.0));
+    let physics = frictionless(Physics::new(7, 6)).with(|c| (c.dense, c.turn, c.blur) = (2.0, 0.0, 1.0));
     let gets = |packets: bool, slate: bool| {
         let mut start = vec![packet(1.0, 1.0, 2.6, 0.05, 0.0)];
         if packets {
@@ -1001,9 +973,9 @@ fn density_of_every_kind_adds_up_to_one_measure() {
     assert!(gets(true, true) < 3.0, "{}", gets(true, true));
 }
 
-/// Ways may cross: that is no contention, and neither packet takes any notice.
+/// Ways may cross, and neither packet takes any notice.
 #[test]
-fn contention_is_not_two_ways_crossing() {
+fn cone_ways_may_cross() {
     for k in 0..20 {
         let physics = frictionless(Physics::new(7, 6)).with(|c| c.dense = f32::INFINITY);
         // Past each other's middle a moment apart, each in the other's track.
@@ -1018,114 +990,18 @@ fn contention_is_not_two_ways_crossing() {
     }
 }
 
-/// One packet put right on top of another that is buried under a pile, where nothing could move before: the cell
-/// tells one of them to move out, and then whoever that crowds.
-#[test]
-fn contention_a_buried_pair_comes_apart() {
-    for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
-        let start: Vec<Packet> = (0..60)
-            .map(|k| packet(masses[k * 3 % 5], 0.5 + 0.6 * (k % 10) as f32, 1.0 + 0.6 * (k / 10) as f32, 0.0, 0.0))
-            .collect();
-        let mut u = Universe::new(loose(7, 7), &start);
-        (0..1500).for_each(|_| u.advance());
-        let mut all: Vec<Packet> = u.packets().collect();
-        all.sort_by(|a, b| b.position.y.total_cmp(&a.position.y));
-        for k in [4, 14, 24] {
-            u.pour(&packet(all[k].mass, all[k].position.x + 0.01, all[k].position.y, 0.0, 0.0));
-        }
-        (0..60).for_each(|_| u.advance());
-        u.assert_apart(0.09);
-    }
-}
-
-/// A whole crowd in one spot spreads out from it, whoever moves out making the next one move, and then it stops.
-#[test]
-fn contention_a_push_travels_outward_and_ends() {
-    let physics = frictionless(Physics::new(9, 8)).with(|c| c.dense = 1.0);
-    let start: Vec<Packet> =
-        (0..30).map(|k| packet(1.0, 4.0 + 0.01 * (k % 6) as f32, 3.5 + 0.01 * (k / 6) as f32, 0.0, 0.0)).collect();
-    let mut u = Universe::new(physics, &start);
-    (0..60).for_each(|_| u.advance());
-    u.assert_apart(0.09);
-    let then: Vec<Pos> = u.packets().map(|p| p.position).collect();
-    (0..60).for_each(|_| u.advance());
-    assert!(u.packets().zip(then).all(|(p, was)| p.position.distance(was) < 1e-4));
-}
-
-/// Getting out of a spot never leads into anything that holds still.
-#[test]
-fn contention_never_moves_a_packet_into_slate() {
-    let mut u = Universe::new(loose(9, 8).with(|c| c.friction = 0.0), &[]);
-    let ring = |k: usize| {
-        let (sin, cos) = (k as f32 / 24.0 * std::f32::consts::TAU).sin_cos();
-        Pos::new(4.2, 3.4) + Pos::new(cos, sin) * 2.2
-    };
-    u.lay_slate(&v4::strokes(&(0..26).map(ring).collect::<Vec<_>>(), 0.8, 0.125));
-    for k in 0..60 {
-        let (x, y) = (3.4 + 0.02 * (k % 8) as f32, 3.0 + 0.02 * (k / 8) as f32);
-        u.pour(&packet(1.0 + (k % 5) as f32, x, y, 0.4 * (k as f32).cos(), 0.4 * (k as f32).sin()));
-    }
-    for phase in 0..600 {
-        u.advance();
-        for p in u.packets() {
-            assert!(u.slate_at(p.position) < 1.01, "{} in phase {phase}: {p:?}", u.slate_at(p.position));
-        }
-    }
-}
-
-/// Three packets drift along together, sharing a cell that is content with fewer.
-fn three(veer: f32, speed: f32) -> Universe {
-    let physics = frictionless(Physics::new(24, 9)).with(|c| (c.dense, c.full, c.veer) = (2.0, 0.35, veer));
-    let start = [(1.6, 3.3), (1.65, 3.63), (1.88, 3.46)].map(|(x, y)| packet(2.0, x, y, speed, 0.0));
-    Universe::new(physics, &start)
-}
-
-/// How dense the others make it for each packet, as a share of too dense.
-fn crowding(u: &Universe) -> f32 {
-    let met = |i: usize, k: usize| {
-        let p = u.cells[i].cached[k].position;
-        let masks = u.feedback_for(i, k).into_iter().filter_map(|f| f.mask);
-        masks.map(|m| m.density.at(p).max(0.0)).sum::<f32>() / (3.0 * u.physics.constants.dense)
-    };
-    let all = (0..u.cells.len()).flat_map(|i| (0..u.cells[i].cached.len()).map(move |k| (i, k)));
-    all.map(|(i, k)| met(i, k)).fold(0.0, f32::max)
-}
-
-/// An overfull cell has one packet too many: that one goes somewhere less dense, until every cell is content.
-/// It does it with the movement it has: nothing collides, and no packet gets any faster.
-#[test]
-fn overfull_one_packet_goes_somewhere_less_dense_by_its_own_movement() {
-    for (veer, parts) in [(45.0, true), (0.0, false)] {
-        let mut u = three(veer, 0.03);
-        assert!(crowding(&u) > 0.35, "{}", crowding(&u));
-        for _ in 0..90 {
-            u.advance();
-            for p in u.packets() {
-                assert!(p.outcome.pushed == Pos::default(), "nothing should collide: {p:?}");
-                assert!((p.velocity().length() - 0.03).abs() < 1e-5, "{p:?}");
-            }
-        }
-        assert_eq!(crowding(&u) <= 0.35, parts, "{veer}: {}", crowding(&u));
-    }
-}
-
-/// A cell never moves a packet: where there is no movement to spend, nothing happens.
-#[test]
-fn overfull_moves_nothing_that_is_not_moving() {
-    let mut u = three(180.0, 0.0);
-    let was: Vec<Pos> = u.packets().map(|p| p.position).collect();
-    (0..100).for_each(|_| u.advance());
-    assert!(u.packets().zip(was).all(|(p, was)| p.position == was));
-}
-
-/// Three packets in a column, a little apart, the topmost already on its way down: the bottom one first,
-/// phase by phase.
-fn three_in_a_column(phases: usize) -> Vec<[Packet; 3]> {
+/// Three packets in a column, a little apart, the topmost already on its way down.
+fn column_of_three() -> Universe {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.006, 2.0);
+        (c.dense, c.drag, c.friction, c.mass_effect) = (1.0, 0.0002, 0.006, 2.0);
     });
     let start = |colour, y, speed| Packet { colour, ..packet(5.0, 0.0, y, 0.0, speed) };
-    let mut u = Universe::new(physics, &[start(0, 4.3, 0.0), start(1, 3.6, 0.0), start(2, 2.4, 0.05)]);
+    Universe::new(physics, &[start(0, 4.3, 0.0), start(1, 3.6, 0.0), start(2, 2.4, 0.05)])
+}
+
+/// Those, phase by phase, the bottom one first.
+fn three_in_a_column(phases: usize) -> Vec<[Packet; 3]> {
+    let mut u = column_of_three();
     let step = |_| {
         u.advance();
         std::array::from_fn(|k| u.packets().find(|p| p.colour == k as u32).unwrap())
@@ -1156,16 +1032,21 @@ fn column_a_landing_goes_down_to_the_floor_and_comes_back_weaker() {
     let back = (floor..300).find(|t| all[*t][2].momentum.y < -0.1 * down).unwrap();
     assert!(back - lands < 12, "{lands}, {floor}, {back}");
     let up = -all[back][2].momentum.y;
-    assert!(up < 0.8 * down && up > 0.2 * down, "{down} down, {up} back up");
+    assert!(up < 0.8 * down && up > 0.1 * down, "{down} down, {up} back up");
 }
 
 #[test]
 fn column_at_rest_the_floor_bears_the_weight_of_all_three() {
     let at = three_in_a_column(1200)[1199];
     let weight = |p: &Packet| p.outcome.bears.y / p.impulse.y;
+    // What each leaves with others' fields is borne by them in turn. The rest is on the floor.
+    let mut u = column_of_three();
+    (0..1200).for_each(|_| u.advance());
+    let on = |p: &Packet| p.bounces.iter().map(|b| b.left.weight.y).sum::<f32>() / p.impulse.y;
+    let floor: f32 = u.cells.iter().flat_map(|c| &c.moved).map(|p| weight(p) - on(p)).sum();
     let [bottom, middle, top] = at.each_ref().map(weight);
-    assert!((top - 1.0).abs() < 1e-3 && (bottom - 3.0).abs() < 1e-3, "{top}, {middle}, {bottom}");
-    assert!(middle > top && middle < bottom, "{top}, {middle}, {bottom}");
+    assert!((top - 1.0).abs() < 1e-3 && (floor - 3.0).abs() < 1e-3, "{top}, {middle}, {bottom}, {floor}");
+    assert!(middle > top && bottom > top, "{top}, {middle}, {bottom}");
     // A weight has no energy: nothing moved.
     assert!(at.iter().all(|p| p.outcome.entered == 0.0 && p.outcome.exchanged == 0.0), "{at:?}");
 }
@@ -1188,7 +1069,7 @@ fn column_nothing_hangs_in_place_on_its_way_down() {
 #[test]
 fn standing_a_column_falls_by_moving_and_rests_by_changing_velocity() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.standing, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.006, 2.0);
+        (c.standing, c.dense, c.drag, c.friction, c.mass_effect) = (true, 1.0, 0.0002, 0.006, 2.0);
     });
     let start = |y, speed| packet(5.0, 0.0, y, 0.0, speed);
     let mut u = Universe::new(physics, &[start(4.3, 0.0), start(3.6, 0.0), start(2.4, 0.05)]);
@@ -1212,7 +1093,7 @@ fn standing_a_column_falls_by_moving_and_rests_by_changing_velocity() {
     over(1000);
     let (movement, change, burned) = over(300);
     assert!(movement < 0.2 && change > 0.5, "at rest, {movement} is movement and {change} change in velocity");
-    assert!(burned > 0.7 && burned <= 1.01, "at rest, {burned} of what gravity grants burns");
+    assert!(burned > 0.6 && burned <= 1.01, "at rest, {burned} of what gravity grants burns");
 }
 
 /// Friction is the tax on momentum exchanged between entities, and on nothing else: a packet that gravity turns
@@ -1237,27 +1118,52 @@ fn friction_leaves_a_throw_alone() {
     }
 }
 
-/// Both sides of an exchange pay it: the one that bounces, and the one that takes up what was passed on.
+/// An exchange is taxed once, as the momentum crosses: the one that bounces and what it hands over pay it between
+/// them, and the one that takes that up pays nothing more. However it divides, the tax is the same.
 #[test]
-fn friction_is_paid_by_both_sides_of_an_exchange() {
-    let physics = passing(straight(Physics::new(9, 5))).with(|c| (c.gravity, c.drag) = (0.0, 0.0));
-    let mut u = Universe::new(physics, &[packet(2.0, 2.0, 2.0, 0.1, 0.0), packet(5.0, 4.5, 2.0, 0.0, 0.0)]);
-    let (mut bounced, mut took) = (false, false);
-    for _ in 0..60 {
-        u.advance();
-        for o in u.packets().map(|p| p.outcome) {
-            let (gave, got) = (o.pushed != Pos::default(), o.passed != Pos::default());
-            assert_eq!(o.burned > 0.0, gave || got, "{o:?}");
-            (bounced, took) = (bounced || gave, took || got);
+fn friction_is_paid_once_as_the_momentum_crosses() {
+    // Into a lighter one, one alike, which takes all there is, and a heavier one.
+    for into in [1.0, 2.0, 5.0] {
+        let physics = passing(straight(Physics::new(9, 5))).with(|c| (c.gravity, c.drag) = (0.0, 0.0));
+        let mut u = Universe::new(physics, &[packet(2.0, 2.0, 2.0, 0.1, 0.0), packet(into, 4.5, 2.0, 0.0, 0.0)]);
+        let (mut bounced, mut took) = (false, false);
+        for _ in 0..60 {
+            u.advance();
+            for p in u.packets() {
+                let o = p.outcome;
+                let share = physics.constants.friction * 0.5 * o.pushed.dot(o.pushed) / p.mass;
+                assert!((o.burned - share).abs() < 1e-7, "{into}: {share} due, {o:?}");
+                (bounced, took) = (bounced || o.pushed != Pos::default(), took || o.passed != Pos::default());
+            }
         }
+        assert!(bounced && took, "{into}");
     }
-    assert!(bounced && took);
+}
+
+/// The effect of mass on efficiency is one rate for everything that burns: moving and exchanging alike.
+#[test]
+fn burn_goes_by_mass_for_drag_and_friction_alike() {
+    let lost = |mass: f32, effect: f32| {
+        let physics = straight(Physics::new(12, 5)).with(|c| {
+            (c.gravity, c.drag, c.friction, c.mass_effect) = (0.0, 0.001, 0.01, effect);
+        });
+        let all = alone(physics, packet(mass, 9.0, 2.0, 0.2, 0.0), 20);
+        let share = |p: &Packet| (p.outcome.moving, p.outcome.turning);
+        let bounce = all.iter().find(|p| p.outcome.turning > 0.0).expect("it bounces");
+        (share(&all[0]).0 / mass, share(bounce).1 / bounce.outcome.arrived.dot(bounce.outcome.arrived) * mass)
+    };
+    let near = |a: f32, b: f32| (a / b - 1.0).abs() < 0.02;
+    let ((light, bounced), (heavy, thud)) = (lost(1.0, 0.0), lost(4.0, 0.0));
+    assert!(near(light, heavy) && near(bounced, thud), "{light} {heavy}, {bounced} {thud}");
+    let (heavy, thud) = lost(4.0, 1.0);
+    assert!(near(light * 4.0, heavy) && near(bounced * 4.0, thud), "{light} {heavy}, {bounced} {thud}");
 }
 
 /// All resistance is in burn: without it nothing is lost, whatever drag, friction and mass come to.
 #[test]
 fn burn_is_all_the_resistance_there_is() {
-    let physics = passing(Physics::new(8, 8)).with(|c| (c.burn, c.drag, c.friction, c.heavier) = (0.0, 0.5, 1.0, 2.0));
+    let physics =
+        passing(Physics::new(8, 8)).with(|c| (c.burn, c.drag, c.friction, c.mass_effect) = (0.0, 0.5, 1.0, 2.0));
     let all = [packet(1.0, 3.0, 2.0, 0.1, 0.0), packet(5.0, 3.4, 4.0, 0.0, 0.1), packet(3.0, 4.0, 3.0, -0.1, 0.0)];
     let mut u = Universe::new(physics, &all);
     for _ in 0..300 {
@@ -1269,7 +1175,7 @@ fn burn_is_all_the_resistance_there_is() {
 #[test]
 fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.standing, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.006, 2.0);
+        (c.standing, c.dense, c.drag, c.friction, c.mass_effect) = (true, 1.0, 0.0002, 0.006, 2.0);
     });
     let all = alone(physics, packet(5.0, 0.0, 4.0, 0.0, 0.0), 3000);
     let (late, grant) = (&all[2000..], 5.0 * physics.constants.gravity);

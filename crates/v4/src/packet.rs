@@ -1,7 +1,7 @@
 //! Packets, the physics bodies: matter with a position of its own, moving between fields.
 
 use crate::cell::{Constraint, Feedback, Impulse, Obstruction};
-use crate::cone::{eased, masks};
+use crate::cone::masks;
 use crate::{Constants, Pos};
 
 /// The farthest a packet means to move in a phase, 1 / sqrt(3) cell separations: from anywhere in a
@@ -45,10 +45,6 @@ pub struct Packet {
     /// How many others in its cell are the same in every way that counts: what the cell tells two such
     /// packets apart by, so that they never do the same.
     pub twin: u32,
-    /// What it drew when it last contended for a spot: the higher claim stays. It keeps it while
-    /// `claimed`, the phases it has left of its priority.
-    pub claim: u32,
-    pub claimed: u32,
     /// For telling packets apart, nothing else.
     pub colour: u32,
 }
@@ -69,8 +65,6 @@ impl Packet {
             outcome,
             phase: 0,
             twin: 0,
-            claim: 0,
-            claimed: 0,
             colour,
         }
     }
@@ -92,12 +86,6 @@ impl Packet {
         self.bounces.iter().filter(|b| b.off == way).fold(Impact::default(), |a, b| a + b.left)
     }
 
-    /// A way of its own to go, by chance, out of one in the very same place.
-    pub(crate) fn any_way(&self) -> Pos {
-        let (sin, cos) = (self.claim() as f32 / u32::MAX as f32 * std::f32::consts::TAU).sin_cos();
-        Pos::new(cos, sin)
-    }
-
     /// Its momentum as an amount: what there is to convert into movement and changes in velocity.
     pub fn held(&self) -> f32 {
         0.5 * self.momentum.dot(self.momentum) / self.mass
@@ -106,25 +94,22 @@ impl Packet {
     /// The one way a velocity changes, whatever does it. The energy a push gives is the push times
     /// the movement it acted over: none where nothing moved, and less than none where the movement
     /// went against the push. The change itself is a conversion, turning, straight from the old
-    /// velocity to the new one, through the center for a full turn. By itself it costs nothing; in an
-    /// exchange with another entity `friction` takes that share of its energy: next to nothing for a
-    /// small one, four times the packet's momentum for a full turn. Returns what was given and what
+    /// velocity to the new one, through the center for a full turn. By itself it costs nothing. Returns what was given and what
     /// the turning came to.
-    fn push(&mut self, by: Pos, movement: Pos, friction: f32) -> (f32, Turned) {
+    fn push(&mut self, by: Pos, movement: Pos) -> (f32, Turned) {
         if by == Pos::default() {
             return (0.0, Turned::default());
         }
         let given = by.dot(movement).max(-self.held());
-        (given, self.turn(by, given, friction))
+        (given, self.turn(by, given, 0.0))
     }
 
-    /// Takes up a push and the energy it gives.
-    fn turn(&mut self, by: Pos, given: f32, friction: f32) -> Turned {
+    /// Takes up a push and the energy it gives, less the `tax` on it.
+    fn turn(&mut self, by: Pos, given: f32, tax: f32) -> Turned {
         let before = self.momentum;
         let held = self.held() + given;
         let after = (self.momentum + by).unit() * (2.0 * self.mass * held).sqrt();
-        let change = after - self.momentum;
-        let cost = (friction * 0.5 * change.dot(change) / self.mass).min(held);
+        let cost = tax.min(held);
         self.momentum = after.unit() * (2.0 * self.mass * (held - cost)).sqrt();
         // Going straight from the old velocity to the new one, what it still had where it had the least is what
         // it kept all along. The rest of what it now has went into the change.
@@ -141,25 +126,14 @@ impl Packet {
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let path = self.path(feedback, constants);
-        // The tax on momentum exchanged with another entity: with whatever it bounces off, and with whatever
-        // bounced off its field. What gravity grants, drag and its own turns are no such exchange.
-        let friction = constants.friction_on(self.mass);
         next.position = path.to;
         let covered = next.position - self.position;
-
-        // Where it veered, the way it picked is the way it now goes: a change of velocity that gives it nothing
-        // and costs it nothing.
-        let mut veering = Turned::default();
-        if path.veered {
-            let way = (path.picked - self.position) * self.mass - self.impulse * 0.5;
-            veering = next.turn(way.unit() * next.momentum.length() - next.momentum, 0.0, 0.0);
-        }
 
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
         // against that. Where it covered nothing they still turn it, but give nothing: at rest what it
         // has left goes into turning, and what holds it up takes friction from that.
         let mut entered = self.impulse.dot(covered).max(-next.held());
-        let against = covered * -(constants.burn * constants.drag * self.mass);
+        let against = covered * -(constants.drag_on(self.mass) * self.mass);
         let by = self.impulse + against;
         let (moving, turning) = if constants.standing {
             // As far as it meant to go down and was refused, it is granted what it takes to push down with as much as
@@ -174,17 +148,18 @@ impl Packet {
             entered += granted;
             (moving, next.turn(by, moved + granted, 0.0))
         } else {
-            let (given, turning) = next.push(by, covered, 0.0);
+            let (given, turning) = next.push(by, covered);
             (entered - given, turning)
         };
-        let mut turning = turning + veering;
+        let mut turning = turning;
         let arrived = next.momentum;
 
-        // Whatever bounced off the field it was part of, a phase ago, as that field's cell shared it.
+        // Whatever bounced off the field it was part of, a phase ago, as that field's cell shared it. It was taxed
+        // on its way there.
         let passed = feedback.iter().fold(Impact::default(), |a, f| a + f.passed);
         let mut exchanged = passed.energy;
         if passed.energy > 0.0 {
-            turning += next.turn(passed.push, passed.energy, friction);
+            turning += next.turn(passed.push, passed.energy, 0.0);
         }
 
         // Whatever stopped it turns around the momentum heading into it. Several constraints at one
@@ -221,16 +196,25 @@ impl Packet {
             let heading = (next.momentum.dot(toward) / self.mass - going.max(0.0)).max(0.0);
             let push = toward * (heading * -2.0 / (1.0 / self.mass + budges));
             let swing = (next.momentum + push * 0.5) * (1.0 / self.mass);
-            let (given, cost) = next.push(push, swing, friction);
             let fields: f32 = stopped.iter().zip(&shares).filter(|(c, _)| body(c).is_some()).map(|(_, s)| s).sum();
+            // The tax on the exchange, once, as the momentum crosses between the two: what goes over and what comes
+            // back each pay their part of it. Nothing else pays friction: not what gravity grants, not the
+            // packet's own turns, and not whoever takes up what went over.
+            let held = next.held();
+            let over = if fields > 0.0 { (-push.dot(swing)).clamp(0.0, held) } else { 0.0 };
+            let tax = (constants.friction_on(self.mass) * 0.5 * push.dot(push) / self.mass).min(held);
+            let part = if held > 0.0 { tax * over / held } else { 0.0 };
+            let mut cost = next.turn(push, -over, tax - part);
+            cost.cost += part;
+            let handed = over - part;
             for (c, share) in stopped.iter().zip(&shares) {
                 if let (Obstruction::Density(off), Some(_), true) = (c.obstruction, body(c), *share > 0.0) {
-                    let energy = -given * share / fields;
+                    let energy = handed * share / fields;
                     let bounce = left.iter_mut().find(|b| b.off == off).expect("only its locale answers a packet");
                     bounce.left = bounce.left + Impact { push: push * (-share / all), energy, weight: Pos::default() };
                 }
             }
-            exchanged += given;
+            exchanged -= handed;
             turning += cost;
             pushed += push;
         }
@@ -294,7 +278,6 @@ impl Packet {
             movement,
             change,
             burned: moving + turning.cost + dropped,
-            eased: 0.0,
             dropped,
         };
 
@@ -307,27 +290,7 @@ impl Packet {
             }
         }
         next.intention = next.cone_with(next.impulse, constants).0;
-        // In contention it keeps its claim, or draws one. After that it has it for a while longer.
-        next.claim = self.claim();
-        let contended = masks.iter().any(|m| m.contended);
-        next.claimed = if contended { 1 + constants.priority as u32 } else { self.claimed.saturating_sub(1) };
         next.phase += 1;
-        // Out of a spot it shares: on top of its own movement, and no momentum of its own.
-        let apart = masks
-            .iter()
-            .fold(Pos::default(), |all, m| all + m.apart)
-            .at_most(constants.room.min(FARTHEST - covered.length()).max(0.0));
-        if apart != Pos::default() {
-            let by = eased(next.position, apart, &masks, constants);
-            // With no way out it stays, and the other is the one to move from now on.
-            if by.dot(apart.unit()) < 0.5 * apart.length() {
-                next.claim = u32::MAX;
-            }
-            next.position += by;
-            next.intention += by;
-            next.outcome.covered += by;
-            next.outcome.eased = -self.impulse.dot(by);
-        }
         next
     }
 }
@@ -431,8 +394,6 @@ pub struct Outcome {
     pub change: Pos,
     /// What resistance took, for good: drag, friction and contentment.
     pub burned: f32,
-    /// What getting out of a spot it shared took: the height it gained by that, as energy.
-    pub eased: f32,
     /// The energy burned by contentment.
     pub dropped: f32,
 }

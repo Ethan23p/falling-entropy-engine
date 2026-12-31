@@ -46,8 +46,6 @@ pub enum Item {
     Slate,
     Dense,
     Everything,
-    Contention,
-    Overfull,
     Together,
     Cone,
     Overlay,
@@ -96,16 +94,14 @@ pub enum Set {
     /// How far each static packet of slate is blurred, and how far apart they are, in cells.
     Blur,
     Spacing,
-    /// How much larger a share friction takes from a heavy packet.
-    Heavier,
+    /// The effect of mass on how much a packet burns.
+    MassEffect,
     Dense,
     Transfer,
     /// Whether gravity grants a packet at rest its momentum, too.
     Standing,
-    /// A packet's capacity to turn, and how near another is too near.
+    /// A packet's capacity to turn.
     Turn,
-    Room,
-    Veer,
     /// The mass of the outlined packet, and of the others.
     Mass,
     Others,
@@ -135,9 +131,9 @@ const fn d(sets: Set, name: &'static str, options: &'static [(&'static str, f32)
 const GRAVITY: Dial = d(Set::Gravity, "gravity", &[("0.0017", 0.00165), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1);
 const DRAG: Dial = d(Set::Drag, "drag", &[("0", 0.0), ("0.005", 0.005), ("0.02", 0.02)], 1);
 const FRICTION: Dial = d(Set::Friction, "friction", &[("0", 0.0), ("0.16", 0.16), ("0.4", 0.4)], 1);
-const fn heavier(opens: usize) -> Dial {
+const fn mass_effect(opens: usize) -> Dial {
     let options = &[("the same share", 0.0), ("a larger share", 1.0), ("far larger", 2.0)];
-    d(Set::Heavier, "friction takes from heavy packets", options, opens)
+    d(Set::MassEffect, "of heavy packets, burn takes", options, opens)
 }
 const LIMITS: &[(&str, f32)] = &[("0.2", 0.2), ("0.3", 0.3), ("0.5", 0.5), ("0.75", 0.75), ("1", 1.0)];
 const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 0);
@@ -147,9 +143,7 @@ const TURN: Dial = d(
     &[("0, straight ahead", 0.0), ("0.01", 0.01), ("0.02", 0.02), ("0.04", 0.04)],
     2,
 );
-const ROOM: Dial =
-    d(Set::Room, "in one spot, nearer than", &[("not checked", 0.0), ("0.1 cells", 0.1), ("0.2 cells", 0.2)], 1);
-/// For the scenes with a cone, where packets stay apart however dense it may get.
+/// For the scenes with a cone.
 const DENSER: Dial =
     d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("2", 2.0), ("3", 3.0)], 0);
 const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
@@ -180,7 +174,6 @@ const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
 const WIDER: Dial = d(Set::Turn, TURN.name, &[("0.02", 0.02), ("0.05", 0.05), ("0.1", 0.1)], 2);
 const CONES: &[Dial] = &[
     WIDER,
-    ROOM,
     d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("3", 3.0)], 2),
     d(Set::Friction, "friction", FRICTION.options, 1),
     d(Set::Pace, "phases a second", &[("1", 1.0), ("3", 3.0)], 0),
@@ -215,11 +208,9 @@ impl Picked<'_> {
             set(&mut c.drag, Set::Drag);
             set(&mut c.friction, Set::Friction);
             set(&mut c.blur, Set::Blur);
-            set(&mut c.heavier, Set::Heavier);
+            set(&mut c.mass_effect, Set::MassEffect);
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
-            set(&mut c.room, Set::Room);
-            set(&mut c.veer, Set::Veer);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
             c.standing = self.find(Set::Standing).map_or(c.standing, |on| on != 0.0);
         })
@@ -242,11 +233,10 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             Pool,
             "",
-            "Every rule at once. What to look for: do they all come to rest, and does each have room of its own? A red ring marks packets that overlap.",
+            "Every rule at once. What to look for: do they all come to rest, and how do they share the space? A red ring marks packets that overlap.",
             &[
                 d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
                 TURN,
-                ROOM,
                 DENSER,
                 HALT,
                 TRANSFER,
@@ -256,7 +246,7 @@ pub const MENU: &[Exhibit] = &[
                 GRAVITY,
                 DRAG,
                 FRICTION,
-                heavier(0),
+                mass_effect(0),
             ],
         )],
     ),
@@ -299,7 +289,7 @@ pub const MENU: &[Exhibit] = &[
                     GRAVITY,
                     DRAG,
                     FRICTION,
-                    heavier(0),
+                    mass_effect(0),
                 ],
             ),
         ],
@@ -311,7 +301,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Pour,
                 "into an empty field",
-                "Packets drop from a source at the top, one after another, waiting while the spot is taken. What to look for: does each come to rest with room of its own, and does the pile spread out? A red ring marks packets that overlap.",
+                "Packets drop from a source at the top, one after another, waiting while the spot is taken. What to look for: do they come to rest, and does the pile spread out? A red ring marks packets that overlap.",
                 &[
                     d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 1", YELLOW), ("all mass 5", VIOLET)], 0),
                     d(
@@ -322,20 +312,19 @@ pub const MENU: &[Exhibit] = &[
                     ),
                     d(Set::Wide, "source", &[("one point", 0.0), ("a little wide", 0.1), ("a cell wide", 0.5)], 1),
                     TURN,
-                    ROOM,
                     DENSER,
                     HALT,
                     TRANSFER,
                     GRAVITY,
                     DRAG,
                     FRICTION,
-                    heavier(0),
+                    mass_effect(0),
                 ],
             ),
             v(
                 IntoPool,
                 "heavy into a light pool",
-                "Heavy packets (outlined) drop into a narrow pool of light ones. What to look for: a stream of momentum from the heavy ones into the light ones, which find their way up the open sides, so that the heavy ones sink. With friction taking more from the heavy ones, they land with a thud and keep less to pass on. Green is momentum that cells passed on in the last third of a second: brighter for more, with an arrow for which way.",
+                "Heavy packets (outlined) drop into a narrow pool of light ones. What to look for: a stream of momentum from the heavy ones into the light ones, which find their way up the open sides, so that the heavy ones sink. With burn taking more of the heavy ones, they land with a thud and keep less to pass on. Green is momentum that cells passed on in the last third of a second: brighter for more, with an arrow for which way.",
                 &[
                     d(Set::Mass, "mass of the poured packets", MASSES, 4),
                     d(Set::Others, "mass of the pool", MASSES, 0),
@@ -345,8 +334,8 @@ pub const MENU: &[Exhibit] = &[
                         &[("0.003", 0.003), ("0.01", 0.01), ("0.04", 0.04), ("0.16", 0.16)],
                         0,
                     ),
-                    heavier(2),
-                    d(Set::Drag, "drag", &[("0", 0.0), ("0.001", 0.001), ("0.005", 0.005)], 1),
+                    mass_effect(2),
+                    d(Set::Drag, "drag", &[("0", 0.0), ("0.0001", 0.0001), ("0.001", 0.001)], 1),
                     d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0)], 1),
                     d(Set::Flow, "momentum passed on", &[("shown", 1.0), ("hidden", 0.0)], 0),
                     d(Set::Rate, "packets a second", &[("1.5", 1.5), ("2.5", 2.5), ("5", 5.0)], 1),
@@ -376,7 +365,7 @@ pub const MENU: &[Exhibit] = &[
                 d(Set::Gravity, "gravity", &[("0", 0.0), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1),
                 DRAG,
                 FRICTION,
-                heavier(0),
+                mass_effect(0),
                 d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),
             ],
         )],
@@ -394,7 +383,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 TwoColors,
                 "two colors",
-                "Pink (mass 4) and cyan (mass 2), taking turns. What to look for: does each come to rest with room of its own?",
+                "Pink (mass 4) and cyan (mass 2), taking turns. What to look for: do they come to rest, and how do they share the space?",
                 COLUMN,
             ),
             v(
@@ -576,36 +565,6 @@ pub const MENU: &[Exhibit] = &[
                 ],
             ),
         ],
-    ),
-    e(
-        FIELDS,
-        "Contention",
-        &[v(
-            Contention,
-            "",
-            "One packet starts in the spot of another, in the middle of a crowd (the ring marks who is in contention). The cell lets one stay and tells the other to move out. That puts it in a third one's spot, which is told the next phase, and so on: the push travels outward until all have room. Shown at a tenth of the speed.",
-            &[d(
-                Set::Room,
-                "in one spot, nearer than",
-                &[("not checked", 0.0), ("0.1 cells", 0.1), ("0.2 cells", 0.2), ("0.3 cells", 0.3)],
-                2,
-            )],
-        )],
-    ),
-    e(
-        FIELDS,
-        "Overfull cell",
-        &[v(
-            Overfull,
-            "",
-            "Three packets drift along together, in one cell that wants one less. The cell picks one (the ring marks it). That packet turns to where it is less dense, using only the movement it already has: nothing pushes it, and nothing collides. The cell checks again each phase, until it is satisfied. At 0 degrees they stay together. Shown at a quarter of the speed.",
-            &[d(
-                Set::Veer,
-                "it may turn",
-                &[("not at all", 0.0), ("20 degrees", 20.0), ("45 degrees", 45.0), ("90 degrees", 90.0)],
-                2,
-            )],
-        )],
     ),
     e(
         FIELDS,
@@ -938,7 +897,7 @@ fn and_room(s: Stage, on: &Picked, right: f32, below: f32) -> Stage {
 fn three(on: &Picked) -> Stage {
     let pace = on.get(Set::Pace);
     let physics = on.tune(Physics::of(Space::column(6)).with(|c| {
-        (c.turn, c.drag, c.friction, c.heavier) = (0.0, 0.002, 0.006, 2.0);
+        (c.turn, c.drag, c.friction, c.mass_effect) = (0.0, 0.0002, 0.006, 2.0);
     }));
     let start = |y: f32, speed: f32| thrown(on.get(Set::Others), 0.0, y, 0.0, speed / RATE);
     let packets = [start(2.4, on.get(Set::Speed)), start(3.6, 0.0), start(4.3, 0.0)];
@@ -1257,33 +1216,6 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let mut s = play(u.physics, &[]);
             s.panes[0].frames = follow(u, PLAYED);
             s
-        }
-        Contention => {
-            let p = still(3, 3).with(|c| (c.dense, c.turn) = (f32::INFINITY, 0.0));
-            let c = p.space.spot(middle(&p, 1, 1));
-            let place = |k: usize| {
-                let (row, column) = ((k / 7) as f32 - 3.0, (k % 7) as f32 - 3.0);
-                packet(CYAN, c.x + 0.21 * column + 0.105 * (row.abs() % 2.0), c.y + 0.19 * row)
-            };
-            let mut packets: Vec<Packet> = (0..49).map(place).collect();
-            packets.push(mark(packet(PINK, c.x + 0.02, c.y + 0.01)));
-            let frames = run(p, &packets, 48);
-            let mut s = stage(p, &[], 0);
-            s.notches = vec![""; frames.len()];
-            s.panes[0].frames = frames;
-            Stage { live: true, opens: 0, rate: RATE / 10.0, ..s }
-        }
-        Overfull => {
-            let p = on.tune(still(9, 5).with(|c| (c.dense, c.full, c.drag, c.friction) = (2.0, 0.35, 0.0, 0.004)));
-            let c = p.space.spot(middle(&p, 2, 0));
-            let start = |x: f32, y: f32| packet(CYAN, 0.6 + x, c.y + y);
-            let start = [start(0.0, -0.16), start(0.05, 0.17), start(0.28, 0.0)];
-            let drifting = start.map(|q| Packet::new(q.mass, q.position, Pos::new(0.03, 0.0), q.colour));
-            let frames = run(p, &drifting, 150);
-            let mut s = stage(p, &[], 0);
-            s.notches = vec![""; frames.len()];
-            s.panes[0].frames = frames;
-            Stage { live: true, opens: 0, rate: RATE / 4.0, ..s }
         }
         Together | Cone | Mask => {
             // All in one cell, each on its way somewhere, on a field small enough that they keep meeting.
