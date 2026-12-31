@@ -13,6 +13,6 @@ Strips and screenshots from along the way, a folder for each version, as in [Pho
 | `v3.13` to `v3.17` | The scenes, strip by strip as the rules changed: pour, silo, straw, billiards, heavy drops |
 | `v3.20` | The last of v3, with its tuning: `joystick`, `calm`, `ladder`, `tuning` |
 | `v4.00` to `v4.21` | v4 in the zoo: density fields, one packet's momentum, the first pools |
-| `v4.28` to `v4.48` | v4 as the game: looks, slate, straight edges, every scene (`v4.35`), rest, the energy ledger, friction only on exchanges and taxed once |
+| `v4.28` to `v4.49` | v4 as the game: looks, slate, straight edges, every scene (`v4.35`), rest, the energy ledger, friction only on exchanges and taxed once; the cone and mask, layer by layer (`v4.49`) |
 
 A strip that came out identical in two runs is kept once, in the earlier folder. For `v3.20`, that is `calm`.
