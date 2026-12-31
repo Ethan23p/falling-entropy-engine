@@ -50,6 +50,31 @@ impl Share<'_> {
         }
     }
 
+    /// Which way a field grows the most at `p`, and how fast.
+    pub(crate) fn steepest(&self, p: Pos) -> Pos {
+        match self {
+            Share::Cell(_, f) | Share::Slate(f) => (f.origin - p).unit() * f.slope,
+            Share::Solid(..) => Pos::default(),
+        }
+    }
+
+    /// Whether it adds nothing at `p`, nor anywhere within `reach`.
+    pub(crate) fn out_of_reach(&self, p: Pos, reach: f32) -> bool {
+        self.at(p) + self.slope() * reach <= 0.0
+    }
+
+    /// Whether it adds something at `p` and everywhere within `reach`.
+    pub(crate) fn all_around(&self, p: Pos, reach: f32) -> bool {
+        self.at(p) > self.slope() * reach
+    }
+
+    fn slope(&self) -> f32 {
+        match self {
+            Share::Cell(_, f) | Share::Slate(f) => f.slope,
+            Share::Solid(_, _, blur) => 1.0 / blur,
+        }
+    }
+
     /// How fast that grows along `path`, and the way it does the most: toward its origin.
     fn grows(&self, p: Pos, path: Pos) -> (f32, Pos) {
         match self {
@@ -138,6 +163,15 @@ pub(crate) fn saturation(shares: &[Share], p: Pos) -> f32 {
 ///
 /// From somewhere saturated already the way out is open: any way that heads toward none of what is there.
 pub(crate) fn first_saturated(shares: &[Share], leg: &Packet, graze: f32) -> Vec<Constraint> {
+    first_reaching(shares, leg, graze, 1.0)
+}
+
+/// The same, with the shares adding up to `limit` instead of 1.
+pub(crate) fn first_over(shares: &[Share], leg: &Packet, limit: f32) -> Vec<Constraint> {
+    first_reaching(shares, leg, 0.0, limit)
+}
+
+fn first_reaching(shares: &[Share], leg: &Packet, graze: f32, limit: f32) -> Vec<Constraint> {
     let path = leg.intention - leg.position;
     if path.dot(path) <= 1e-18 {
         return Vec::new();
@@ -148,15 +182,15 @@ pub(crate) fn first_saturated(shares: &[Share], leg: &Packet, graze: f32) -> Vec
     let mut all = Vec::new();
     // The solids are pieces of one shape: with each of them by itself, whichever is met first.
     for solid in near.iter().filter(is_solid) {
-        all.extend(first_of(&[&rest[..], &[solid]].concat(), leg, path, graze));
+        all.extend(first_of(&[&rest[..], &[solid]].concat(), leg, path, graze, limit));
     }
     if all.is_empty() {
-        all = first_of(&rest, leg, path, graze);
+        all = first_of(&rest, leg, path, graze, limit);
     }
     all
 }
 
-fn first_of(near: &[&Along], leg: &Packet, path: Pos, graze: f32) -> Vec<Constraint> {
+fn first_of(near: &[&Along], leg: &Packet, path: Pos, graze: f32, limit: f32) -> Vec<Constraint> {
     let long = path.length();
     let mut from: Vec<f32> = near.iter().flat_map(|a| [a.from, a.to]).filter(|t| *t > 0.0 && *t < 1.0).collect();
     from.push(0.0);
@@ -165,7 +199,7 @@ fn first_of(near: &[&Along], leg: &Packet, path: Pos, graze: f32) -> Vec<Constra
         let end = from.get(k + 1).copied().unwrap_or(1.0);
         let between = (start + end) * 0.5;
         let here = || near.iter().filter(|a| a.from < between && between < a.to).map(|a| a.share);
-        let (mut t, mut full) = (start, 1.0);
+        let (mut t, mut full) = (start, limit);
         for _ in 0..32 {
             let at = leg.position + path * t;
             let (mut density, mut grows) = (0.0, 0.0);

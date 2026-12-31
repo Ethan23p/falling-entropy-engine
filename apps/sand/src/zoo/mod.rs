@@ -57,7 +57,7 @@ fn layers(item: Item) -> Layers {
         CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
-        Everything | Easing => PLAIN,
+        Everything | Easing | OneRegion => PLAIN,
         Regions | IntoPool | Momentum | Resting | LedgerOne | LedgerThree | LedgerPool | Floorless | Slant => {
             Layers { held: true, ..PLAIN }
         }
@@ -887,6 +887,59 @@ impl Zoo {
         shapes.text(under, a.size * 0.85, &text, rgba(INK, 0.9));
     }
 
+    /// The outlined packet's region up close: how far every way is open and what that is worth, the rays the
+    /// packet casts, and the one it picks.
+    fn draw_region(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        const WAYS: usize = 720;
+        let Some((u, i, spot, n)) = self.sight(w) else { return };
+        let (p, constants) = (u.cells[i].cached[n], &u.physics.constants);
+        let (r, half) = (a.close, a.close.size.x * 0.5);
+        let (at, size) = (r.center(), half * 0.09);
+        self.draw_outlined(shapes, a.px(spot + p.position + w.offset), a.scale * WIDE * 0.5, &p);
+        shapes.rect(a.beside.center(), a.beside.size, rgba(BACKDROP, 1.0));
+        shapes.rect(at, r.size, rgba(overlay::mix(BACKDROP, SURFACE, 0.75), 1.0));
+        shapes.clip = Some((r.min, r.max()));
+        let feedback = u.feedback_for(i, n);
+        let region = p.region(&feedback, constants);
+        let text = match &region {
+            Some(region) => {
+                let scale = 0.8 * half / region.reach().max(1e-6);
+                let px = |q: Pos| at + Vec2::new(q.x - p.position.x, q.y - p.position.y) * scale;
+                let rays = region.rays();
+                let of_ray = |way: Pos| {
+                    let to = region.cast(way);
+                    ((to - p.position).length(), region.worth(to))
+                };
+                // How far the way is open all around, and what it is worth, finer than the sheet shows.
+                let around: Vec<(f32, f32)> = (0..WAYS)
+                    .map(|k| (k as f32 * std::f32::consts::TAU / WAYS as f32).sin_cos())
+                    .map(|(sin, cos)| of_ray(Pos::new(cos, sin)))
+                    .collect();
+                let most = around.iter().map(|r| r.1).fold(f32::NEG_INFINITY, f32::max);
+                sheet(shapes, at, scale, Pos::new(half / scale, half / scale), |q| {
+                    let turn = q.y.atan2(q.x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                    let (open, worth) = around[(turn * WAYS as f32).round() as usize % WAYS];
+                    (q.length() <= open).then(|| (VELOCITY, 0.08 + 0.6 * (worth - most).exp().min(1.0)))
+                });
+                let likeliest = rays.iter().map(|r| r.chance).fold(1e-6, f32::max);
+                for r in &rays {
+                    let much = (r.chance / likeliest).sqrt();
+                    overlay::line(shapes, at, px(r.to), size * (0.04 + 0.1 * much), rgba(INK, 0.25 + 0.65 * much));
+                    shapes.circle(px(r.to), size * (0.08 + 0.2 * much), rgba(INK, 0.9));
+                }
+                let picked = p.path(&feedback, constants).picked;
+                ring(shapes, px(picked), size * 0.75, rgba(CELL, 1.0), size * 0.16);
+                format!("{} times as close", (scale / a.scale).round())
+            }
+            None => "room here, or at rest: nothing to weigh".to_string(),
+        };
+        self.draw_outlined(shapes, at, size * 0.6, &p);
+        shapes.clip = None;
+        shapes.rect(at, r.size, [0.0; 4]).outline(half * 0.012, rgba(INK, 0.6));
+        let under = Vec2::new(at.x, r.max().y + a.size * 0.8);
+        shapes.text(under, a.size * 0.85, &text, rgba(INK, 0.9));
+    }
+
     /// How gravity pushes the packet, and what the boundary pushes back with, at one scale.
     fn draw_exchange(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         const LASTS: usize = 18;
@@ -1170,6 +1223,10 @@ impl Zoo {
                 }
             }
             Easing => self.draw_easing(shapes, a, w),
+            OneRegion => {
+                self.draw_easing(shapes, a, w);
+                self.draw_region(shapes, a, w);
+            }
             Passing | PassingFew => self.draw_passing(shapes, a, w),
             Cradle => {
                 for p in u.packets() {
@@ -1710,7 +1767,7 @@ impl Zoo {
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
-            Easing => {
+            Easing | OneRegion => {
                 let said = || u.cells.iter().flat_map(|c| &c.feedback).filter(|f| wants_out(f));
                 let over = u.cells.iter().filter(|c| too_much(c, &p.constants)).count();
                 row("cells with too much", over.to_string());

@@ -368,16 +368,11 @@ impl Cell {
         if !inside && !extra && beside.is_none() {
             return None;
         }
-        // A full cell rejects what comes from outside, unless its own is the fuller one even without it.
-        let own = self.density().value - packet.mass;
-        let room = 3.0 * constants.full * constants.dense;
-        let full = |n: &&Neighbour| n.cell.density().value + packet.mass > room && n.cell.density().value > own;
-        let rejects = neighbours.iter().filter(full).map(|n| n.way).collect();
         // One more little field, only in this packet's mask: the spot that is taken.
         let taken = 3.0 * constants.dense;
         let spot = |p| Field { value: taken, slope: taken / constants.apart, origin: p, ..Field::local_density([]) };
         fields.extend(beside.map(spot));
-        Some(Senses { inside, unwanted: extra || beside.is_some(), fields: fields.into(), rejects })
+        Some(Senses { unwanted: extra || beside.is_some(), fields: fields.into() })
     }
 
     /// The mask this cell gives a packet, positioned from here. `own` if it is one of its own packets.
