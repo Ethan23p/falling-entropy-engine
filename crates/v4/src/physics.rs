@@ -195,19 +195,19 @@ pub struct Constants {
     /// How dense is too dense: the local density of the others at which their gradient saturates, so that no
     /// packet can go farther in, whatever its mass. One packet of mass 1 makes that much 0.4 from itself.
     pub dense: f32,
-    /// Overall resistance: how much of drag and friction applies. At 0 nothing burns.
+    /// Overall resistance, all of it: how much of drag and friction applies. At 0 nothing burns.
     pub burn: f32,
     /// The efficiency of movement: the share of its momentum a packet spends on a phase's move.
     pub drag: f32,
-    /// The efficiency of transfer between entities: what changing a velocity costs, as a share of
-    /// the energy the change would hold as a velocity of its own.
+    /// The efficiency of transfer between entities: the tax on momentum exchanged between a packet and
+    /// what it bounces off, or what bounced off its field, as a share of the energy that the change in
+    /// velocity would hold by itself. No other change in velocity pays it.
     pub friction: f32,
-    /// Whether friction is only charged for a transfer between entities: bouncing off something, and taking up
-    /// what bounced off. Otherwise gravity's grants and a packet's own turns pay it too.
-    pub contacts: bool,
-    /// How much more of a share a heavy packet loses to friction: it goes by its mass to this power. At 0 every
-    /// mass loses the same share; above that heavy packets eat momentum and light ones carry it on.
+    /// Not on the board, introduced on purpose: how friction goes by mass, to this power. At 0 every mass
+    /// loses the same share; above that heavy packets eat momentum and light ones carry it on.
     pub heavier: f32,
+    /// The dead zone, per unit of mass: a packet slower than this comes to rest. Off for now, at 0.
+    pub contentment: f32,
     /// A packet's capacity to turn: the most its velocity could change by its own choice in a phase, in
     /// cells per phase. At 0 it goes straight ahead or not at all.
     pub turn: f32,
@@ -225,8 +225,6 @@ pub struct Constants {
     /// or the play field's edge at its surface, and that falls to 0 this far away. It all adds up, with the packets'
     /// density over `dense`: where that comes to 1, no packet gets any farther in.
     pub blur: f32,
-    /// The dead zone, per unit of mass: a packet slower than this comes to rest. Off for now, at 0.
-    pub contentment: f32,
     /// Whether a density field passes on what bounces off it to the packets making it. If not, it
     /// stands as firm as a boundary.
     pub transfer: bool,
@@ -236,6 +234,13 @@ pub struct Constants {
     /// Whether a cell throws when it comes to add up two packets in the same spot, for finding out how
     /// they got there.
     pub one_to_a_spot: bool,
+}
+
+impl Constants {
+    /// The share friction takes from a packet of this mass in an exchange, never more than all of it.
+    pub(crate) fn friction_on(&self, mass: f32) -> f32 {
+        (self.burn * self.friction * mass.powf(self.heavier)).min(1.0)
+    }
 }
 
 impl Physics {
@@ -250,15 +255,14 @@ impl Physics {
             burn: 1.0,
             drag: 0.005,
             friction: 0.16,
-            contacts: false,
             heavier: 0.0,
+            contentment: 0.0,
             turn: 0.02,
             room: 0.1,
             full: 0.5,
             veer: 0.0,
             priority: 4.0,
             blur: 0.25,
-            contentment: 0.0,
             transfer: false,
             standing: false,
             one_to_a_spot: false,

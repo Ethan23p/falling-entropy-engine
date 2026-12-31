@@ -34,7 +34,7 @@ pub struct Packet {
     pub intention: Pos,
     /// The cells that answer it.
     pub locale: Locale,
-    /// Free-flowing, like heat: what it has spent on turning.
+    /// Free-flowing, like heat: what friction has taken.
     pub energy: f32,
     /// What it bounced off in its last update, for the cells whose fields those are: one for each cell of its
     /// locale, with everything it left there.
@@ -106,24 +106,24 @@ impl Packet {
     /// The one way a velocity changes, whatever does it. The energy a push gives is the push times
     /// the movement it acted over: none where nothing moved, and less than none where the movement
     /// went against the push. The change itself is a conversion, turning, straight from the old
-    /// velocity to the new one, through the center for a full turn. It costs a share of its own
-    /// energy (friction): next to nothing for a small one, four times the packet's momentum for a
-    /// full turn. Returns what was given and what the turning cost.
-    fn push(&mut self, by: Pos, movement: Pos, constants: &Constants) -> (f32, Turned) {
+    /// velocity to the new one, through the center for a full turn. By itself it costs nothing; in an
+    /// exchange with another entity `friction` takes that share of its energy: next to nothing for a
+    /// small one, four times the packet's momentum for a full turn. Returns what was given and what
+    /// the turning came to.
+    fn push(&mut self, by: Pos, movement: Pos, friction: f32) -> (f32, Turned) {
         if by == Pos::default() {
             return (0.0, Turned::default());
         }
         let given = by.dot(movement).max(-self.held());
-        (given, self.turn(by, given, constants))
+        (given, self.turn(by, given, friction))
     }
 
     /// Takes up a push and the energy it gives.
-    fn turn(&mut self, by: Pos, given: f32, constants: &Constants) -> Turned {
+    fn turn(&mut self, by: Pos, given: f32, friction: f32) -> Turned {
         let before = self.momentum;
         let held = self.held() + given;
         let after = (self.momentum + by).unit() * (2.0 * self.mass * held).sqrt();
         let change = after - self.momentum;
-        let friction = (constants.burn * constants.friction * self.mass.powf(constants.heavier)).min(1.0);
         let cost = (friction * 0.5 * change.dot(change) / self.mass).min(held);
         self.momentum = after.unit() * (2.0 * self.mass * (held - cost)).sqrt();
         // Going straight from the old velocity to the new one, what it still had where it had the least is what
@@ -141,22 +141,23 @@ impl Packet {
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let path = self.path(feedback, constants);
-        // Whether gravity's grants and its own turns are charged friction.
-        let own = &if constants.contacts { Constants { friction: 0.0, ..*constants } } else { *constants };
+        // The tax on momentum exchanged with another entity: with whatever it bounces off, and with whatever
+        // bounced off its field. What gravity grants, drag and its own turns are no such exchange.
+        let friction = constants.friction_on(self.mass);
         next.position = path.to;
         let covered = next.position - self.position;
 
-        // Where it veered, the way it picked is the way it now goes: a change of velocity that gives it nothing,
-        // at the usual cost of turning.
+        // Where it veered, the way it picked is the way it now goes: a change of velocity that gives it nothing
+        // and costs it nothing.
         let mut veering = Turned::default();
         if path.veered {
             let way = (path.picked - self.position) * self.mass - self.impulse * 0.5;
-            veering = next.turn(way.unit() * next.momentum.length() - next.momentum, 0.0, own);
+            veering = next.turn(way.unit() * next.momentum.length() - next.momentum, 0.0, 0.0);
         }
 
         // The impulses push it over what it covered, and drag, the efficiency of movement, pushes
         // against that. Where it covered nothing they still turn it, but give nothing: at rest what it
-        // has left goes into turning, less each phase.
+        // has left goes into turning, and what holds it up takes friction from that.
         let mut entered = self.impulse.dot(covered).max(-next.held());
         let against = covered * -(constants.burn * constants.drag * self.mass);
         let by = self.impulse + against;
@@ -171,9 +172,9 @@ impl Packet {
             let granted = (grant - next.held() - moved).max(0.0);
             let moving = entered - moved;
             entered += granted;
-            (moving, next.turn(by, moved + granted, own))
+            (moving, next.turn(by, moved + granted, 0.0))
         } else {
-            let (given, turning) = next.push(by, covered, own);
+            let (given, turning) = next.push(by, covered, 0.0);
             (entered - given, turning)
         };
         let mut turning = turning + veering;
@@ -183,7 +184,7 @@ impl Packet {
         let passed = feedback.iter().fold(Impact::default(), |a, f| a + f.passed);
         let mut exchanged = passed.energy;
         if passed.energy > 0.0 {
-            turning += next.turn(passed.push, passed.energy, constants);
+            turning += next.turn(passed.push, passed.energy, friction);
         }
 
         // Whatever stopped it turns around the momentum heading into it. Several constraints at one
@@ -220,7 +221,7 @@ impl Packet {
             let heading = (next.momentum.dot(toward) / self.mass - going.max(0.0)).max(0.0);
             let push = toward * (heading * -2.0 / (1.0 / self.mass + budges));
             let swing = (next.momentum + push * 0.5) * (1.0 / self.mass);
-            let (given, cost) = next.push(push, swing, constants);
+            let (given, cost) = next.push(push, swing, friction);
             let fields: f32 = stopped.iter().zip(&shares).filter(|(c, _)| body(c).is_some()).map(|(_, s)| s).sum();
             for (c, share) in stopped.iter().zip(&shares) {
                 if let (Obstruction::Density(off), Some(_), true) = (c.obstruction, body(c), *share > 0.0) {
@@ -417,7 +418,7 @@ pub struct Outcome {
     pub bears: Pos,
     /// The energy it got from exchanges with other packets' fields. Below zero where it gave.
     pub exchanged: f32,
-    /// The energy spent on turning: every change of its velocity, whether it traveled or not.
+    /// The energy friction took, from every exchange of momentum with another entity.
     pub turning: f32,
     /// How much its velocity changed, across and down, every change counted whichever way it went.
     pub changed: Pos,

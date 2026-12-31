@@ -96,7 +96,7 @@ pub enum Set {
     /// How far each static packet of slate is blurred, and how far apart they are, in cells.
     Blur,
     Spacing,
-    /// How much larger a share turning costs a heavy packet.
+    /// How much larger a share friction takes from a heavy packet.
     Heavier,
     Dense,
     Transfer,
@@ -137,7 +137,7 @@ const DRAG: Dial = d(Set::Drag, "drag", &[("0", 0.0), ("0.005", 0.005), ("0.02",
 const FRICTION: Dial = d(Set::Friction, "friction", &[("0", 0.0), ("0.16", 0.16), ("0.4", 0.4)], 1);
 const fn heavier(opens: usize) -> Dial {
     let options = &[("the same share", 0.0), ("a larger share", 1.0), ("far larger", 2.0)];
-    d(Set::Heavier, "turning costs heavy packets", options, opens)
+    d(Set::Heavier, "friction takes from heavy packets", options, opens)
 }
 const LIMITS: &[(&str, f32)] = &[("0.2", 0.2), ("0.3", 0.3), ("0.5", 0.5), ("0.75", 0.75), ("1", 1.0)];
 const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 0);
@@ -335,7 +335,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 IntoPool,
                 "heavy into a light pool",
-                "Heavy packets (outlined) drop into a narrow pool of light ones. What to look for: a stream of momentum from the heavy ones into the light ones, which find their way up the open sides, so that the heavy ones sink. With turning costing the heavy ones more, they land with a thud and keep less to pass on. Green is momentum that cells passed on in the last third of a second: brighter for more, with an arrow for which way.",
+                "Heavy packets (outlined) drop into a narrow pool of light ones. What to look for: a stream of momentum from the heavy ones into the light ones, which find their way up the open sides, so that the heavy ones sink. With friction taking more from the heavy ones, they land with a thud and keep less to pass on. Green is momentum that cells passed on in the last third of a second: brighter for more, with an arrow for which way.",
                 &[
                     d(Set::Mass, "mass of the poured packets", MASSES, 4),
                     d(Set::Others, "mass of the pool", MASSES, 0),
@@ -478,7 +478,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Friction,
                 "friction",
-                "A change in velocity costs momentum, the most for turning around. The lower packet pays for it, the upper one doesn't.",
+                "Friction is a tax on momentum that is exchanged between a packet and what it meets, here the edge. The lower packet pays it at every bounce, the upper one doesn't. In between, both move on for free.",
                 &[d(Set::Friction, "friction", &[("0.05", 0.05), ("0.16", 0.16), ("0.4", 0.4)], 1)],
             ),
         ],
@@ -747,7 +747,7 @@ pub struct Books {
     pub given: f32,
     /// What they got from bouncing off others' fields and being bounced off. Below zero where they gave.
     pub got: f32,
-    /// What it took to travel, and to change velocity.
+    /// What drag took, and what friction took.
     pub moving: f32,
     pub turning: f32,
 }
@@ -938,7 +938,7 @@ fn and_room(s: Stage, on: &Picked, right: f32, below: f32) -> Stage {
 fn three(on: &Picked) -> Stage {
     let pace = on.get(Set::Pace);
     let physics = on.tune(Physics::of(Space::column(6)).with(|c| {
-        (c.turn, c.drag, c.friction, c.heavier) = (0.0, 0.002, 0.004, 2.0);
+        (c.turn, c.drag, c.friction, c.heavier) = (0.0, 0.002, 0.006, 2.0);
     }));
     let start = |y: f32, speed: f32| thrown(on.get(Set::Others), 0.0, y, 0.0, speed / RATE);
     let packets = [start(2.4, on.get(Set::Speed)), start(3.6, 0.0), start(4.3, 0.0)];

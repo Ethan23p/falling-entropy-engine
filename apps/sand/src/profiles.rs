@@ -127,11 +127,11 @@ const ALL: &[(&str, &str, Change)] = &[
             (c.constants.friction, c.constants.drag, c.constants.dense) = (0.003, 0.001, 0.5);
         },
     ),
-    ("Sim: Heavier thud (v4.33)", "Turning costs more, so heavy packets land hard and stay on top of a pool.", |c| {
-        c.constants.friction = 0.01
+    ("Sim: Heavier thud (v4.47)", "Exchanges cost more, so heavy packets land hard and stay on top of a pool.", |c| {
+        c.constants.friction = 0.015
     }),
     (
-        "Sim: Every mass turns alike (v4.33)",
+        "Sim: Every mass pays alike (v4.47)",
         "Heavy packets lose no larger share than light ones, so everything bounces more.",
         |c| c.constants.heavier = 0.0,
     ),
@@ -155,14 +155,9 @@ const ALL: &[(&str, &str, Change)] = &[
         |c| c.constants.veer = 0.0,
     ),
     (
-        "Sim: Rest as a balance (v4.46)",
+        "Sim: Rest as a balance (v4.47)",
         "On trial. A packet at rest keeps pushing down and is pushed back up. Watch light ones hop on top of a pool.",
         |c| c.constants.standing = true,
-    ),
-    (
-        "Sim: Friction on contacts only (v4.46)",
-        "Only passing momentum between a packet and what it meets costs friction. Being turned by gravity is free.",
-        |c| c.constants.contacts = true,
     ),
     ("Sim: Airy piles (v4.33)", "Less mass fits in a cell, so piles are tall.", |c| c.constants.dense = 0.4),
     ("Sim: Exact test constants (v4.33)", "What the exact tests of the model run on: high costs, firm fields.", |c| {
@@ -170,7 +165,7 @@ const ALL: &[(&str, &str, Change)] = &[
     }),
     (
         "Sim: No costs, nothing rests (v4.33)",
-        "Free movement and turning. Unexplained energy in the readout should stay near 0.",
+        "Free movement and free exchanges. Unexplained energy in the readout should stay near 0.",
         |c| {
             (c.constants.friction, c.constants.drag) = (0.0, 0.0);
             c.debug = true;

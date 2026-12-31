@@ -81,10 +81,13 @@ pub enum Check {
 pub fn physics(columns: usize, rows: usize) -> Physics {
     Physics::new(columns, rows).with(|c| {
         c.transfer = true;
-        (c.dense, c.drag, c.friction, c.heavier) = (3.0, 0.002, 0.004, 2.0);
+        (c.dense, c.drag, c.friction, c.heavier) = (3.0, 0.002, 0.006, 2.0);
         (c.full, c.veer) = (0.33, 45.0);
     })
 }
+
+/// The burn while a scene comes to rest before it starts.
+const SETTLING: f32 = 25.0;
 
 /// The sandbox: an empty field.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -762,13 +765,14 @@ impl Run {
         run
     }
 
-    /// Lets it come to rest before anything is poured, with friction as usual.
+    /// Lets it come to rest before anything is poured, sooner than it would by itself: with more resistance
+    /// overall, and everything else as it is.
     pub fn settle(&mut self, phases: u32) {
         let constants = self.universe.physics.constants;
-        self.universe.tune(Constants { friction: 0.16, heavier: 0.0, drag: 0.005, ..constants });
+        self.universe.tune(Constants { burn: SETTLING, ..constants });
         (0..phases).for_each(|_| self.universe.advance());
         self.universe.tune(constants);
-        self.ledger = Ledger { supernatural: self.held(), ..Ledger::default() };
+        self.ledger = Ledger { supernatural: self.still(), ..Ledger::default() };
         self.lately.clear();
     }
 

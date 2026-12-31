@@ -884,7 +884,7 @@ fn update_any_order_gives_the_same_universe_with_solids() {
 fn solids_a_round_bowl_of_many_pieces_lets_nothing_through() {
     for turned in 0..6 {
         let physics =
-            Physics::new(16, 12).with(|c| (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.004, 2.0));
+            Physics::new(16, 12).with(|c| (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.006, 2.0));
         let round = |k: usize| {
             let (sin, cos) = ((k as f32 + 0.13 * turned as f32) / 30.0 * std::f32::consts::TAU).sin_cos();
             Pos::new(7.7, 4.8) + Pos::new(cos, sin) * 4.0
@@ -907,7 +907,7 @@ fn solids_a_round_bowl_of_many_pieces_lets_nothing_through() {
 
 /// Constants that packets slide easily with.
 fn loose(columns: usize, rows: usize) -> Physics {
-    veering(Physics::new(columns, rows)).with(|c| (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.004, 2.0))
+    veering(Physics::new(columns, rows)).with(|c| (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.006, 2.0))
 }
 
 #[test]
@@ -1122,7 +1122,7 @@ fn overfull_moves_nothing_that_is_not_moving() {
 /// phase by phase.
 fn three_in_a_column(phases: usize) -> Vec<[Packet; 3]> {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.004, 2.0);
+        (c.dense, c.drag, c.friction, c.heavier) = (1.0, 0.002, 0.006, 2.0);
     });
     let start = |colour, y, speed| Packet { colour, ..packet(5.0, 0.0, y, 0.0, speed) };
     let mut u = Universe::new(physics, &[start(0, 4.3, 0.0), start(1, 3.6, 0.0), start(2, 2.4, 0.05)]);
@@ -1152,9 +1152,10 @@ fn column_a_landing_goes_down_to_the_floor_and_comes_back_weaker() {
     let lies = (0..300).rfind(|t| all[*t][0].outcome.covered.length() > 1e-3).unwrap();
     let lands = (lies..300).max_by(|a, b| gave(&all[*a]).total_cmp(&gave(&all[*b]))).unwrap();
     let floor = (lands..300).find(|t| all[*t][0].outcome.arrived.y > 0.1 && all[*t][0].momentum.y < 0.0).unwrap();
-    let back = (floor..300).find(|t| all[*t][2].momentum.y < -0.1).unwrap();
+    let down = all[lands][2].outcome.arrived.y;
+    let back = (floor..300).find(|t| all[*t][2].momentum.y < -0.1 * down).unwrap();
     assert!(back - lands < 12, "{lands}, {floor}, {back}");
-    let (down, up) = (all[lands][2].outcome.arrived.y, -all[back][2].momentum.y);
+    let up = -all[back][2].momentum.y;
     assert!(up < 0.8 * down && up > 0.2 * down, "{down} down, {up} back up");
 }
 
@@ -1187,7 +1188,7 @@ fn column_nothing_hangs_in_place_on_its_way_down() {
 #[test]
 fn standing_a_column_falls_by_moving_and_rests_by_changing_velocity() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.standing, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.004, 2.0);
+        (c.standing, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.006, 2.0);
     });
     let start = |y, speed| packet(5.0, 0.0, y, 0.0, speed);
     let mut u = Universe::new(physics, &[start(4.3, 0.0), start(3.6, 0.0), start(2.4, 0.05)]);
@@ -1214,10 +1215,11 @@ fn standing_a_column_falls_by_moving_and_rests_by_changing_velocity() {
     assert!(burned > 0.7 && burned <= 1.01, "at rest, {burned} of what gravity grants burns");
 }
 
-/// With friction only between entities, being turned by gravity costs nothing, and a bounce still does.
+/// Friction is the tax on momentum exchanged between entities, and on nothing else: a packet that gravity turns
+/// in the air, or that turns itself, pays none, and one that bounces does.
 #[test]
-fn friction_on_contacts_only_is_paid_at_the_bounce() {
-    let physics = straight(Physics::of(Space::column(4))).with(|c| (c.contacts, c.drag) = (true, 0.0));
+fn friction_is_only_paid_where_momentum_is_exchanged() {
+    let physics = Physics::of(Space::column(4)).with(|c| c.drag = 0.0);
     let all = alone(physics, packet(2.0, 0.0, 1.0, 0.0, 0.0), 60);
     for p in &all {
         let met = p.outcome.pushed != Pos::default();
@@ -1226,10 +1228,48 @@ fn friction_on_contacts_only_is_paid_at_the_bounce() {
     assert!(all.iter().any(|p| p.outcome.burned > 0.0));
 }
 
+/// A packet thrown across, which gravity swings around from up to down, keeps all of its momentum.
+#[test]
+fn friction_leaves_a_throw_alone() {
+    let physics = straight(Physics::new(12, 12)).with(|c| c.drag = 0.0);
+    for p in alone(physics, packet(5.0, 3.0, 6.0, 0.1, -0.1), 30) {
+        assert_eq!((p.outcome.pushed, p.outcome.burned, p.energy), (Pos::default(), 0.0, 0.0), "{p:?}");
+    }
+}
+
+/// Both sides of an exchange pay it: the one that bounces, and the one that takes up what was passed on.
+#[test]
+fn friction_is_paid_by_both_sides_of_an_exchange() {
+    let physics = passing(straight(Physics::new(9, 5))).with(|c| (c.gravity, c.drag) = (0.0, 0.0));
+    let mut u = Universe::new(physics, &[packet(2.0, 2.0, 2.0, 0.1, 0.0), packet(5.0, 4.5, 2.0, 0.0, 0.0)]);
+    let (mut bounced, mut took) = (false, false);
+    for _ in 0..60 {
+        u.advance();
+        for o in u.packets().map(|p| p.outcome) {
+            let (gave, got) = (o.pushed != Pos::default(), o.passed != Pos::default());
+            assert_eq!(o.burned > 0.0, gave || got, "{o:?}");
+            (bounced, took) = (bounced || gave, took || got);
+        }
+    }
+    assert!(bounced && took);
+}
+
+/// All resistance is in burn: without it nothing is lost, whatever drag, friction and mass come to.
+#[test]
+fn burn_is_all_the_resistance_there_is() {
+    let physics = passing(Physics::new(8, 8)).with(|c| (c.burn, c.drag, c.friction, c.heavier) = (0.0, 0.5, 1.0, 2.0));
+    let all = [packet(1.0, 3.0, 2.0, 0.1, 0.0), packet(5.0, 3.4, 4.0, 0.0, 0.1), packet(3.0, 4.0, 3.0, -0.1, 0.0)];
+    let mut u = Universe::new(physics, &all);
+    for _ in 0..300 {
+        u.advance();
+        assert!(u.packets().all(|p| p.outcome.burned == 0.0));
+    }
+}
+
 #[test]
 fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.standing, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.004, 2.0);
+        (c.standing, c.dense, c.drag, c.friction, c.heavier) = (true, 1.0, 0.002, 0.006, 2.0);
     });
     let all = alone(physics, packet(5.0, 0.0, 4.0, 0.0, 0.0), 3000);
     let (late, grant) = (&all[2000..], 5.0 * physics.constants.gravity);
