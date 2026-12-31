@@ -48,6 +48,7 @@ pub enum Item {
     Everything,
     Easing,
     OneRegion,
+    Natives,
     Tossed,
     OntoTwo,
     Beside,
@@ -111,6 +112,9 @@ pub enum Set {
     Start,
     /// Whether a packet's velocity follows the way it picked by what it senses.
     Follow,
+    /// The set distance between natives, and how strongly they are nudged apart.
+    Between,
+    Nudge,
     /// The mass of the outlined packet, and of the others.
     Mass,
     Others,
@@ -169,6 +173,14 @@ const CLOSE: &[Dial] = &[
     d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 2),
     GRAVITY,
     d(Set::Pace, "shown at", &[("a fortieth of the speed", 0.025), ("a tenth", 0.1), ("a quarter", 0.25)], 0),
+];
+
+const SPREAD: &[Dial] = &[
+    d(Set::Mass, "mass of each", &[("1", YELLOW), ("2", CYAN), ("3", GREEN), ("4", PINK)], 0),
+    d(Set::Between, "set distance", &[("half", 0.5), ("as a full cell spreads", 1.0), ("half again", 1.5)], 1),
+    d(Set::Nudge, "nudge", &[("very gentle", 0.1), ("gentle", 0.3), ("strong", 1.0)], 1),
+    GRAVITY,
+    d(Set::Pace, "shown at", &[("a tenth of the speed", 0.1), ("a quarter", 0.25), ("full speed", 1.0)], 1),
 ];
 
 const GRAVITY: Dial = d(Set::Gravity, "gravity", &[("0.0017", 0.00165), ("0.0033", 0.0033), ("0.0066", 0.0066)], 1);
@@ -287,6 +299,8 @@ impl Picked<'_> {
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
             set(&mut c.easing, Set::Easing);
+            set(&mut c.spacing, Set::Between);
+            set(&mut c.nudge, Set::Nudge);
             c.follow = self.find(Set::Follow).map_or(c.follow, |on| on != 0.0);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
             c.standing = self.find(Set::Standing).map_or(c.standing, |on| on != 0.0);
@@ -659,6 +673,12 @@ pub const MENU: &[Exhibit] = &[
                 "one packet's region",
                 "The same cell, very slowly, with one packet up close. The lit area is its region: everywhere it could go next, brighter where a way is worth more. Ways are worth the most straight ahead, and where it gets less dense. The packet casts rays all around. Each ends where the packet can't afford to go farther, at something solid, or where it gets too dense. It picks one by chance (ringed), thicker rays being likelier. Watch the region change shape as the density around it does. Once it is somewhere with room it just goes ahead, and there is nothing to weigh.",
                 CLOSE,
+            ),
+            v(
+                Natives,
+                "spreading natives",
+                "One cell on the ground, filled to just what it has room for, so all of its packets are natives. They start close together. Below, two natives nearer than their set distance are nudged apart, very gently. The ring around a packet is its half of that distance, larger for a heavier one, so rings that overlap are too close. Above there is no nudge.",
+                SPREAD,
             ),
         ],
     ),
@@ -1371,6 +1391,22 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             }
             let s = play(p, &packets);
             Stage { rate: RATE * on.get(Set::Pace), close_up, ..s }
+        }
+        Natives => {
+            let p = on.tune(Physics::new(5, 3)).with(|c| {
+                (c.transfer, c.standing, c.easing) = (true, true, 4.0);
+                (c.dense, c.drag, c.friction, c.mass_effect) = (3.0, 0.0002, 0.006, 2.0);
+            });
+            let c = p.space.spot(middle(&p, 2, 2));
+            let mass = on.get(Set::Mass);
+            let count = (3.0 * p.constants.dense / mass).floor();
+            let place = |k: usize| {
+                let (far, angle) = (0.2 * ((k as f32 + 0.5) / count).sqrt(), 2.4 * k as f32);
+                packet(mass, c.x + far * angle.cos(), c.y + far * angle.sin())
+            };
+            let packets: Vec<Packet> = (0..count as usize).map(place).collect();
+            let s = both(("no nudge", p.with(|c| c.nudge = 0.0), &packets), ("a set distance", p, &packets));
+            Stage { rate: RATE * on.get(Set::Pace), ..s }
         }
         Everything => {
             let mut packets = Vec::new();

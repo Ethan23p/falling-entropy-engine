@@ -675,6 +675,45 @@ fn propose_a_cell_picks_the_closest_and_slowest_as_natives() {
     assert_eq!(picked(0.05, 0.2), [0, 1], "a fast one close by is on its way out");
 }
 
+/// Natives closer than their set distance are nudged apart, and it goes by mass. A stray's place doesn't count.
+#[test]
+fn resolve_natives_spread_out_to_their_set_distance() {
+    let nearest = |nudge: f32, mass: f32| {
+        let physics =
+            easing(Physics::new(5, 3)).with(|c| (c.dense, c.easing, c.nudge, c.standing) = (3.0, 4.0, nudge, true));
+        let c = physics.space.spot(physics.space.at(2, 2).unwrap());
+        let count = (9.0 / mass) as usize;
+        let place = |k: usize| {
+            let (far, a) = (0.15 * ((k as f32 + 0.5) / count as f32).sqrt(), 2.4 * k as f32);
+            packet(mass, c.x + far * a.cos(), c.y + far * a.sin(), 0.0, 0.0)
+        };
+        let mut u = Universe::new(physics, &(0..count).map(place).collect::<Vec<_>>());
+        (0..900).for_each(|_| u.advance());
+        let all: Vec<Packet> = u.packets().collect();
+        let gap = |k: usize| {
+            (0..count).filter(|n| *n != k).map(|n| all[n].position.distance(all[k].position)).fold(f32::MAX, f32::min)
+        };
+        (0..count).map(gap).sum::<f32>() / count as f32
+    };
+    let (light, heavy) = (nearest(0.3, 1.0), nearest(0.3, 3.0));
+    assert!(light > 1.3 * nearest(0.0, 1.0) && heavy > light, "{light} {} {heavy}", nearest(0.0, 1.0));
+}
+
+/// A nudge turns a native, and gives it no momentum of its own.
+#[test]
+fn conservation_a_nudge_adds_no_momentum() {
+    let physics = frictionless(easing(Physics::new(9, 9))).with(|c| (c.dense, c.gravity) = (3.0, 0.0));
+    let still = [packet(1.0, 4.0, 3.5, 0.0, 0.0), packet(1.0, 4.1, 3.5, 0.0, 0.0)];
+    let mut u = Universe::new(physics, &still);
+    (0..60).for_each(|_| u.advance());
+    assert!(u.packets().all(|p| p.held() == 0.0), "at rest with nothing to go on, they stay");
+    let mut u = Universe::new(physics, &[still[0], packet(1.0, 4.1, 3.5, 0.02, 0.0)]);
+    let held = |u: &Universe| u.packets().map(|p| p.held()).sum::<f32>();
+    let before = held(&u);
+    (0..60).for_each(|_| u.advance());
+    assert!((held(&u) / before - 1.0).abs() < 1e-3, "{} from {before}", held(&u));
+}
+
 /// Of the strays around, the one that has been one for longest goes first.
 #[test]
 fn evaluate_the_longest_stray_goes_first() {

@@ -57,6 +57,9 @@ pub struct Senses {
     /// How soon it goes, among the strays around: 1 for the one that has been a stray for longest.
     pub priority: f32,
     pub fields: Arc<[Field]>,
+    /// What nudges a native away from the others too close to it. It only makes ways toward them worth less: how dense it
+    /// is, and how far the packet may go, is up to `fields`.
+    pub nudges: Arc<[Field]>,
 }
 
 impl Mask {
@@ -143,6 +146,7 @@ pub struct Region<'a> {
     /// Whether nothing solid is near enough to count, and no field starts or ends within reach.
     plain: bool,
     fields: Vec<Share<'a>>,
+    nudges: Vec<Share<'a>>,
     solid: Vec<Share<'a>>,
     turn: f32,
 }
@@ -163,6 +167,7 @@ impl<'a> Region<'a> {
         // A stray leans on it more, by its priority.
         let told = if senses.stray { MOST_LEAN * senses.priority } else { 1.0 };
         let fields: Vec<Share> = senses.fields.iter().map(|f| Share::of_cell(f.origin, *f, constants)).collect();
+        let nudges = senses.nudges.iter().map(|f| Share::of_cell(f.origin, *f, constants)).collect();
         let (p, reach) = (packet.position, ahead.length());
         let plain = solid.iter().all(|s| s.out_of_reach(p, reach))
             && fields.iter().all(|s| s.out_of_reach(p, reach) || s.all_around(p, reach));
@@ -177,6 +182,7 @@ impl<'a> Region<'a> {
             grows: Pos::default(),
             plain,
             fields,
+            nudges,
             solid,
             turn: constants.turn.max(1e-6),
         };
@@ -243,7 +249,9 @@ impl<'a> Region<'a> {
     pub fn worth(&self, to: Pos) -> f32 {
         let way = to - self.packet.position;
         let long = way.length().max(1e-9);
-        let less = (self.here - self.dense(to)) / self.reach.max(1e-9);
+        let nudged = |p: Pos| self.nudges.iter().map(|f| f.at(p).max(0.0)).sum::<f32>();
+        let from = self.here + nudged(self.packet.position);
+        let less = (from - self.dense(to) - nudged(to)) / self.reach.max(1e-9);
         let turn = (way * (1.0 / long) - self.ahead).length() * self.reach / self.turn;
         self.lean * LEAN * less - turn + (long / self.reach.max(1e-9)).ln()
     }

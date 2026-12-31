@@ -57,7 +57,7 @@ fn layers(item: Item) -> Layers {
         CheckPhases => Layers { cell: true, badges: true, ..PLAIN },
         Update => Layers { cell: true, badges: true, velocity: true, ..PLAIN },
         Modes => PLAIN,
-        Everything | Easing | OneRegion => PLAIN,
+        Everything | Easing | OneRegion | Natives => PLAIN,
         Regions | IntoPool | Momentum | Resting | LedgerOne | LedgerThree | LedgerPool | Floorless | Slant => {
             Layers { held: true, ..PLAIN }
         }
@@ -1223,6 +1223,15 @@ impl Zoo {
                 }
             }
             Easing => self.draw_easing(shapes, a, w),
+            Natives => {
+                let c = &u.physics.constants;
+                let room = 3.0 * c.full * c.dense;
+                for p in u.packets() {
+                    let half = 0.5 * c.spacing * (p.mass / room).sqrt();
+                    ring(shapes, a.px(p.position + w.offset), a.scale * half, rgba(CELL, 0.9), a.scale * 0.015);
+                    self.draw_packet(shapes, a, w.offset, p, 0.5);
+                }
+            }
             OneRegion => {
                 self.draw_easing(shapes, a, w);
                 self.draw_region(shapes, a, w);
@@ -1766,6 +1775,17 @@ impl Zoo {
                     let (here, limit) = (s.u.local_density(q.position), s.u.physics.constants.dense);
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
+            }
+            Natives => {
+                for (s, pane) in shown.iter().zip(&self.stage.panes) {
+                    let all: Vec<&Packet> = s.u.packets().collect();
+                    let gap = |a: &Packet| {
+                        let others = all.iter().filter(|b| !std::ptr::eq(**b, a));
+                        others.map(|b| a.position.distance(b.position)).fold(f32::MAX, f32::min)
+                    };
+                    let mean = all.iter().map(|p| gap(p)).sum::<f32>() / all.len() as f32;
+                    row(pane.caption, format!("{} of a cell to the nearest, on average", num(mean)));
+                }
             }
             Easing | OneRegion => {
                 let said = || u.cells.iter().flat_map(|c| &c.feedback).filter(|f| wants_out(f));

@@ -301,7 +301,7 @@ impl Cell {
             let mut mask = self.mask(&self.sees(&n, p), own, body);
             if own && sensing {
                 let k = self.cached.iter().position(|q| std::ptr::eq(q, p)).expect("it is one of its own");
-                mask.senses = self.senses(neighbours, p, strays[k], beside[k], constants);
+                mask.senses = self.senses(neighbours, k, &strays, beside[k], constants);
             }
             Some(Feedback { by: Pos::default(), from: n.way, packet: *p, mask: Some(mask), passed })
         };
@@ -355,26 +355,44 @@ impl Cell {
         self.and(neighbours).find_map(near)
     }
 
+    /// What nudges one of its natives: a little field around each of the others closer to it than their set distance,
+    /// only in its own mask. The distance goes by mass: at `Constants::spacing` 1, it is how far apart packets are when
+    /// they fill a cell to what it has room for, evenly. Strays don't count, they are on their way out.
+    fn nudges(&self, k: usize, strays: &[bool], constants: &Constants) -> Vec<Field> {
+        let (packet, room) = (&self.cached[k], 3.0 * constants.full * constants.dense);
+        let half = |p: &Packet| 0.5 * constants.spacing * (p.mass / room).sqrt();
+        let others = self.cached.iter().enumerate().filter(|(n, _)| *n != k && !strays[*n]);
+        let nudge = |(_, q): (usize, &Packet)| {
+            let far = half(q) + half(packet);
+            let value = 3.0 * constants.dense * constants.nudge;
+            let near = value > 0.0 && q.position.distance(packet.position) < far;
+            near.then(|| Field { value, slope: value / far, origin: q.position, ..Field::local_density([]) })
+        };
+        others.filter_map(nudge).collect()
+    }
+
     /// What one of its packets senses of the density around it: every density field this cell reads, just as they are,
     /// with the packet in them, and never flattened, however dense it is. Only where that matters: in a place that is too
-    /// dense, and for a stray.
+    /// dense, for a stray, and for a native too close to another.
     fn senses(
         &self,
         neighbours: &[Neighbour],
-        packet: &Packet,
-        stray: bool,
+        k: usize,
+        strays: &[bool],
         beside: Option<Pos>,
         constants: &Constants,
     ) -> Option<Senses> {
+        let (packet, stray) = (&self.cached[k], strays[k]);
+        let nudges = if stray { Vec::new() } else { self.nudges(k, strays, constants) };
         // A native at rest is where it belongs. One on the move still reads which way it gets less dense.
-        if !stray && packet.resting() {
+        if !stray && nudges.is_empty() && packet.resting() {
             return None;
         }
         let field = |n: Neighbour| n.cell.density().shifted(n.way);
         let mut fields: Vec<Field> = self.and(neighbours).map(field).filter(|f| f.value > 0.0).collect();
         let here = fields.iter().map(|f| f.at(packet.position).max(0.0)).sum::<f32>() / 3.0;
         let inside = here >= constants.full * constants.dense;
-        if !inside && !stray {
+        if !inside && !stray && nudges.is_empty() {
             return None;
         }
         // One more little field, only in this packet's mask: the spot that is taken.
@@ -384,7 +402,7 @@ impl Cell {
         // Which of the strays goes first is between it and those around: the ones that have been strays for longest.
         let most = self.and(neighbours).flat_map(|n| &n.cell.cached).map(|q| q.score).max().unwrap_or(0);
         let priority = (1 + packet.score) as f32 / (1 + most) as f32;
-        Some(Senses { stray, priority, fields: fields.into() })
+        Some(Senses { stray, priority, fields: fields.into(), nudges: nudges.into() })
     }
 
     /// The mask this cell gives a packet, positioned from here. `own` if it is one of its own packets.
