@@ -21,7 +21,7 @@ use crate::ledger::Ledger;
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE, hex_fill, hex_outline};
 use crate::view::Rect;
 use exhibits::{
-    Exhibit, Item, LAYERS_NEAR, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view, was_poured,
+    Exhibit, Item, LAYER_NAMES, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view, was_poured,
 };
 
 const DENSITY: u32 = 0x4fbf7a;
@@ -667,9 +667,9 @@ impl Zoo {
         Some((u, i, u.physics.space.spot(i), n))
     }
 
-    /// Hands `draw` how dense a place is, as far as the outlined packet and its cell can know: in the three cells
-    /// the packet reads, just as they tell it; in the others next to its own cell, faint, since that cell reads
-    /// them and the packet doesn't yet. Farther off, nothing. Its own mass is left out.
+    /// Hands `draw` how dense a place is, as far as anything read to update the outlined packet says: its cell
+    /// reads itself and every neighbour. In the three cells whose masks it is given it is just as those tell it.
+    /// Farther off, nothing. Its own mass is left out.
     fn with_known(&self, w: &Shown, draw: impl FnOnce(&dyn Fn(Pos) -> Option<(u32, f32)>)) {
         let (Some((u, i, spot, n)), Some(without)) = (self.sight(w), self.stage.without.get(self.notch)) else {
             return;
@@ -686,8 +686,7 @@ impl Zoo {
             } else if reads.contains(&c) {
                 Some(shade(laid.saturation(q - spot)))
             } else {
-                let (ink, much) = shade(without.saturation(q));
-                next.contains(&c).then_some((ink, much * 0.4))
+                next.contains(&c).then(|| shade(without.saturation(q)))
             }
         });
     }
@@ -713,10 +712,10 @@ impl Zoo {
         }
     }
 
-    /// Where the density of each cell is centered: at its packets' center of mass, without the outlined one.
+    /// Where the density of a cell with several packets is centered: at their center of mass, without the outlined one.
     fn draw_centers(&self, shapes: &mut Shapes, px: impl Fn(Pos) -> Vec2, size: f32) {
         let Some(u) = self.stage.without.get(self.notch) else { return };
-        for (i, c) in u.cells.iter().enumerate().filter(|(_, c)| c.density().value > 0.0) {
+        for (i, c) in u.cells.iter().enumerate().filter(|(_, c)| c.cached.len() > 1) {
             let at = px(c.density().origin + u.physics.space.spot(i));
             for way in [Vec2::new(size, 0.0), Vec2::new(0.0, size)] {
                 overlay::line(shapes, at - way, at + way, size * 0.35, rgba(INK, 0.95));
@@ -724,14 +723,17 @@ impl Zoo {
         }
     }
 
-    /// The outlined packet's cone over what its cells tell it, the way it picks, and how far it gets. Drawn around
-    /// `at`, `scale` pixels to a cell.
-    fn draw_choice(&self, shapes: &mut Shapes, at: Vec2, scale: f32, w: &Shown, size: f32) {
+    /// The outlined packet's cone over what its cells tell it, and if `picks`, the way it picks and how far it gets.
+    /// Drawn around `at`, `scale` pixels to a cell.
+    fn draw_choice(&self, shapes: &mut Shapes, at: Vec2, scale: f32, w: &Shown, size: f32, picks: bool) {
         let Some((u, i, _, n)) = self.sight(w) else { return };
         let (p, constants) = (u.cells[i].cached[n], &u.physics.constants);
         let feedback = u.feedback_for(i, n);
         let laid = p.laid(&feedback, constants);
         draw_cone(shapes, (at, scale, size), &p, p.impulse, constants, Some(&laid));
+        if !picks {
+            return;
+        }
         let path = p.path(&feedback, constants);
         let px = |q: Pos| at + Vec2::new(q.x - p.position.x, q.y - p.position.y) * scale;
         let end = path.stopped.first().map(|c| c.point);
@@ -747,64 +749,51 @@ impl Zoo {
         }
     }
 
-    /// The masks of the outlined packet, a layer at a time, in the order it is worked out.
+    /// The mask of the outlined packet, a layer at a time, in the order it is worked out: as far as its cell reads.
     fn draw_layers(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let Some((u, i, spot, n)) = self.sight(w) else { return };
         let (p, constants) = (u.cells[i].cached[n], &u.physics.constants);
         let (k, at) = (a.scale, a.px(p.position + spot + w.offset));
-        let feedback = u.feedback_for(i, n);
-        let laid = p.laid(&feedback, constants);
-        let half = Pos::new(LAYERS_NEAR, LAYERS_NEAR);
-        let near = |shapes: &mut Shapes, ink: &dyn Fn(Pos) -> (u32, f32)| {
-            sheet(shapes, at, k, half, |q| Some(ink(p.position + q)));
-        };
-        match self.notch {
-            0 => {}
-            1 => {
-                // Fuller the less it costs to go there.
-                let way = p.impulse.unit();
-                near(shapes, &|q| (PULL, 0.25 + 0.2 * (q - p.position).dot(way) / LAYERS_NEAR));
-            }
-            many @ 2..=3 => near(shapes, &|q| shade((0..many - 1).map(|n| laid.cell(n, q)).sum())),
-            5 => {
-                // Where it ends each way around, and between two of those, in between.
-                const WAYS: usize = 720;
-                let ways = (0..WAYS).map(|n| (n as f32 / WAYS as f32 * std::f32::consts::TAU).sin_cos());
-                let far = |(sin, cos): (f32, f32)| {
-                    let end = laid.end(p.position + Pos::new(cos, sin) * (1.5 * LAYERS_NEAR));
-                    end.map_or(f32::MAX, |e| e.distance(p.position))
-                };
-                let ends: Vec<f32> = ways.map(far).collect();
-                near(shapes, &|q| {
-                    let from = q - p.position;
-                    let turn = from.y.atan2(from.x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
-                    let end = ends[(turn * WAYS as f32).round() as usize % WAYS];
-                    if from.length() < end { (INK, 0.3) } else { (BLOCKED, 0.5) }
-                });
-            }
-            _ => near(shapes, &|q| shade(laid.saturation(q))),
-        }
-        // The cells whose sheets are down.
-        for way in laid.cells().iter().take(if self.notch < 7 { self.notch.saturating_sub(1) } else { 0 }) {
-            hex_outline(shapes, a.px(spot + *way + w.offset), k * 0.98, k * 0.012, rgba(DENSITY, 0.9));
+        let first = LAYER_NAMES[self.notch];
+        // Every place in its cell and the ones next to that.
+        const REACH: f32 = 1.7;
+        self.with_known(w, |known| {
+            let ink = |q: Pos| {
+                let (color, much) = known(p.position + spot + q)?;
+                Some(match first {
+                    "cone" => return None,
+                    // Fuller the less it costs to go there.
+                    "gravity" => (PULL, 0.28 + 0.22 * q.dot(p.impulse.unit()) / REACH),
+                    // 1 or 0: whether it can be there at all.
+                    "mask" | "pick" if color == BLOCKED => (BLOCKED, 0.55),
+                    "mask" | "pick" => (INK, 0.25),
+                    _ => (color, much),
+                })
+            };
+            shade_in(at, k, Pos::new(REACH, REACH), 700.0, ink, |center, size, ink| {
+                shapes.rect(center, size, ink);
+            });
+        });
+        for c in std::iter::once(i).chain(u.physics.space.neighbours(i)) {
+            hex_outline(shapes, a.px(u.physics.space.spot(c) + w.offset), k * 0.98, k * 0.01, rgba(MUTED, 0.9));
         }
         for q in u.packets().filter(|q| !is_subject(q)) {
-            self.draw_other(shapes, a.px(q.position + w.offset), k * 0.04, &q);
+            self.draw_other(shapes, a.px(q.position + w.offset), k * 0.05, &q);
         }
-        self.draw_centers(shapes, |q| a.px(q + w.offset), k * 0.03);
-        match self.notch {
-            0 => draw_cone(shapes, (at, k, k * 0.05), &p, Pos::default(), constants, None),
-            5 | 6 => self.draw_choice(shapes, at, k, w, k * 0.05),
-            7 => {
+        self.draw_centers(shapes, |q| a.px(q + w.offset), k * 0.035);
+        match first {
+            "cone" => draw_cone(shapes, (at, k, k * 0.06), &p, Pos::default(), constants, None),
+            "mask" | "pick" => self.draw_choice(shapes, at, k, w, k * 0.06, first == "pick"),
+            "after" => {
                 if let Some(then) = self.stage.panes[0].frames[0].packets().find(is_subject) {
-                    dashed(shapes, a.px(then.position + w.offset), at, k * 0.01, rgba(INK, 0.8));
+                    dashed(shapes, a.px(then.position + w.offset), at, k * 0.012, rgba(INK, 0.8));
                 }
                 let to = p.position + spot + p.velocity();
-                overlay::arrow(shapes, at, a.px(to + w.offset), k * 0.015, rgba(VELOCITY, 1.0));
+                overlay::arrow(shapes, at, a.px(to + w.offset), k * 0.02, rgba(VELOCITY, 1.0));
             }
-            _ => draw_cone(shapes, (at, k, k * 0.05), &p, p.impulse, constants, None),
+            _ => draw_cone(shapes, (at, k, k * 0.06), &p, p.impulse, constants, None),
         }
-        self.draw_outlined(shapes, at, k * 0.025, &p);
+        self.draw_outlined(shapes, at, k * 0.04, &p);
     }
 
     fn draw_other(&self, shapes: &mut Shapes, at: Vec2, radius: f32, p: &Packet) {
@@ -849,7 +838,7 @@ impl Zoo {
             self.draw_other(shapes, px(q.position), size * 0.7, &q);
         }
         self.draw_centers(shapes, px, size * 0.7);
-        self.draw_choice(shapes, at, scale, w, size);
+        self.draw_choice(shapes, at, scale, w, size, true);
         self.draw_outlined(shapes, at, size * 0.5, &p);
         shapes.clip = None;
         let clear = [0.0; 4];
@@ -1175,7 +1164,7 @@ impl Zoo {
                 }
                 self.draw_centers(shapes, at, k * 0.05);
                 if let Some(p) = &w.subject {
-                    self.draw_choice(shapes, at(p.position), k, w, k * 0.05);
+                    self.draw_choice(shapes, at(p.position), k, w, k * 0.05, true);
                     self.draw_outlined(shapes, at(p.position), k * 0.05, p);
                 }
                 self.draw_close_up(shapes, a, w);
