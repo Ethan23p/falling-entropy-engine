@@ -310,7 +310,7 @@ impl Packet {
                 next.impulse += i.momentum;
             }
         }
-        next.intention = next.cone_with(next.impulse, constants).0;
+        next.intention = next.cone_with(next.impulse);
         next.score = if masks.iter().any(|m| m.senses.as_ref().is_some_and(|s| s.stray)) {
             (self.score + 1).min(MOST_STRAY)
         } else {

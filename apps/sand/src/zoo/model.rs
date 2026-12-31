@@ -169,7 +169,7 @@ impl Zoo {
         // The packets hardly move in a phase, next to a cell: this close, a cone fills the picture.
         let (scale, size) = (k * CLOSER, k * 0.16);
         let way = p.velocity();
-        draw_fan(shapes, at, scale, way, p.colour, |_| f32::MAX);
+        draw_cone(shapes, (at, scale, size), p, Pos::default(), &w.u.physics.constants, None);
         dashed(shapes, at, at + Vec2::new(way.x, way.y) * scale, size * 0.12, rgba(INK, 0.9));
         self.draw_outlined(shapes, at, k * 0.05, p);
     }
@@ -187,11 +187,9 @@ impl Zoo {
         }
         let feedback = u.feedback_for(i, n);
         let laid = p.laid(&feedback, constants);
-        let heading = p.cone_with(p.impulse, constants).0 - p.position;
-        // Past the point where a way is blocked, nothing of the cone is left.
-        let far = heading.length() * 1.5;
-        let open = |way: Pos| laid.end(p.position + way * far).map_or(f32::MAX, |end| end.distance(p.position));
-        draw_fan(shapes, px(p.position), k, heading, p.colour, open);
+        // It takes the likeliest way here, and its whole cone shows.
+        let even = v4::Constants { turn: 1.0, ..*constants };
+        draw_cone(shapes, (px(p.position), k, 0.0), &p, p.impulse, &even, Some(&laid));
         self.draw_way(shapes, px(p.position), k, &p, &p.path(&feedback, constants), k * 0.026);
         self.draw_outlined(shapes, px(p.position), k * 0.018, &p);
         let path = p.path(&feedback, constants);
@@ -213,32 +211,6 @@ impl Zoo {
 
 /// How much closer than its cells the cones are drawn.
 const CLOSER: f32 = 9.0;
-
-/// A packet's cone, `scale` pixels to a cell: everywhere it could go with the energy it has, strongest straight ahead
-/// along `way`, fading the more of a turn it is, however far, to nothing where it couldn't afford to go. Moving somewhere
-/// and the change of velocity that takes are together all the energy it has. That is a circle from the packet to where
-/// it is headed: with more energy it holds every place that it holds with less. In each direction it ends where it isn't
-/// `open`.
-fn draw_fan(shapes: &mut Shapes, at: Vec2, scale: f32, way: Pos, colour: u32, open: impl Fn(Pos) -> f32) {
-    const WAYS: usize = 720;
-    use std::f32::consts::{FRAC_PI_2, PI, TAU};
-    let (long, ahead) = (way.length(), way.y.atan2(way.x));
-    let ends: Vec<f32> = (0..WAYS)
-        .map(|n| {
-            let off = TAU * n as f32 / WAYS as f32 - PI;
-            let (sin, cos) = (ahead + off).sin_cos();
-            (long * off.cos()).min(open(Pos::new(cos, sin)))
-        })
-        .collect();
-    let ink = |q: Pos| {
-        let off = (q.y.atan2(q.x) - ahead + PI).rem_euclid(TAU) - PI;
-        let end = ends[((off + PI) / TAU * WAYS as f32) as usize % WAYS];
-        (q.length() <= end).then_some((colour & 0xff_ffff, 0.95 * (1.0 - off.abs() / FRAC_PI_2)))
-    };
-    shade_in(at, scale, Pos::new(long, long), 600.0, ink, |c, size, ink| {
-        shapes.rect(c, size, ink);
-    });
-}
 
 /// Whether `q` is in the place around the middle.
 fn inside(q: Pos) -> bool {

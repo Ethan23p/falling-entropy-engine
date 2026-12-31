@@ -148,6 +148,7 @@ pub struct Region<'a> {
     fields: Vec<Share<'a>>,
     nudges: Vec<Share<'a>>,
     solid: Vec<Share<'a>>,
+    /// Its capacity to turn. Its cell turns it, so that is all there is, right around too, unless there is no chance.
     turn: f32,
 }
 
@@ -163,7 +164,7 @@ impl<'a> Region<'a> {
     fn new(packet: &Packet, senses: &Senses, solid: Vec<Share<'a>>, constants: &Constants) -> Region<'a> {
         // What gravity grants one that is held up goes into its way out, if it was told to go.
         let has = if senses.stray { packet.granted() } else { *packet };
-        let ahead = has.cone_with(packet.impulse, constants).0 - packet.position;
+        let ahead = has.cone_with(packet.impulse) - packet.position;
         // A stray leans on it more, by its priority.
         let told = if senses.stray { MOST_LEAN * senses.priority } else { 1.0 };
         let fields: Vec<Share> = senses.fields.iter().map(|f| Share::of_cell(f.origin, *f, constants)).collect();
@@ -184,7 +185,7 @@ impl<'a> Region<'a> {
             fields,
             nudges,
             solid,
-            turn: constants.turn.max(1e-6),
+            turn: if constants.turn > 0.0 { 1.0 } else { 0.0 },
         };
         (region.here, region.grows) = (region.dense(p), region.gradient(p));
         region
@@ -252,8 +253,8 @@ impl<'a> Region<'a> {
         let nudged = |p: Pos| self.nudges.iter().map(|f| f.at(p).max(0.0)).sum::<f32>();
         let from = self.here + nudged(self.packet.position);
         let less = (from - self.dense(to) - nudged(to)) / self.reach.max(1e-9);
-        let turn = (way * (1.0 / long) - self.ahead).length() * self.reach / self.turn;
-        self.lean * LEAN * less - turn + (long / self.reach.max(1e-9)).ln()
+        let turn = straightness(way.dot(self.ahead) / long, std::f32::consts::PI, self.turn);
+        self.lean * LEAN * less + turn + (long / self.reach.max(1e-9)).ln()
     }
 
     /// The rays it casts, straight ahead first, with the chance of each to be picked. The others go all around from an
@@ -309,30 +310,34 @@ pub(crate) fn masks(feedback: &[Feedback]) -> Vec<&Mask> {
 }
 
 impl Packet {
-    /// Its cone, from its own state: everywhere it could get to in a phase by a change of velocity it can
-    /// afford. That is all within some distance (the second) of its naive heading (the first): at most
-    /// `Constants::turn`, and at most all it has. So the faster it is, the farther and narrower its cone.
-    pub fn cone(&self, constants: &Constants) -> (Pos, f32) {
-        self.cone_with(Pos::default(), constants)
+    /// Its cone, from its own state: everywhere it could get to in a phase with the energy it has, in a world with
+    /// nothing in it. Moving somewhere and the change of velocity that takes are together all of that energy, so the
+    /// cone is the circle from where it is to its naive heading, which this gives. With more energy it holds every place
+    /// that it holds with less.
+    pub fn cone(&self) -> Pos {
+        self.cone_with(Pos::default())
     }
 
-    /// Its cone with the impulses laid over it. What a change of velocity costs grows with its square,
-    /// and a linear gradient takes off that: together that is the same cone with its likeliest place
-    /// farther along, just where the impulses would push the packet.
-    pub fn cone_with(&self, impulse: Pos, constants: &Constants) -> (Pos, f32) {
-        let likeliest = ((self.momentum + impulse * 0.5) * (1.0 / self.mass)).at_most(FARTHEST);
-        (self.position + likeliest, constants.turn.min(likeliest.length()))
+    /// Its cone with the impulses laid over it: its likeliest place is just where they would push the packet.
+    pub fn cone_with(&self, impulse: Pos) -> Pos {
+        self.position + ((self.momentum + impulse * 0.5) * (1.0 / self.mass)).at_most(FARTHEST)
     }
 
-    /// Its chance of going to `p` with `impulse` laid over its cone: 1 at the likeliest place, falling with
-    /// what the change would cost to 0 where it couldn't afford to go.
+    /// How far it could go in the direction `way`, of length 1, with `impulse` laid over its cone.
+    pub fn reach(&self, way: Pos, impulse: Pos) -> f32 {
+        (self.cone_with(impulse) - self.position).dot(way).max(0.0)
+    }
+
+    /// Its chance of going the way to `p`, however far that is, with `impulse` laid over its cone: 1 straight ahead,
+    /// falling with how much of a turn it is to 0 where it couldn't afford to go. The less its capacity to turn, the
+    /// sooner it falls.
     pub fn chance_of(&self, p: Pos, impulse: Pos, constants: &Constants) -> f32 {
-        let (likeliest, reach) = self.cone_with(impulse, constants);
-        if reach <= 0.0 || !self.affords(p - self.position, impulse, constants) {
-            0.0
-        } else {
-            (1.0 - (p.distance(likeliest) / reach).powi(2)).max(0.0)
+        let (way, ahead) = (p - self.position, self.cone_with(impulse) - self.position);
+        let cos = way.unit().dot(ahead.unit());
+        if way.length() > self.reach(way.unit(), impulse) + 1e-6 || cos <= 0.0 {
+            return 0.0;
         }
+        straightness(cos, std::f32::consts::FRAC_PI_2, constants.turn).exp()
     }
 
     /// Whether it has the momentum to move by `way`: moving costs, and so does going against its impulses.
@@ -355,18 +360,20 @@ impl Packet {
     /// Picks where to go by chance, out of its cone with everything its cells lay over it. With no
     /// capacity to turn that is the likeliest place.
     fn pick(&self, shares: &[Share], constants: &Constants) -> Pos {
-        let (likeliest, reach) = self.cone_with(self.impulse, constants);
+        let likeliest = self.cone_with(self.impulse);
+        let ahead = likeliest - self.position;
         let draw = |n: u32| {
             // Drawn as often as `chance_of` says.
-            let far = reach * (1.0 - (1.0 - self.chance(3 * n)).sqrt()).sqrt();
-            let (sin, cos) = (self.chance(3 * n + 1) * std::f32::consts::TAU).sin_cos();
-            likeliest + Pos::new(cos, sin) * far
+            let off = 1.0 - self.chance(3 * n).powf(constants.turn / (1.0 + constants.turn));
+            let side = if self.chance(3 * n + 1) < 0.5 { -1.0 } else { 1.0 };
+            let (sin, cos) = (side * off * std::f32::consts::FRAC_PI_2).sin_cos();
+            self.position + Pos::new(ahead.x * cos - ahead.y * sin, ahead.x * sin + ahead.y * cos) * cos
         };
         let goes = |n: &u32, p: Pos| {
             self.affords(p - self.position, self.impulse, constants)
                 && thinned(self.position, p, shares) > self.chance(3 * n + 2)
         };
-        let draws = if reach > 0.0 { DRAWS } else { 0 };
+        let draws = if constants.turn > 0.0 { DRAWS } else { 0 };
         (0..draws).map(|n| (n, draw(n))).find(|(n, p)| goes(n, *p)).map_or(likeliest, |(_, p)| p)
     }
 
@@ -438,6 +445,12 @@ impl Packet {
         let state = [p.x.to_bits(), p.y.to_bits(), m.x.to_bits(), m.y.to_bits(), self.phase, self.twin, salt];
         (hash(state) >> 8) as f32 / (1 << 24) as f32
     }
+}
+
+/// The odds of a way by the cosine of how much of a turn it is, as their logarithm: they fall evenly to nothing at
+/// `most`, and by the less capacity to turn there is, the more often over.
+fn straightness(cos: f32, most: f32, turn: f32) -> f32 {
+    (1.0 - cos.clamp(-1.0, 1.0).acos() / most).max(1e-6).ln() / turn.max(1e-6)
 }
 
 fn hash<const N: usize>(state: [u32; N]) -> u32 {
