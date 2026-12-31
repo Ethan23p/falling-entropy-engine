@@ -18,6 +18,9 @@ const POURED: u32 = 1 << 24;
 /// Something to look at: one universe, and what is drawn over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
+    OneMask,
+    OneCone,
+    OneMove,
     Pool,
     Pour,
     IntoPool,
@@ -312,12 +315,44 @@ const fn e(heading: &'static str, name: &'static str, views: &'static [View]) ->
     Exhibit { heading, name, views }
 }
 
+/// The pictures of the conceptual model. The menu has them where they belong in it.
+pub const CONCEPTS: &str = "The model";
 const MANY: &str = "Many packets";
 const ONE: &str = "One packet";
 const FIELDS: &str = "Cells and fields";
 const RUNS: &str = "How it runs";
 
 pub const MENU: &[Exhibit] = &[
+    e(
+        CONCEPTS,
+        "mask",
+        &[v(
+            OneMask,
+            "",
+            "What one cell (outlined) has to say about every place around: solid white is 1, where nothing can be, and dark is 0, open. In between is how close to it a place is. The floor and the full cell beside it are cut out of it, and gravity lies over all of it as a faint gradient.",
+            &[],
+        )],
+    ),
+    e(
+        CONCEPTS,
+        "potentiality cone",
+        &[v(
+            OneCone,
+            "",
+            "Everywhere a packet could go next with what it has, as if nothing were around it. It is strongest along its heading (dashed) and fades to nothing where the packet couldn't afford to go. All three are drawn at the same scale: a slow packet's cone is short and wide, a fast one's long and narrow.",
+            &[],
+        )],
+    ),
+    e(
+        CONCEPTS,
+        "packet movement",
+        &[v(
+            OneMove,
+            "",
+            "One phase of one packet. Its cell lays the mask over its cone. It intends to go to the ring, encounters a full cell on the way (red), deflects, and ends up at the small dot. The arrow is where it is headed from there.",
+            &[],
+        )],
+    ),
     e(
         MANY,
         "Pool",
@@ -1255,6 +1290,31 @@ fn still(columns: usize, rows: usize) -> Physics {
     })
 }
 
+/// How far along its way in this phase the outlined packet runs into something.
+fn meets(u: &Universe) -> Option<f32> {
+    let mut all = u.cells.iter().enumerate();
+    let (i, n) = all.find_map(|(i, c)| Some((i, c.cached.iter().position(is_subject)?)))?;
+    let path = u.cells[i].cached[n].path(&u.feedback_for(i, n), &u.physics.constants);
+    path.stopped.first().map(|c| c.along)
+}
+
+/// A still picture of the first of `frames`, `far` cells each way around `at`.
+fn one_moment(physics: Physics, frames: Vec<Universe>, at: Pos, far: f32) -> Stage {
+    let mut s = stage(physics, &[], 0);
+    s.panes[0].frames = frames;
+    let around = Pos::new(far, far);
+    Stage {
+        notches: vec![""],
+        opens: 0,
+        live: false,
+        close_up: false,
+        follows: true,
+        least: at - around,
+        most: at + around,
+        ..s
+    }
+}
+
 /// A few packets drifting through each other: nothing is too dense for them.
 fn drifting(outlined: f32) -> (Physics, Vec<Packet>) {
     let packets = vec![
@@ -1451,6 +1511,41 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let others: Vec<Packet> = (0..if on.on(Set::Onto) { 6 } else { 0 }).map(start).collect();
             falls(p, Vec::new(), &others, packet(on.get(Set::Mass), 2.2, 1.7), 120, on)
         }
+        OneMask => {
+            let p = Physics::new(5, 4).with(|c| c.dense = 1.0);
+            let (c, full) = (p.space.spot(middle(&p, 3, 2)), p.space.spot(middle(&p, 3, 3)));
+            let start = [(0.12, -0.05), (-0.1, 0.12), (0.0, -0.2)].map(|(x, y)| packet(CYAN, full.x + x, full.y + y));
+            let own = mark(packet(YELLOW, c.x + 0.1, c.y - 0.05));
+            one_moment(p, vec![Universe::new(p, &[start[0], start[1], start[2], own])], c - Pos::new(0.0, 0.3), 1.35)
+        }
+        OneCone => {
+            let p = Physics::new(3, 3);
+            let pane = |(k, caption): (usize, &'static str)| Pane {
+                frames: vec![Universe::new(p, &[mark(thrown(CYAN, 1.0, 1.0, [0.02, 0.05, 0.1][k], 0.0))])],
+                offset: Pos::new(-1.0, k as f32 * 0.75 - 1.0),
+                caption,
+            };
+            let mut s = one_moment(p, Vec::new(), Pos::new(0.5, 0.75), 0.95);
+            s.panes = ["", "", ""].into_iter().enumerate().map(pane).collect();
+            s
+        }
+        OneMove => {
+            let p = Physics::new(5, 5).with(|c| (c.transfer, c.dense) = (true, 1.0));
+            let c = p.space.spot(middle(&p, 2, 2));
+            let two = [-0.15, 0.15].map(|x| packet(CYAN, c.x + x, c.y));
+            // Of a few starts, the one that has it run into something halfway through a phase.
+            let tries = (0..24).map(|k| {
+                let back = 0.04 * k as f32;
+                let start = mark(thrown(YELLOW, c.x - 0.7 - back, c.y - 0.7 - 0.75 * back, 0.16, 0.12));
+                let frames = follow(Universe::new(p, &[two[0], two[1], start]), 14).split_off(1);
+                let n = frames.iter().position(|u| meets(u).is_some()).unwrap_or(0).min(frames.len() - 2);
+                let off = meets(&frames[n]).map_or(1.0, |along| (along - 0.5).abs());
+                (off, frames[n..n + 2].to_vec())
+            });
+            let (_, frames) = tries.min_by(|a, b| a.0.total_cmp(&b.0)).expect("some tries");
+            let at = frames[0].packets().find(is_subject).expect("it is there").position;
+            one_moment(p, frames, at + Pos::new(0.09, 0.02), 0.16)
+        }
         Mask => {
             // In midair, so that there is nothing but the packets to be in its way.
             let p = on.tune(Physics::new(5, 5)).with(|c| c.transfer = true);
@@ -1460,15 +1555,6 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let frames = follow(Universe::new(p, &[two[0], two[1], start]), 12).split_off(1);
             let mut s = stage(p, &[], 0);
             s.follows = true;
-            s.panes[0].frames = frames;
-            // The first time something is in its way.
-            let meets = |u: &Universe| {
-                let mut all = u.cells.iter().enumerate();
-                let (i, n) = all.find_map(|(i, c)| Some((i, c.cached.iter().position(is_subject)?)))?;
-                let path = u.cells[i].cached[n].path(&u.feedback_for(i, n), &u.physics.constants);
-                (!path.stopped.is_empty()).then_some(())
-            };
-            let frames = &s.panes[0].frames;
             let n = frames.iter().position(|u| meets(u).is_some()).unwrap_or(0).min(frames.len() - 2);
             // All at one moment, but for the last notch.
             let at = |k: usize| if k + 1 < LAYER_NAMES.len() { n } else { n + 1 };
