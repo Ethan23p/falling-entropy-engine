@@ -284,9 +284,8 @@ impl Cell {
             some.then(|| self.published(n.way, p)).flatten().map_or(Impact::default(), |k| passed[k])
         };
         let all = self.cached.iter().fold(Body::default(), |all, p| all.with(p, 1.0));
-        let spare = self.spare(neighbours, constants);
-        let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().enumerate().map(move |(k, p)| (n, k, p)));
-        let answer = |(n, k, p): (Neighbour, usize, &Packet)| {
+        let around = self.and(neighbours).flat_map(|n| n.cell.cached.iter().map(move |p| (n, p)));
+        let answer = |(n, p): (Neighbour, &Packet)| {
             let (passed, own) = (owed(&n, p), n.way == Pos::default());
             if !p.locale.cells().any(|way| way == n.way * -1.0) {
                 let left = || Feedback { from: n.way, packet: *p, passed, ..Feedback::default() };
@@ -294,61 +293,22 @@ impl Cell {
             }
             // A packet meets the others in its cell's field, not itself.
             let body = constants.transfer.then(|| if own { all.with(p, -1.0) } else { all });
-            let mut mask = self.mask(&self.sees(&n, p), own.then_some(k), body, constants);
-            mask.spare = own && spare == Some(k);
+            let mask = self.mask(&self.sees(&n, p), own, body);
             Some(Feedback { by: Pos::default(), from: n.way, packet: *p, mask: Some(mask), passed })
         };
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
     }
 
-    /// The packet that is one too many, if the cell is overfull: of those somewhere too full, the one whose own
-    /// movement could take it to where it is the least so. The cell only says so. It moves nothing.
-    fn spare(&self, neighbours: &[Neighbour], constants: &Constants) -> Option<usize> {
-        if constants.veer <= 0.0 {
-            return None;
-        }
-        let part = 1.0 / (3.0 * constants.dense);
-        // How saturated its place is, and by how much less a place is that its movement could take it to.
-        let drop = |p: &Packet| {
-            let near = self.and(neighbours).filter(|n| p.locale.cells().any(|way| way == n.way));
-            let fields: Vec<Field> = near.map(|n| met_by(p, n.way, n.cell.density().shifted(n.way))).collect();
-            let at = |q: Pos| fields.iter().map(|f| f.at(q).max(0.0)).sum::<f32>() * part;
-            let felt = fields.iter().filter(|f| f.at(p.position) > 0.0);
-            let denser = felt.fold(Pos::default(), |all, f| all + (f.origin - p.position).unit() * f.slope);
-            let far = p.cone_with(p.impulse, constants).0.distance(p.position);
-            let here = at(p.position);
-            (here, here - at(p.position - denser.unit() * far))
-        };
-        let all = self.cached.iter().enumerate().map(|(k, p)| (k, p, drop(p)));
-        let over = all.filter(|(_, _, (here, less))| *here > constants.full && *less > 0.0);
-        over.max_by(|a, b| a.2.1.total_cmp(&b.2.1).then(a.1.claim().cmp(&b.1.claim()))).map(|(k, _, _)| k)
-    }
-
-    /// The mask this cell gives a packet, positioned from here: number `own` of its own packets, if it is one
-    /// of them.
-    fn mask(&self, packet: &Packet, own: Option<usize>, body: Option<Body>, constants: &Constants) -> Mask {
-        let others = self.cached.iter().enumerate().filter(|(k, _)| own != Some(*k)).map(|(_, p)| p);
-        // In one spot: the one that goes first stays, the other is told how far to move out of it.
-        let shares_spot = |p: &Packet| packet.position.distance(p.position) < constants.room - 1e-3;
-        let apart =
-            others.clone().filter(|p| shares_spot(p) && p.goes_before(packet)).fold(Pos::default(), |all, p| {
-                let there = packet.position - p.position;
-                let far = there.length();
-                let away = if far > 1e-4 { there.unit() } else { packet.any_way() };
-                all + away * (constants.room - far)
-            });
+    /// The mask this cell gives a packet, positioned from here. `own` if it is one of its own packets.
+    fn mask(&self, packet: &Packet, own: bool, body: Option<Body>) -> Mask {
         let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
         let impulse = |f: &Field| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) };
         let density = met_by(packet, Pos::default(), *self.density());
         Mask {
             by: Pos::default(),
-            solids: if own.is_some() { self.solids_near.clone() } else { Arc::default() },
-            slate: if own.is_some() { self.slate_near.clone() } else { Arc::default() },
+            solids: if own { self.solids_near.clone() } else { Arc::default() },
+            slate: if own { self.slate_near.clone() } else { Arc::default() },
             density,
-            taken: others.clone().filter(|p| p.goes_before(packet)).map(|p| p.intention).collect(),
-            apart,
-            spare: false,
-            contended: others.clone().any(shares_spot),
             overlays: gravity.map(impulse).collect(),
             body,
         }
@@ -376,7 +336,7 @@ impl Cell {
 }
 
 /// Throws where a cell is about to add up two packets in the same spot, saying where each was the
-/// phase before: the model never means to lead there.
+/// phase before.
 fn one_to_a_spot(cached: &[Packet]) {
     for (k, a) in cached.iter().enumerate() {
         if let Some(b) = cached[k + 1..].iter().find(|b| b.position.distance(a.position) < SAME_SPOT) {

@@ -28,20 +28,16 @@ const KEY: &str = "sand-scenes-v4";
 const SPLIT: &str = "\n=== ";
 
 /// The constants a scene keeps, by name.
-fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 12] {
+fn constants(c: &mut Constants) -> [(&'static str, &mut f32); 8] {
     [
         ("gravity", &mut c.gravity),
         ("burn", &mut c.burn),
         ("drag", &mut c.drag),
         ("friction", &mut c.friction),
-        ("heavier", &mut c.heavier),
+        ("mass_effect", &mut c.mass_effect),
         ("dense", &mut c.dense),
         ("turn", &mut c.turn),
-        ("room", &mut c.room),
         ("blur", &mut c.blur),
-        ("priority", &mut c.priority),
-        ("full", &mut c.full),
-        ("veer", &mut c.veer),
     ]
 }
 
@@ -108,6 +104,11 @@ pub fn from_text(text: &str) -> Option<Start> {
                     c.standing = get("standing").map_or(c.standing, |v| v != 0.0);
                     for (name, v) in constants(c) {
                         *v = get(name).unwrap_or(*v);
+                    }
+                    // Saved while mass counted for friction only: green, in the middle, pays the drag it paid.
+                    if let Some(heavier) = get("heavier") {
+                        c.mass_effect = heavier;
+                        c.drag /= 3f32.powf(heavier);
                     }
                 }));
             }

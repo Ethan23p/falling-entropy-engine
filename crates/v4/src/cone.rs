@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use crate::cell::{Constraint, first_met};
-use crate::density::{Share, first_saturated, saturation, shares, still};
+use crate::density::{Share, first_saturated, saturation, shares};
 use crate::packet::FARTHEST;
 use crate::{Body, Constants, Feedback, Field, Impulse, Packet, Pos, Solid};
 
@@ -28,15 +28,6 @@ pub struct Mask {
     pub slate: Arc<[Pos]>,
     /// Its density field, with the packet's own mass left out.
     pub density: Field,
-    /// Where the other packets in its region mean to be, of those that go before this one: it is less likely to go
-    /// there.
-    pub taken: Vec<Pos>,
-    /// Whether this packet is in the same spot as one of its packets.
-    pub contended: bool,
-    /// How far this packet is to move out of the ones that stay where they are.
-    pub apart: Pos,
-    /// Whether its cell is overfull, and this is the one to go somewhere less dense, by the movement it has.
-    pub spare: bool,
     /// The impulses its fields lay over the mask, each a plain linear gradient: a place farther along one
     /// costs less to go to, and is likelier.
     pub overlays: Vec<Impulse>,
@@ -46,12 +37,7 @@ pub struct Mask {
 
 impl Mask {
     pub(crate) fn shifted(&self, by: Pos) -> Mask {
-        Mask {
-            by: self.by + by,
-            density: self.density.shifted(by),
-            taken: self.taken.iter().map(|p| *p + by).collect(),
-            ..self.clone()
-        }
+        Mask { by: self.by + by, density: self.density.shifted(by), ..self.clone() }
     }
 }
 
@@ -61,8 +47,6 @@ impl Mask {
 pub struct Path {
     /// Where it picked to go.
     pub picked: Pos,
-    /// Whether that was to get out of an overfull cell: then the way it picked is the way it goes on in.
-    pub veered: bool,
     /// Where it gets to.
     pub to: Pos,
     /// What stops it on the way there.
@@ -82,18 +66,6 @@ fn end_of(leg: &Packet, shares: &[Share], graze: f32) -> Vec<Constraint> {
 fn thinned(from: Pos, p: Pos, shares: &[Share]) -> f32 {
     let over = |p: Pos| (saturation(shares, p) - 1.0).max(0.0);
     1.0 / (1.0 + LEAN * (over(p) - over(from)).max(0.0))
-}
-
-/// How far a packet at `from` gets out of the way: as far as it is asked to, up to anything that holds still.
-pub(crate) fn eased(from: Pos, by: Pos, masks: &[&Mask], constants: &Constants) -> Pos {
-    let shares: Vec<Share> = masks.iter().flat_map(|m| still(&m.solids, &m.slate, m.by, constants)).collect();
-    let leg = |by: Pos| Packet { position: from, intention: from + by, ..Packet::default() };
-    let Some(c) = first_met(first_saturated(&shares, &leg(by), 0.0).into_iter()).first().copied() else { return by };
-    let so_far = c.point - from;
-    let along = by - so_far;
-    let along = along - c.toward * along.dot(c.toward).max(0.0);
-    let beside = Packet { position: c.point, intention: c.point + along, ..Packet::default() };
-    if first_saturated(&shares, &beside, 1e-3).is_empty() { so_far + along } else { so_far }
 }
 
 pub(crate) fn masks(feedback: &[Feedback]) -> Vec<&Mask> {
@@ -129,7 +101,7 @@ impl Packet {
 
     /// Whether it has the momentum to move by `way`: moving costs, and so does going against its impulses.
     fn affords(&self, way: Pos, impulse: Pos, constants: &Constants) -> bool {
-        self.held() + (impulse - way * (constants.burn * constants.drag * self.mass)).dot(way) >= 0.0
+        self.held() + (impulse - way * (constants.drag_on(self.mass) * self.mass)).dot(way) >= 0.0
     }
 
     /// What density leaves of its chance of going to `p`, and 0 where the mask ends before it.
@@ -148,7 +120,7 @@ impl Packet {
 
     /// Picks where to go by chance, out of its cone with everything its cells lay over it. With no
     /// capacity to turn that is the likeliest place.
-    fn pick(&self, masks: &[&Mask], shares: &[Share], constants: &Constants) -> (Pos, bool) {
+    fn pick(&self, shares: &[Share], constants: &Constants) -> Pos {
         let (likeliest, reach) = self.cone_with(self.impulse, constants);
         let draw = |n: u32| {
             // Drawn as often as `chance_of` says.
@@ -156,40 +128,12 @@ impl Packet {
             let (sin, cos) = (self.chance(3 * n + 1) * std::f32::consts::TAU).sin_cos();
             likeliest + Pos::new(cos, sin) * far
         };
-        // Where one that goes first means to be: the nearer to that, the less likely.
-        let taken = |p: Pos| {
-            masks.iter().flat_map(|m| &m.taken).map(|q| (p.distance(*q) / constants.room).min(1.0)).fold(1.0, f32::min)
-        };
         let goes = |n: &u32, p: Pos| {
             self.affords(p - self.position, self.impulse, constants)
-                && thinned(self.position, p, shares) * taken(p) > self.chance(3 * n + 2)
+                && thinned(self.position, p, shares) > self.chance(3 * n + 2)
         };
-        if let Some(p) = self.veer(likeliest - self.position, masks, shares, constants).filter(|p| taken(*p) > 0.5) {
-            return (p, true);
-        }
         let draws = if reach > 0.0 { DRAWS } else { 0 };
-        let picked = (0..draws).map(|n| (n, draw(n))).find(|(n, p)| goes(n, *p)).map_or(likeliest, |(_, p)| p);
-        (picked, false)
-    }
-
-    /// Out of an overfull cell: the same movement, `way`, turned to where it is less dense, if it is the one that
-    /// cell picked. It adds no movement: it only chooses, by chance, the less dense the likelier, out of the ways
-    /// no farther off its heading than `Constants::veer`.
-    fn veer(&self, way: Pos, masks: &[&Mask], shares: &[Share], constants: &Constants) -> Option<Pos> {
-        if !masks.iter().any(|m| m.spare) {
-            return None;
-        }
-        let turned = |n: u32| {
-            let (sin, cos) = ((self.chance(3 * n + 1) * 2.0 - 1.0) * constants.veer.to_radians()).sin_cos();
-            let by = Pos::new(way.x * cos - way.y * sin, way.x * sin + way.y * cos);
-            let p = self.position + by;
-            self.affords(by, self.impulse, constants).then(|| (n, p, saturation(shares, p)))
-        };
-        let places: Vec<(u32, Pos, f32)> = (0..DRAWS).filter_map(turned).collect();
-        let most = places.iter().map(|(_, _, s)| *s).fold(f32::MIN, f32::max);
-        let least = places.iter().map(|(_, _, s)| *s).fold(f32::MAX, f32::min);
-        let odds = |s: f32| (most - s) / (most - least).max(1e-9);
-        places.iter().find(|(n, _, s)| odds(*s) > self.chance(3 * n + 2)).map(|(_, p, _)| *p)
+        (0..draws).map(|n| (n, draw(n))).find(|(n, p)| goes(n, *p)).map_or(likeliest, |(_, p)| p)
     }
 
     /// Where it goes this phase. What it picks may be past where the masks end: it goes as far as they do,
@@ -197,11 +141,11 @@ impl Packet {
     pub fn path(&self, feedback: &[Feedback], constants: &Constants) -> Path {
         let masks = masks(feedback);
         let shares = shares(&masks, constants);
-        let (picked, veered) = self.pick(&masks, &shares, constants);
+        let picked = self.pick(&shares, constants);
         let leg = Packet { intention: picked, ..*self };
         let stopped = end_of(&leg, &shares, 0.0);
         let Some(from) = stopped.first().map(|c| c.point) else {
-            return Path { picked, veered, to: picked, ..Path::default() };
+            return Path { picked, to: picked, ..Path::default() };
         };
         let rest = picked - from;
         // Along one of them, where that doesn't head into another: between two there may be no way on.
@@ -216,23 +160,7 @@ impl Packet {
             self.affords(to - self.position, self.impulse, constants).then_some((to, then))
         });
         let (to, then) = along.unwrap_or((from, Vec::new()));
-        Path { picked, veered, to, stopped, then }
-    }
-
-    /// Whether it goes before `other` where they contend for a spot. One that was in contention lately goes before one
-    /// that wasn't, and keeps the claim it drew then; otherwise it is by chance. Every cell that asks finds the
-    /// same: it goes by nothing that depends on who reads it.
-    pub(crate) fn goes_before(&self, other: &Packet) -> bool {
-        let claim = |p: &Packet| (p.claimed > 0, p.claim());
-        let apart = self.position - other.position;
-        claim(self).cmp(&claim(other)).then(apart.y.total_cmp(&0.0)).then(apart.x.total_cmp(&0.0)).is_gt()
-    }
-
-    /// The claim it keeps while it has one, or the one it would draw now.
-    pub(crate) fn claim(&self) -> u32 {
-        let m = self.momentum;
-        let state = [self.mass.to_bits(), m.x.to_bits(), m.y.to_bits(), self.energy.to_bits(), self.phase, self.twin];
-        if self.claimed > 0 { self.claim } else { hash(state) }
+        Path { picked, to, stopped, then }
     }
 
     /// A number from 0 to 1 that nothing else about the packet tells: a hash of its state and `salt`.

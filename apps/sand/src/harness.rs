@@ -31,8 +31,8 @@ usage:
       --when TRIGGERS   also capture when each first holds, comma-separated metric tests
                         like fastest<0.01, out>=20 (metrics: those in the captions)
       --until PHASES    run at most this long (default: the last --at, or 1000 with --when)
-      --set NAME=VALUE  constants for this run (repeatable): gravity, burn, drag, friction, heavier, dense,
-                        turn, room, full, veer, blur, priority, transfer, standing
+      --set NAME=VALUE  constants for this run (repeatable): gravity, burn, drag, friction, mass_effect,
+                        dense, turn, blur, transfer, standing
       --cell PX         pixels per cell (default 20)
       --tag NAME        written as <scene>-<tag>.png, to keep runs side by side
       --out DIR         where strips go (default target/strips)
@@ -155,14 +155,10 @@ fn tune(c: &mut Constants, set: &[(String, f32)]) -> Result<(), String> {
             "burn" => c.burn = *v,
             "drag" => c.drag = *v,
             "friction" => c.friction = *v,
-            "heavier" => c.heavier = *v,
+            "mass_effect" => c.mass_effect = *v,
             "dense" => c.dense = *v,
             "turn" => c.turn = *v,
-            "room" => c.room = *v,
             "blur" => c.blur = *v,
-            "full" => c.full = *v,
-            "veer" => c.veer = *v,
-            "priority" => c.priority = *v,
             "transfer" => c.transfer = *v != 0.0,
             "standing" => c.standing = *v != 0.0,
             other => return Err(format!("no constant `{other}`")),
@@ -293,7 +289,7 @@ fn strip(args: &[String]) -> Result<bool, String> {
             (Style::Detail, {
                 let mut d = format!(
                     "{}×{} cells · gravity {} · drag {} · friction {} × mass^{} · too dense above {}",
-                    space.columns, space.rows, c.gravity, c.drag, c.friction, c.heavier, c.dense
+                    space.columns, space.rows, c.gravity, c.drag, c.friction, c.mass_effect, c.dense
                 );
                 if !a.set.is_empty() {
                     let set: Vec<String> = a.set.iter().map(|(k, v)| format!("{k}={v}")).collect();

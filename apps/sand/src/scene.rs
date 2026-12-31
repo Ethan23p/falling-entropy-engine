@@ -81,8 +81,7 @@ pub enum Check {
 pub fn physics(columns: usize, rows: usize) -> Physics {
     Physics::new(columns, rows).with(|c| {
         c.transfer = true;
-        (c.dense, c.drag, c.friction, c.heavier) = (3.0, 0.002, 0.006, 2.0);
-        (c.full, c.veer) = (0.33, 45.0);
+        (c.dense, c.drag, c.friction, c.mass_effect) = (3.0, 0.0002, 0.006, 2.0);
     })
 }
 
@@ -522,7 +521,7 @@ pub const ALL: &[Scene] = &[
         solids: AS_CELLS,
         slate: NO_SLATE,
         pours: None,
-        tune: |c| (c.gravity, c.drag, c.friction, c.heavier) = (0.0, 0.0, 0.0, 0.0),
+        tune: |c| (c.gravity, c.drag, c.friction, c.mass_effect) = (0.0, 0.0, 0.0, 0.0),
         settle: 0,
         times: &[0, 20, 40, 80, 160, 320, 640, 960],
         watch: None,

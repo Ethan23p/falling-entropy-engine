@@ -120,20 +120,20 @@ const ALL: &[(&str, &str, Change)] = &[
     }),
     // The simulation.
     (
-        "Sim: Heavy sinks into light (v4.34)",
+        "Sim: Heavy sinks into light (v4.48)",
         "Low costs, so most energy becomes movement. Try it with Heavy into a pool.",
         |c| {
             // The low costs that the zoo's heavy pour opens on: most energy goes into movement.
-            (c.constants.friction, c.constants.drag, c.constants.dense) = (0.003, 0.001, 0.5);
+            (c.constants.friction, c.constants.drag, c.constants.dense) = (0.003, 0.0001, 0.5);
         },
     ),
     ("Sim: Heavier thud (v4.47)", "Exchanges cost more, so heavy packets land hard and stay on top of a pool.", |c| {
         c.constants.friction = 0.015
     }),
     (
-        "Sim: Every mass pays alike (v4.47)",
+        "Sim: Every mass pays alike (v4.48)",
         "Heavy packets lose no larger share than light ones, so everything bounces more.",
-        |c| c.constants.heavier = 0.0,
+        |c| (c.constants.mass_effect, c.constants.drag) = (0.0, 0.002),
     ),
     ("Sim: Straight paths, no chance (v4.33)", "Every packet takes its likeliest way. Good to compare with.", |c| {
         c.constants.turn = 0.0
@@ -142,17 +142,10 @@ const ALL: &[(&str, &str, Change)] = &[
     ("Sim: Fields stand firm (v4.33)", "No momentum is passed on. Heavy packets stay on top of a pool.", |c| {
         c.constants.transfer = false
     }),
-    ("Sim: Roomy spots (v4.39)", "Packets make three times as much room for each other.", |c| c.constants.room = 0.3),
-    ("Sim: Shared spots (v4.39)", "Packets may settle in one spot. Good to compare with.", |c| c.constants.room = 0.0),
     (
-        "Sim: Shallow cells (v4.41)",
+        "Sim: Shallow cells (v4.48)",
         "Cells hold a third as much, so piles are taller and collisions more common.",
-        |c| (c.constants.dense, c.constants.full) = (1.0, 0.5),
-    ),
-    (
-        "Sim: Only collisions (v4.40)",
-        "Packets never turn out of a full cell by themselves. Good to compare with.",
-        |c| c.constants.veer = 0.0,
+        |c| c.constants.dense = 1.0,
     ),
     (
         "Sim: Rest as a balance (v4.47)",

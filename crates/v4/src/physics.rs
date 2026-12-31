@@ -200,27 +200,18 @@ pub struct Constants {
     /// The efficiency of movement: the share of its momentum a packet spends on a phase's move.
     pub drag: f32,
     /// The efficiency of transfer between entities: the tax on momentum exchanged between a packet and
-    /// what it bounces off, or what bounced off its field, as a share of the energy that the change in
-    /// velocity would hold by itself. No other change in velocity pays it.
+    /// what it bounces off, as a share of the energy that its change in velocity would hold by itself. It is
+    /// paid once, as the momentum crosses from one to the other. No other change in velocity pays it.
     pub friction: f32,
-    /// Not on the board, introduced on purpose: how friction goes by mass, to this power. At 0 every mass
-    /// loses the same share; above that heavy packets eat momentum and light ones carry it on.
-    pub heavier: f32,
+    /// Not on the board, introduced on purpose: the effect of mass on efficiency, all of it. Everything that
+    /// burns goes by a packet's mass to this power. At 0 every mass burns the same share; above that heavy
+    /// packets eat momentum and light ones carry it on.
+    pub mass_effect: f32,
     /// The dead zone, per unit of mass: a packet slower than this comes to rest. Off for now, at 0.
     pub contentment: f32,
     /// A packet's capacity to turn: the most its velocity could change by its own choice in a phase, in
     /// cells per phase. At 0 it goes straight ahead or not at all.
     pub turn: f32,
-    /// How near two packets are in the same spot. Their cells tell one of them to move out, this far from the other,
-    /// and it may then be in the spot of a third, which is told the next phase. At 0 they don't look.
-    pub room: f32,
-    /// How dense a cell is content to be, as a share of `dense`. Where it is over this it has one too many, and one of
-    /// its packets spends its movement on getting somewhere less dense.
-    pub full: f32,
-    /// How far that packet may veer to either side of where it was heading, in degrees. At 0 none does.
-    pub veer: f32,
-    /// For how many phases after it was in contention a packet stays, and others that weren't move out for it.
-    pub priority: f32,
     /// How far everything that holds still is blurred, in cells. A static packet of slate makes 1 where it is, a solid
     /// or the play field's edge at its surface, and that falls to 0 this far away. It all adds up, with the packets'
     /// density over `dense`: where that comes to 1, no packet gets any farther in.
@@ -237,9 +228,19 @@ pub struct Constants {
 }
 
 impl Constants {
-    /// The share friction takes from a packet of this mass in an exchange, never more than all of it.
+    /// The share that moving takes from the momentum of a packet of this mass, never more than all of it.
+    pub(crate) fn drag_on(&self, mass: f32) -> f32 {
+        (self.resistance(mass) * self.drag).min(1.0)
+    }
+
+    /// The share friction takes where a packet of this mass exchanges momentum, never more than all of it.
     pub(crate) fn friction_on(&self, mass: f32) -> f32 {
-        (self.burn * self.friction * mass.powf(self.heavier)).min(1.0)
+        (self.resistance(mass) * self.friction).min(1.0)
+    }
+
+    /// Everything that burns goes by this: overall resistance, and what the mass makes of it.
+    fn resistance(&self, mass: f32) -> f32 {
+        self.burn * mass.powf(self.mass_effect)
     }
 }
 
@@ -255,13 +256,9 @@ impl Physics {
             burn: 1.0,
             drag: 0.005,
             friction: 0.16,
-            heavier: 0.0,
+            mass_effect: 0.0,
             contentment: 0.0,
             turn: 0.02,
-            room: 0.1,
-            full: 0.5,
-            veer: 0.0,
-            priority: 4.0,
             blur: 0.25,
             transfer: false,
             standing: false,
