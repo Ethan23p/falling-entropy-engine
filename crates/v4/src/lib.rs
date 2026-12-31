@@ -35,7 +35,7 @@ mod solid;
 mod universe;
 
 pub use cell::{Body, Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Step};
-pub use cone::{Laid, Mask, Path, WayOut};
+pub use cone::{Laid, Mask, Path, Senses};
 pub use field::{Field, Kind, Mode};
 pub use map::{Map, Placed};
 pub use overlap::{Overlap, overlaps};

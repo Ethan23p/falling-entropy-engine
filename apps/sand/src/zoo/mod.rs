@@ -560,11 +560,11 @@ impl Zoo {
         }
     }
 
-    /// The cells that are over-dense, the packets they want out, and the ways out those take.
+    /// The cells with more mass than they have room for, the packets told to move, and the ways picked by sense.
     fn draw_easing(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let k = a.scale;
         let at = |p: Pos| a.px(p + w.offset);
-        let over: Vec<&v4::Placed> = w.u.cells.iter().filter(|c| c.feedback.iter().any(wants_out)).collect();
+        let over: Vec<&v4::Placed> = w.u.cells.iter().filter(|c| too_much(c, &w.u.physics.constants)).collect();
         for c in &over {
             cell_fill(shapes, &w.u, at(c.position), k * 0.98, overlay::mix(SURFACE, BLOCKED, 0.2));
         }
@@ -574,7 +574,7 @@ impl Zoo {
         for p in w.u.packets() {
             self.draw_packet(shapes, a, w.offset, p, 1.0);
         }
-        for f in over.iter().flat_map(|c| &c.feedback).filter(|f| wants_out(f)) {
+        for f in w.u.cells.iter().flat_map(|c| &c.feedback).filter(|f| wants_out(f)) {
             // Next to none for one just tagged, up to all of it.
             let bright = 0.25 + 0.75 * (1.0 - 1.0 / (1.0 + f.packet.score as f32 / 8.0));
             ring(shapes, at(f.packet.position), k * WIDE * 0.62, rgba(CELL, bright), k * 0.03);
@@ -1712,11 +1712,14 @@ impl Zoo {
             }
             Easing => {
                 let said = || u.cells.iter().flat_map(|c| &c.feedback).filter(|f| wants_out(f));
-                let over = u.cells.iter().filter(|c| c.feedback.iter().any(wants_out)).count();
-                row("over-dense cells", over.to_string());
-                row("packets they want out", said().count().to_string());
+                let over = u.cells.iter().filter(|c| too_much(c, &p.constants)).count();
+                row("cells with too much", over.to_string());
+                let most = u.cells.iter().map(|c| c.density().value).fold(0.0, f32::max);
+                let room = 3.0 * p.constants.full * p.constants.dense;
+                row("most in one cell", format!("{}, room for {}", num(most), num(room)));
+                row("told to move", said().count().to_string());
                 let longest = said().map(|f| f.packet.score).max().unwrap_or(0);
-                row("unwanted the longest", format!("{longest} phases"));
+                row("told the longest", format!("{longest} phases"));
             }
             Walls | Straight | Slate => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
             Pull => {
@@ -2037,9 +2040,14 @@ fn num1(v: f32) -> String {
 
 // Drawing.
 
-/// Whether the cell that gave this feedback wants the packet out.
+/// Whether the cell that gave this feedback told the packet to move.
 fn wants_out(f: &Feedback) -> bool {
-    f.mask.as_ref().is_some_and(|m| m.way_out.is_some())
+    f.mask.as_ref().is_some_and(|m| m.senses.as_ref().is_some_and(|s| s.unwanted))
+}
+
+/// Whether a cell has more mass than it aims for.
+fn too_much(c: &v4::Placed, constants: &v4::Constants) -> bool {
+    c.density().value > 3.0 * constants.full * constants.dense
 }
 
 fn cell_fill(shapes: &mut Shapes, u: &Map, c: Vec2, scale: f32, color: u32) {
