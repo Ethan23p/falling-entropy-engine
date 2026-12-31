@@ -210,8 +210,9 @@ pub struct Constants {
     pub mass_effect: f32,
     /// The dead zone, per unit of mass: a packet slower than this comes to rest. Off for now, at 0.
     pub contentment: f32,
-    /// A packet's capacity to turn: the most its velocity could change by its own choice in a phase, in
-    /// cells per phase. At 0 it goes straight ahead or not at all.
+    /// A packet's capacity to turn: how readily it goes another way than straight ahead. At 1 its odds fall evenly the
+    /// more of a turn a way is, and the lower, the sooner they do. At 0 it always goes straight ahead. It doesn't change
+    /// where the packet could go.
     pub turn: f32,
     /// How much a packet somewhere too dense leans toward less dense, by how steeply that falls off. At 0 packets
     /// don't sense it, and cells tell none to move.
@@ -275,7 +276,7 @@ impl Physics {
             friction: 0.16,
             mass_effect: 0.0,
             contentment: 0.0,
-            turn: 0.02,
+            turn: 0.07,
             easing: 0.0,
             follow: true,
             full: 1.0,

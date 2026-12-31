@@ -138,7 +138,7 @@ const ALL: &[(&str, &str, Change)] = &[
     ("Sim: Straight paths, no chance (v4.33)", "Every packet takes its likeliest way. Good to compare with.", |c| {
         c.constants.turn = 0.0
     }),
-    ("Sim: Wide cones (v4.33)", "Packets stray much farther from straight ahead.", |c| c.constants.turn = 0.1),
+    ("Sim: Turns readily (v4.59)", "Packets stray much farther from straight ahead.", |c| c.constants.turn = 0.5),
     ("Sim: Fields stand firm (v4.33)", "No momentum is passed on. Heavy packets stay on top of a pool.", |c| {
         c.constants.transfer = false
     }),

@@ -860,11 +860,10 @@ impl Zoo {
         let frames = &self.stage.panes[0].frames;
         // As far as its cone reaches these few phases, so that a turn doesn't make it jump.
         let near = &frames[self.notch.saturating_sub(1)..(self.notch + 2).min(frames.len())];
-        let reaches = near.iter().filter_map(|u| u.packets().find(is_subject).map(|q| (q, u.physics.constants)));
-        let reaches = reaches.map(|(q, constants)| {
-            let (heading, reach) = q.cone_with(q.impulse, &constants);
-            heading.distance(q.position) + reach
-        });
+        let reaches = near
+            .iter()
+            .filter_map(|u| u.packets().find(is_subject))
+            .map(|q| q.cone_with(q.impulse).distance(q.position));
         let far = reaches.fold(1e-4, f32::max);
         let (r, half) = (a.close, a.close.size.x * 0.5);
         let times = (0.75 * half / (far * a.scale)).log2().floor().exp2().max(1.0);
@@ -1828,10 +1827,9 @@ impl Zoo {
             Tossed | OntoTwo | Beside | ToRest | Mask => {
                 let Some((u, i, _, n)) = self.sight(w) else { return out };
                 let (q, constants) = (u.cells[i].cached[n], &u.physics.constants);
-                let (heading, reach) = q.cone_with(q.impulse, constants);
                 let feedback = u.feedback_for(i, n);
                 let laid = q.laid(&feedback, constants);
-                row("its cone", cone_text(&q, heading, reach));
+                row("its cone", cone_text(&q, q.cone_with(q.impulse)));
                 let path = q.path(&feedback, constants);
                 let does = match path.stopped.first() {
                     None => format!("goes there, {} cells", fine(path.to.distance(q.position))),
@@ -1967,9 +1965,9 @@ fn shade_in(
     }
 }
 
-/// A packet's cone, `scale` pixels to a cell, its lines by `size`: every way it could go, brighter the likelier one leads there or
-/// farther. With what its cells laid over it, that is cut short where the mask ends: the rim is where it would
-/// stop, and what lies past it, faint, is out of reach. With an impulse, the thin outline is the cone without it.
+/// A packet's cone, `scale` pixels to a cell, its lines by `size`: everywhere it could go with the energy it has, brighter
+/// the likelier the way there. With more energy it holds every place that it holds with less. With what its cells laid
+/// over it, it is cut off where the mask ends. With an impulse, the thin outline is the cone without it.
 fn draw_cone(
     shapes: &mut Shapes,
     (at, scale, size): (Vec2, f32, f32),
@@ -1978,101 +1976,41 @@ fn draw_cone(
     constants: &v4::Constants,
     laid: Option<&Laid>,
 ) {
-    const WAYS: usize = 120;
-    const FAR: usize = 48;
-    let (heading, reach) = p.cone_with(impulse, constants);
-    let way = heading - p.position;
+    const WAYS: usize = 720;
+    use std::f32::consts::{PI, TAU};
+    let way = p.cone_with(impulse) - p.position;
     let (long, colour) = (way.length(), p.colour & 0xff_ffff);
-    if reach <= 0.0 || long <= 0.0 {
+    if long <= 0.0 {
         return;
     }
-    let far = long + reach;
-    let wide = (reach / long).min(1.0).asin();
-    let ahead = way.y.atan2(way.x);
-    let turned = |n: usize| ahead + wide * (2.0 * n as f32 / WAYS as f32 - 1.0);
-    // For each way out, how much of its chance leads that far or farther, and where the mask ends.
-    let mut ways = Vec::with_capacity(WAYS + 1);
-    let mut most = 1e-9f32;
-    for n in 0..=WAYS {
-        let (sin, cos) = turned(n).sin_cos();
-        let to = |r: f32| p.position + Pos::new(cos, sin) * r;
-        let mut beyond = [0.0f32; FAR + 1];
-        for k in (0..FAR).rev() {
-            let r = far * (k as f32 + 0.5) / FAR as f32;
-            let odds = laid.map_or(1.0, |laid| laid.odds(to(r)));
-            beyond[k] = beyond[k + 1] + p.chance_of(to(r), impulse, constants) * odds * r / far;
-        }
-        most = most.max(beyond[0]);
-        let end = laid.and_then(|laid| laid.end(to(far))).map_or(f32::MAX, |e| e.distance(p.position));
-        ways.push((beyond, end));
-    }
-    let leads = |n: usize, r: f32| {
-        let k = (r / far * FAR as f32).min(FAR as f32);
-        let (low, part) = (k as usize, k.fract());
-        let all = &ways[n].0;
-        (all[low] * (1.0 - part) + all[(low + 1).min(FAR)] * part) / most
+    // For each way out, how far it is open and how likely.
+    let ways: Vec<(f32, f32)> = (0..WAYS)
+        .map(|n| {
+            let (sin, cos) = (TAU * n as f32 / WAYS as f32 - PI).sin_cos();
+            let way = Pos::new(cos, sin);
+            let to = p.position + way * p.reach(way, impulse);
+            let end = laid.and_then(|laid| laid.end(to)).unwrap_or(to);
+            let odds = laid.map_or(1.0, |laid| laid.odds(to));
+            (end.distance(p.position), p.chance_of(to, impulse, constants) * odds)
+        })
+        .collect();
+    let ink = |q: Pos| {
+        let (end, much) = ways[((q.y.atan2(q.x) + PI) / TAU * WAYS as f32) as usize % WAYS];
+        (end > 0.0 && q.length() <= end).then_some((colour, 0.12 * much.sqrt().sqrt() + 0.83 * much))
     };
-    sheet(shapes, at, scale, Pos::new(far, far), |q| {
-        let r = q.length();
-        let off = (q.y.atan2(q.x) - ahead + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU);
-        let n = ((off - std::f32::consts::PI) / wide + 1.0) * 0.5 * WAYS as f32;
-        if r > far || n < 0.0 || n > WAYS as f32 {
-            return None;
-        }
-        let (low, part) = (n as usize, n.fract());
-        let next = (low + 1).min(WAYS);
-        let much = leads(low, r) * (1.0 - part) + leads(next, r) * part;
-        let end = ways[if part < 0.5 { low } else { next }].1;
-        (much > 0.0).then_some((colour, if r <= end { 0.12 + 0.75 * much } else { 0.35 * much }))
+    shade_in(at, scale, Pos::new(long, long), 500.0, ink, |c, size, ink| {
+        shapes.rect(c, size, ink);
     });
-    // Where it would stop.
-    let px = |n: usize| {
-        let (sin, cos) = turned(n).sin_cos();
-        at + Vec2::new(cos, sin) * ways[n].1 * scale
-    };
-    for n in 0..WAYS {
-        if ways[n].1.max(ways[n + 1].1) < far && (px(n) - px(n + 1)).length() < 0.2 * far * scale {
-            let much = leads(n, ways[n].1);
-            if much > 0.0 {
-                overlay::line(shapes, px(n), px(n + 1), size * 0.3, rgba(colour, 0.4 + 0.6 * much));
-            }
-        }
-    }
     if impulse != Pos::default() {
-        let (heading, reach) = p.cone(constants);
-        let way = heading - p.position;
-        outline_cone(shapes, at, Vec2::new(way.x, way.y) * scale, reach * scale, size * 0.07, rgba(INK, 0.55));
+        let way = (p.cone() - p.position) * (0.5 * scale);
+        let radius = way.length();
+        shapes.circle(at + Vec2::new(way.x, way.y), radius, [0.0; 4]).outline(size * 0.07, rgba(INK, 0.55));
     }
 }
 
-/// The outline of a cone with its likeliest place `way` from `at`.
-fn outline_cone(shapes: &mut Shapes, at: Vec2, way: Vec2, reach: f32, width: f32, color: [f32; 4]) {
-    const PARTS: usize = 32;
-    let long = way.length();
-    if long < 1.0 {
-        return;
-    }
-    // Around the far side, from where one side touches it to where the other does.
-    let half = std::f32::consts::FRAC_PI_2 + (reach / long).min(1.0).asin();
-    let ahead = way.y.atan2(way.x);
-    let on = |n: usize| {
-        let angle = ahead + half * (2.0 * n as f32 / PARTS as f32 - 1.0);
-        at + way + Vec2::from_angle(angle) * reach
-    };
-    for n in 0..PARTS {
-        overlay::line(shapes, on(n), on(n + 1), width, color);
-    }
-    if long > reach * 1.01 {
-        overlay::line(shapes, at, on(0), width, color);
-        overlay::line(shapes, at, on(PARTS), width, color);
-    }
-}
-
-/// How far a packet's cone reaches, and how wide.
-fn cone_text(p: &Packet, heading: Pos, reach: f32) -> String {
-    let long = heading.distance(p.position);
-    let wide = (reach / long.max(1e-9)).min(1.0).asin().to_degrees();
-    format!("{} cells ahead, {wide:.0} degrees to each side", fine(long))
+/// How far a packet's cone reaches.
+fn cone_text(p: &Packet, heading: Pos) -> String {
+    format!("{} cells ahead, less the more of a turn", fine(heading.distance(p.position)))
 }
 
 /// A length, to two places, or to four where that would be nothing.

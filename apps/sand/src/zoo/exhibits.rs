@@ -198,12 +198,8 @@ const LIMITS: &[(&str, f32)] = &[("1", 1.0), ("1.7", 5.0 / 3.0), ("2", 2.0), ("3
 const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 1);
 /// Low enough to turn a packet away before it is in the other's cell.
 const SHALLOW: Dial = d(Set::Dense, "too dense above", LIMITS, 0);
-const TURN: Dial = d(
-    Set::Turn,
-    "capacity to turn, cells per phase",
-    &[("0, straight ahead", 0.0), ("0.01", 0.01), ("0.02", 0.02), ("0.04", 0.04)],
-    2,
-);
+const TURN: Dial =
+    d(Set::Turn, "capacity to turn", &[("0, straight ahead", 0.0), ("0.03", 0.03), ("0.07", 0.07), ("0.2", 0.2)], 2);
 /// For the scenes with a cone.
 const DENSER: Dial = d(Set::Dense, "too dense above", LIMITS, 3);
 const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
@@ -229,7 +225,7 @@ const fn easing(opens: usize) -> Dial {
 const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("stop there", 1.0)], 0);
 const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
 
-const WIDER: Dial = d(Set::Turn, TURN.name, &[("0.02", 0.02), ("0.05", 0.05), ("0.1", 0.1)], 1);
+const WIDER: Dial = d(Set::Turn, TURN.name, &[("0.07", 0.07), ("0.3", 0.3), ("1", 1.0)], 1);
 const PULLED: Dial = d(Set::Gravity, "gravity", &[("0.005", 0.005), ("0.01", 0.01), ("0.02", 0.02)], 1);
 const PACE: Dial = d(Set::Pace, "phases a second", &[("1", 1.0), ("3", 3.0), ("8", 8.0), ("20", 20.0)], 2);
 const LIMIT: Dial = d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 1);
@@ -724,7 +720,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Tossed,
                 "a toss",
-                "A packet is tossed up, and gravity brings it down. Its cone is every way it could go next, brighter the likelier. Going up it slows, and its cone gets shorter and wider; coming down it gets long and narrow again. The thin outline is its cone without gravity. Near the top, where it is slow, gravity moves it most.",
+                "A packet is tossed up, and gravity brings it down. Its cone is every way it could go next, brighter the likelier. Going up it slows, and its cone shrinks; coming down it grows again. The thin outline is its cone without gravity. Near the top, where it is slow, gravity moves it most.",
                 TOSSED,
             ),
             v(
@@ -1519,7 +1515,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             one_moment(p, vec![Universe::new(p, &[start[0], start[1], start[2], own])], c - Pos::new(0.0, 0.36), 1.1)
         }
         OneCone => {
-            let p = Physics::new(3, 3);
+            let p = Physics::new(3, 3).with(|c| c.turn = 1.0);
             let pane = |(k, caption): (usize, &'static str)| Pane {
                 frames: vec![Universe::new(p, &[mark(thrown(CYAN, 1.0, 1.0, [0.02, 0.05, 0.1][k], 0.0))])],
                 offset: Pos::new(-0.85, [0.1, 0.5, 1.25][k] - 1.0),

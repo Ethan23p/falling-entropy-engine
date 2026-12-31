@@ -273,8 +273,8 @@ fn every_packets_books_add_up(physics: Physics) {
             assert!(o.moving > -1e-9, "{b:?} to {a:?}");
             // An impulse gives by how far the packet went.
             assert!((o.entered - b.impulse.dot(o.covered)).abs() < 1e-6 * (1.0 + b.held()), "{b:?} to {a:?}");
-            // Whichever way it turned.
-            let farthest = b.velocity().length() + 0.5 * b.impulse.length() / b.mass + physics.constants.turn;
+            // Whichever way it turned, it got no farther than straight ahead.
+            let farthest = b.velocity().length() + 0.5 * b.impulse.length() / b.mass;
             assert!(o.covered.length() <= farthest + 1e-5, "{b:?} to {a:?}");
             assert!((a.position - b.position).distance(o.covered) < 1e-5);
             pushes += (o.pushed != Pos::default()) as usize;
@@ -542,22 +542,36 @@ fn cone_ten_packets_alike_in_one_spot_come_apart() {
     assert!(overlaps(u.packets(), 0.05).is_empty(), "{:?}", overlaps(u.packets(), 0.05));
 }
 
-/// Gravity is laid over the cone as a plain linear gradient: a change of velocity costs by its square, and
-/// going lower costs less. What comes of the two is likeliest right where gravity would push the packet.
+/// Gravity is laid over the cone: it is likeliest right where gravity would push the packet.
 #[test]
 fn cone_with_gravity_laid_over_it_is_likeliest_where_gravity_would_push() {
-    let physics = Physics::new(4, 4).with(|c| (c.gravity, c.drag, c.turn) = (0.05, 0.0, 0.1));
+    let constants = Physics::new(4, 4).constants;
     let (p, pull) = (packet(2.0, 1.0, 1.0, 0.2, 0.05), Pos::new(0.0, 0.1));
-    let (heading, reach) = p.cone(&physics.constants);
-    assert!(heading.distance(Pos::new(1.2, 1.05)) < 1e-6 && (reach - 0.1).abs() < 1e-6);
-    let (likeliest, _) = p.cone_with(pull, &physics.constants);
+    assert!(p.cone().distance(Pos::new(1.2, 1.05)) < 1e-6);
+    let likeliest = p.cone_with(pull);
     assert!(likeliest.distance(p.position + p.velocity() + pull * (0.5 / p.mass)) < 1e-6);
-    let layered =
-        |q: Pos| 1.0 - (q.distance(heading) / reach).powi(2) + pull.dot(q - heading) / (p.mass * reach * reach);
-    let more = layered(likeliest) - 1.0;
-    for k in 0..100 {
-        let q = likeliest + Pos::new((k as f32 * 2.4).cos(), (k as f32 * 2.4).sin()) * (0.0009 * k as f32);
-        assert!((p.chance_of(q, pull, &physics.constants) - (layered(q) - more)).abs() < 1e-4, "{q:?}");
+    assert!((p.chance_of(likeliest, pull, &constants) - 1.0).abs() < 1e-3);
+    for k in 1..100 {
+        let q = p.position + (likeliest - p.position) * 0.5 + Pos::new((k as f32).cos(), (k as f32).sin()) * 0.05;
+        assert!(p.chance_of(q, pull, &constants) <= 1.0, "{q:?}");
+    }
+}
+
+/// Any movement that could happen with less energy could also happen with more (Ethan).
+#[test]
+fn cone_with_more_energy_holds_every_place_it_holds_with_less() {
+    let constants = Physics::new(4, 4).constants;
+    for (slow, fast) in [(0.01, 0.02), (0.02, 0.1), (0.1, 0.5)] {
+        let [slow, fast] = [slow, fast].map(|v| packet(1.0, 1.0, 1.0, v, 0.0));
+        let mut held = 0;
+        for k in 0..400 {
+            let (r, a) = (slow.velocity().x * (k as f32 / 400.0).sqrt(), 2.4 * k as f32);
+            let q = slow.position + Pos::new(a.cos(), a.sin()) * r;
+            let (with_less, with_more) = [slow, fast].map(|p| p.chance_of(q, Pos::default(), &constants)).into();
+            held += (with_less > 0.0) as usize;
+            assert!(with_more >= with_less - 1e-6, "{q:?}: {with_less} to {with_more}");
+        }
+        assert!(held > 50, "{held}");
     }
 }
 
@@ -876,7 +890,7 @@ fn cradle(mass: f32, others: f32, turn: f32) -> Vec<f32> {
 fn transfer_the_cradle_plays_out_as_masses_predict() {
     // Straight ahead, and with cones, where which way they go is chance: it plays out the same.
     let all = [(5.0, 5.0), (3.0, 3.0), (1.0, 5.0), (2.0, 5.0)];
-    for (mass, others, turn) in all.into_iter().flat_map(|(m, o)| [(m, o, 0.0), (m, o, 0.02)]) {
+    for (mass, others, turn) in all.into_iter().flat_map(|(m, o)| [(m, o, 0.0), (m, o, 0.07)]) {
         let v = cradle(mass, others, turn);
         let (back, on) = (0.1 * (mass - others) / (mass + others), 0.2 * mass / (mass + others));
         assert!((v[0] - back).abs() < 0.008 && (v[4] - on).abs() < 0.008, "{mass} into {others}s: {v:?}");
@@ -1470,7 +1484,7 @@ fn propose_a_ray_never_goes_too_far() {
 #[test]
 fn density_a_packet_perceives_its_own_mass_too() {
     let turned = |dense: f32, mass: f32| {
-        let physics = Physics::of(Space::column(7)).with(|c| c.dense = dense);
+        let physics = Physics::of(Space::column(7)).with(|c| (c.dense, c.turn) = (dense, 0.0));
         alone(physics, packet(mass, 0.0, 0.0, 0.0, 0.0), 120).last().unwrap().position.y
     };
     // One alone falls all the way where there is room for it, and a heavier one stops farther from the floor.
