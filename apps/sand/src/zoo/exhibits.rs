@@ -104,9 +104,12 @@ pub enum Set {
     Standing,
     /// A packet's capacity to turn.
     Turn,
-    /// How strongly an over-dense cell eases its packets out, and how many it keeps.
+    /// How strongly packets in an over-dense cell lean toward less dense.
     Easing,
-    Favorites,
+    /// Which way the packets start: 0 at rest, 1 toward the middle, 2 away from it, 3 every way.
+    Start,
+    /// Whether a packet's velocity follows the way it picked by what it senses.
+    Follow,
     /// The mass of the outlined packet, and of the others.
     Mass,
     Others,
@@ -171,7 +174,7 @@ const THROWN: &[Dial] = &[COUNTS, mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const FALLS: &[Dial] = &[mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const ALONE: &[Dial] = &[TURN, GRAVITY, DRAG, FRICTION];
 const fn easing(opens: usize) -> Dial {
-    d(Set::Easing, "over-dense cells ease packets out", &[("no", 0.0), ("now and then", 0.3), ("yes", 1.0)], opens)
+    d(Set::Easing, "packets sense the density", &[("no", 0.0), ("a little", 0.3), ("yes", 1.0)], opens)
 }
 const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("stop there", 1.0)], 0);
 const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
@@ -249,7 +252,7 @@ impl Picked<'_> {
             set(&mut c.dense, Set::Dense);
             set(&mut c.turn, Set::Turn);
             set(&mut c.easing, Set::Easing);
-            set(&mut c.favorites, Set::Favorites);
+            c.follow = self.find(Set::Follow).map_or(c.follow, |on| on != 0.0);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
             c.standing = self.find(Set::Standing).map_or(c.standing, |on| on != 0.0);
         })
@@ -612,14 +615,21 @@ pub const MENU: &[Exhibit] = &[
         &[v(
             Easing,
             "",
-            "Sixteen packets fall as one clump, so the cells they are in are over-dense (outlined in red). Such a cell keeps its favorites near its center of mass. The others it wants out (ringed): the longer one has been unwanted, the brighter its ring and the likelier it goes next. An arrow is the way one takes, always toward less dense. Once a cell is no longer over-dense, it leaves its packets alone.",
+            "One cell on the ground starts with far more mass than it has room for. Red cells have too much. In there, packets sense which way it gets less dense, and pick a way out of all those they could go (white arrow). Their velocity follows. The cell keeps as much as it has room for, nearest its center of mass, and tells the rest to move (ringed, brighter the longer it has been told). Switch the sense off to see packets halted by the density instead.",
             &[
+                d(
+                    Set::Start,
+                    "packets start",
+                    &[("at rest", 0.0), ("heading in", 1.0), ("heading out", 2.0), ("every way", 3.0)],
+                    1,
+                ),
                 easing(2),
-                d(Set::Favorites, "favorites kept", &[("0", 0.0), ("2", 2.0), ("5", 5.0)], 1),
+                d(Set::Follow, "velocity follows the way picked", &[("yes", 1.0), ("no", 0.0)], 0),
                 d(Set::Mass, "mass of each", MASSES, 2),
-                LIMIT,
+                d(Set::Count, "packets", &[("6", 6.0), ("12", 12.0), ("24", 24.0)], 1),
+                d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 2),
                 GRAVITY,
-                d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 0),
+                d(Set::Pace, "shown at", &[("a tenth of the speed", 0.1), ("a quarter", 0.25), ("full speed", 1.0)], 1),
             ],
         )],
     ),
@@ -1307,16 +1317,25 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             play(p, &packets)
         }
         Easing => {
-            let p = on.tune(Physics::new(7, 6)).with(|c| {
-                c.transfer = true;
+            let p = on.tune(Physics::new(7, 5)).with(|c| {
+                (c.transfer, c.standing) = (true, true);
                 (c.drag, c.friction, c.mass_effect) = (0.0002, 0.006, 2.0);
             });
-            let c = p.space.spot(middle(&p, 1, 3));
+            let c = p.space.spot(middle(&p, 4, 3));
+            let count = on.get(Set::Count);
             let place = |k: usize| {
-                let (far, angle) = (0.4 * ((k as f32 + 0.5) / 16.0).sqrt(), 2.4 * k as f32);
-                packet(on.get(Set::Mass), c.x + far * angle.cos(), c.y + far * angle.sin())
+                let (far, angle) = (0.4 * ((k as f32 + 0.5) / count).sqrt(), 2.4 * k as f32);
+                let out = Pos::new(angle.cos(), angle.sin());
+                let fast = 0.03 + 0.05 * (k as f32 * 0.618).fract();
+                let v = match on.get(Set::Start) as usize {
+                    0 => Pos::default(),
+                    1 => out * -fast,
+                    2 => out * fast,
+                    _ => Pos::new((k as f32 * 4.1).cos(), (k as f32 * 4.1).sin()) * fast,
+                };
+                thrown(on.get(Set::Mass), c.x + far * out.x, c.y + far * out.y, v.x, v.y)
             };
-            let s = play(p, &(0..16).map(place).collect::<Vec<_>>());
+            let s = play(p, &(0..count as usize).map(place).collect::<Vec<_>>());
             Stage { rate: RATE * on.get(Set::Pace), ..s }
         }
         Everything => {

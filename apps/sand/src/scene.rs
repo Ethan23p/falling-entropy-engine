@@ -82,7 +82,7 @@ pub fn physics(columns: usize, rows: usize) -> Physics {
     Physics::new(columns, rows).with(|c| {
         c.transfer = true;
         (c.dense, c.drag, c.friction, c.mass_effect) = (3.0, 0.0002, 0.006, 2.0);
-        c.easing = 1.0;
+        (c.easing, c.standing) = (1.0, true);
     })
 }
 
@@ -380,8 +380,8 @@ pub const ALL: &[Scene] = &[
         name: "Pit",
         intent: "Pit: a block of mixed packets drops into a narrow pit, far too many at once for the cells down there.",
         expect: &[
-            "the over-dense cells at the bottom ease packets out, upward, a few at a time",
-            "it comes to rest less squeezed than with `easing` at 0",
+            "packets in the over-dense cells at the bottom find their way to where it is less dense",
+            "in the end hardly any place is too dense, unlike with `easing` at 0",
         ],
         map: &[
             "................",

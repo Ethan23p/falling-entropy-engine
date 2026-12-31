@@ -552,7 +552,7 @@ fn cone_with_gravity_laid_over_it_is_likeliest_where_gravity_would_push() {
     }
 }
 
-/// Costs like a play field's, with cells that ease packets out.
+/// Costs like a play field's, with packets that sense the density.
 fn easing(physics: Physics) -> Physics {
     passing(physics).with(|c| {
         (c.dense, c.drag, c.friction, c.mass_effect) = (1.0, 0.0002, 0.006, 2.0);
@@ -571,26 +571,27 @@ fn pile_up(physics: Physics, mass: f32, n: usize) -> Universe {
     Universe::new(physics, &packets)
 }
 
-fn way_out(u: &Universe, i: usize, n: usize) -> Option<v4::WayOut> {
-    u.feedback_for(i, n).iter().filter_map(|f| f.mask.as_ref()).find_map(|m| m.way_out.clone())
+fn senses(u: &Universe, i: usize, n: usize) -> Option<v4::Senses> {
+    u.feedback_for(i, n).iter().filter_map(|f| f.mask.as_ref()).find_map(|m| m.senses.clone())
 }
 
-/// The way out of an over-dense cell never leads anywhere denser, and only the packet's own choice takes it there.
+/// By what it senses a packet never goes anywhere denser, nor into a cell that rejects it.
 #[test]
-fn propose_a_way_out_only_leads_to_less_dense() {
+fn propose_a_sensed_way_only_leads_to_less_dense() {
     let mut u = pile_up(easing(Physics::new(9, 9)), 3.0, 16);
     let mut taken = 0;
     for _ in 0..200 {
         for i in 0..u.cells.len() {
             for (n, p) in u.cells[i].cached.iter().enumerate() {
                 let path = p.path(&u.feedback_for(i, n), &u.physics.constants);
-                let out = way_out(&u, i, n);
-                assert!(!path.eased || out.is_some());
-                if let (true, Some(out)) = (path.eased, out) {
-                    let dense = |q: Pos| out.fields.iter().map(|f| f.at(q).max(0.0)).sum::<f32>();
-                    // An edge adds to it, so it may be a hair denser by the packets alone only beside one.
+                let senses = senses(&u, i, n);
+                assert!(!path.eased || senses.is_some());
+                if let (true, Some(senses)) = (path.eased, senses) {
+                    let dense = |q: Pos| senses.fields.iter().map(|f| f.at(q).max(0.0)).sum::<f32>();
+                    // What is solid counts in it too, so beside an edge it may be a hair denser by the packets alone.
                     let edge = u.physics.space.open_sides(i).count() > 0;
                     assert!(edge || dense(path.to) < dense(p.position), "{p:?}");
+                    assert!(senses.rejects.iter().all(|c| path.to.distance(*c) >= path.to.length()), "{p:?}");
                     taken += 1;
                 }
             }
@@ -600,36 +601,68 @@ fn propose_a_way_out_only_leads_to_less_dense() {
     assert!(taken > 100, "{taken}");
 }
 
-/// Cells don't care until they are over-dense, and then leave a couple of favorites alone. The others' tags grow until
-/// they are out.
+/// A cell keeps as much as its limit has room for, whatever that is made of, and tells the rest to move. One with room
+/// to spare tells nobody. The tags grow for as long as a packet is told.
 #[test]
-fn propose_an_over_dense_cell_keeps_favorites_and_tags_the_others() {
-    let physics = easing(Physics::new(9, 9));
-    let few = Universe::new(physics, &[packet(1.0, 4.0, 3.4, 0.0, 0.0), packet(1.0, 4.2, 3.4, 0.0, 0.0)]);
-    assert!((0..few.cells.len()).all(|i| (0..few.cells[i].cached.len()).all(|n| way_out(&few, i, n).is_none())));
-    let mut u = pile_up(physics, 3.0, 16);
-    let mut most = 0;
-    for _ in 0..120 {
-        let told = |u: &Universe, i: usize, n: usize| way_out(u, i, n).is_some();
-        for (i, c) in u.cells.iter().enumerate() {
-            let asked: Vec<usize> = (0..c.cached.len()).filter(|n| told(&u, i, *n)).collect();
-            assert!(asked.is_empty() || c.cached.len() - asked.len() == 2, "{} of {}", asked.len(), c.cached.len());
-            let kept = (0..c.cached.len()).filter(|n| !asked.contains(n)).map(|n| c.cached[n].score).max();
-            assert!(asked.iter().all(|n| Some(c.cached[*n].score) >= kept));
-        }
-        let before: Vec<(Packet, bool)> = (0..u.cells.len())
+fn propose_a_cell_keeps_what_it_has_room_for() {
+    let physics = easing(Physics::new(9, 9)).with(|c| (c.dense, c.apart) = (3.0, 0.0));
+    let told = |u: &Universe, i: usize, n: usize| senses(u, i, n).is_some_and(|s| s.unwanted);
+    for (mass, n, keeps) in [(1.0, 9, 9), (1.0, 14, 10), (3.0, 3, 3), (3.0, 12, 4), (5.0, 2, 2), (5.0, 8, 2)] {
+        let u = pile_up(physics, mass, n);
+        let i = u.physics.space.at(4, 4).unwrap();
+        assert_eq!(u.cells[i].cached.len(), n);
+        assert_eq!((0..n).filter(|n| !told(&u, i, *n)).count(), keeps, "{n} of mass {mass}");
+    }
+    let mut u = pile_up(physics, 3.0, 12);
+    for _ in 0..60 {
+        let mut meant: Vec<u32> = (0..u.cells.len())
             .flat_map(|i| (0..u.cells[i].cached.len()).map(move |n| (i, n)))
-            .map(|(i, n)| (u.cells[i].cached[n], told(&u, i, n)))
+            .map(|(i, n)| if told(&u, i, n) { u.cells[i].cached[n].score + 1 } else { 0 })
             .collect();
         u.advance();
         let mut after: Vec<u32> = u.packets().map(|p| p.score).collect();
-        let mut meant: Vec<u32> = before.iter().map(|(p, told)| if *told { p.score + 1 } else { 0 }).collect();
         after.sort();
         meant.sort();
         assert_eq!(after, meant);
-        most = most.max(*after.last().unwrap());
     }
-    assert!(most > 5, "{most}");
+}
+
+/// Of two packets in the very same spot, moving alike, exactly one is told to move, and they come apart.
+#[test]
+fn resolve_two_in_one_spot_come_apart() {
+    for (vx, vy) in [(0.0, 0.0), (0.05, 0.0), (0.0, 0.05), (-0.03, -0.04)] {
+        let physics = easing(Physics::new(9, 9)).with(|c| c.dense = 3.0);
+        let p = packet(2.0, 4.1, 3.5, vx, vy);
+        let mut u = Universe::new(physics, &[p, p]);
+        u.advance();
+        let both = (0..u.cells.len()).flat_map(|i| (0..u.cells[i].cached.len()).map(move |n| (i, n)));
+        assert_eq!(both.filter(|(i, n)| senses(&u, *i, *n).is_some_and(|s| s.unwanted)).count(), 1);
+        (0..40).for_each(|_| u.advance());
+        let [a, b] = u.packets().collect::<Vec<_>>()[..] else { panic!("two") };
+        assert!(a.position.distance(b.position) >= physics.constants.apart, "{vx} {vy}: {a:?} {b:?}");
+    }
+}
+
+/// An overfull cell on the ground comes down to about what it has room for, whichever way its packets start.
+#[test]
+fn resolve_an_overfull_cell_on_the_ground_empties() {
+    let physics = easing(Physics::new(9, 8)).with(|c| (c.dense, c.standing) = (3.0, true));
+    let i = physics.space.at(7, 4).unwrap();
+    let c = physics.space.spot(i);
+    let starts: [fn(Pos, f32) -> Pos; 4] =
+        [|_, _| Pos::default(), |d, _| d * -0.15, |d, _| d * 0.15, |_, a| Pos::new((a * 1.7).cos(), a.sin()) * 0.05];
+    for (k, start) in starts.iter().enumerate() {
+        let place = |n: usize| {
+            let (r, a) = (0.4 * ((n as f32 + 0.5) / 12.0).sqrt(), 2.4 * n as f32);
+            let d = Pos::new(r * a.cos(), r * a.sin());
+            let v = start(d, a);
+            packet(3.0, c.x + d.x, c.y + d.y, v.x, v.y)
+        };
+        let mut u = Universe::new(physics, &(0..12).map(place).collect::<Vec<_>>());
+        (0..320).for_each(|_| u.advance());
+        let left: f32 = u.cells[i].cached.iter().map(|p| p.mass).sum();
+        assert!(left <= 15.0, "start {k}: {left} left of 36");
+    }
 }
 
 /// It spends what the packet has: every packet's books add up, and nothing is given.
@@ -651,7 +684,8 @@ fn conservation_easing_out_adds_no_energy() {
     }
 }
 
-/// A crowd that settles ends up less squeezed than by collisions alone, and comes to rest, if later.
+/// A crowd that settles ends up far less squeezed than by collisions alone. Without it everything lies still by then;
+/// with it a few are still on their way out of cells with too much.
 #[test]
 fn resolve_a_crowd_settles_less_squeezed() {
     let settled = |on: f32| {
@@ -668,7 +702,7 @@ fn resolve_a_crowd_settles_less_squeezed() {
         let with = settled(1.0);
         (without.join().expect("it ran"), with)
     });
-    assert!(with.0 < 0.8 * without.0 && with.1 < 5, "{with:?} for {without:?}");
+    assert!(with.0 < 0.5 * without.0 && without.1 < 5 && with.1 < 30, "{with:?} for {without:?}");
 }
 
 /// Somewhere dense is as likely as anywhere, up to where it is too dense and the mask ends.

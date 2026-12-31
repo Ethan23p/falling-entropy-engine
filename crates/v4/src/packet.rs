@@ -129,12 +129,17 @@ impl Packet {
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mut next = *self;
         let path = self.path(feedback, constants);
-        // Taking the way out that its cell gives it is an exchange with that cell, as if it had run into something: all
-        // it has now goes that way, less the tax on the change.
+        // Where the density it senses decided its way, its momentum follows. That is an exchange with its cell, as if it
+        // had run into something: all it has goes that way, with what gravity grants it, less the tax on the change.
         let mut turning = Turned::default();
-        if path.eased {
+        let mut granted = 0.0;
+        if path.eased && constants.follow {
+            if masks(feedback).iter().any(|m| m.senses.as_ref().is_some_and(|s| s.unwanted)) {
+                next.momentum = self.granted().momentum;
+            }
+            granted = next.held() - self.held();
             let way = ((path.picked - self.position) * self.mass - self.impulse * 0.5).unit();
-            let by = way * self.momentum.length() - self.momentum;
+            let by = way * next.momentum.length() - next.momentum;
             turning = next.turn(by, 0.0, constants.friction_on(self.mass) * 0.5 * by.dot(by) / self.mass);
         }
         next.position = path.to;
@@ -162,6 +167,7 @@ impl Packet {
             let (given, turning) = next.push(by, covered);
             (entered - given, turning)
         };
+        entered += granted;
         turning += tugged;
         let arrived = next.momentum;
 
@@ -301,7 +307,8 @@ impl Packet {
             }
         }
         next.intention = next.cone_with(next.impulse, constants).0;
-        next.score = if masks.iter().any(|m| m.way_out.is_some()) { self.score + 1 } else { 0 };
+        next.score =
+            if masks.iter().any(|m| m.senses.as_ref().is_some_and(|s| s.unwanted)) { self.score + 1 } else { 0 };
         next.phase += 1;
         next
     }
