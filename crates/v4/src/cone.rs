@@ -21,7 +21,7 @@ const SENSED: u32 = 3 * DRAWS;
 const RAYS: u32 = 12;
 /// How much denser than where the packet is a ray may still get, over what is too dense.
 const HAIR: f32 = 0.002;
-/// The most that being told to leave counts for.
+/// How much more the first of the strays leans than a native.
 const MOST_LEAN: f32 = 4.0;
 
 /// How much less likely a place is by how much more it is too dense.
@@ -51,8 +51,11 @@ pub struct Mask {
 /// toward less dense. A pile of fields, worked out only where the packet asks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Senses {
-    /// Whether its cell has told it to move: it is too many there, or in another one's spot.
-    pub unwanted: bool,
+    /// Whether it is a stray, which its cell directs out: there is no room for it with the natives, or it is in the
+    /// spot of one.
+    pub stray: bool,
+    /// How soon it goes, among the strays around: 1 for the one that has been a stray for longest.
+    pub priority: f32,
     pub fields: Arc<[Field]>,
 }
 
@@ -155,10 +158,10 @@ pub struct Ray {
 impl<'a> Region<'a> {
     fn new(packet: &Packet, senses: &Senses, solid: Vec<Share<'a>>, constants: &Constants) -> Region<'a> {
         // What gravity grants one that is held up goes into its way out, if it was told to go.
-        let has = if senses.unwanted { packet.granted() } else { *packet };
+        let has = if senses.stray { packet.granted() } else { *packet };
         let ahead = has.cone_with(packet.impulse, constants).0 - packet.position;
-        // One it was told to leave leans on it more, the longer it has been told.
-        let told = if senses.unwanted { 1.0 + packet.score as f32 } else { 1.0 };
+        // A stray leans on it more, by its priority.
+        let told = if senses.stray { MOST_LEAN * senses.priority } else { 1.0 };
         let fields: Vec<Share> = senses.fields.iter().map(|f| Share::of_cell(f.origin, *f, constants)).collect();
         let (p, reach) = (packet.position, ahead.length());
         let plain = solid.iter().all(|s| s.out_of_reach(p, reach))
@@ -167,7 +170,7 @@ impl<'a> Region<'a> {
             packet: *packet,
             ahead: ahead.unit(),
             reach,
-            lean: constants.easing * told.min(MOST_LEAN),
+            lean: constants.easing * told,
             held: has.held(),
             drag: constants.drag_on(packet.mass) * packet.mass,
             here: 0.0,

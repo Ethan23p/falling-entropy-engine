@@ -619,12 +619,12 @@ fn propose_a_region_always_has_a_ray_to_pick() {
     assert!(all > 100 && down * 10 > all * 6, "{down} of {all}");
 }
 
-/// A cell keeps as much as its limit has room for, whatever that is made of, and tells the rest to move. One with room
-/// to spare tells nobody. The tags grow for as long as a packet is told.
+/// A cell has as many natives as its limit has room for, whatever they are made of, and the rest are strays. One with
+/// room to spare has none. The tags grow for as long as a packet is a stray, up to a point, and fade after.
 #[test]
 fn propose_a_cell_keeps_what_it_has_room_for() {
     let physics = easing(Physics::new(9, 9)).with(|c| (c.dense, c.apart) = (3.0, 0.0));
-    let told = |u: &Universe, i: usize, n: usize| senses(u, i, n).is_some_and(|s| s.unwanted);
+    let told = |u: &Universe, i: usize, n: usize| senses(u, i, n).is_some_and(|s| s.stray);
     for (mass, n, keeps) in [(1.0, 9, 9), (1.0, 14, 9), (3.0, 3, 3), (3.0, 12, 3), (5.0, 1, 1), (5.0, 8, 1)] {
         let u = pile_up(physics, mass, n);
         let i = u.physics.space.at(4, 4).unwrap();
@@ -635,7 +635,13 @@ fn propose_a_cell_keeps_what_it_has_room_for() {
     for _ in 0..60 {
         let mut meant: Vec<u32> = (0..u.cells.len())
             .flat_map(|i| (0..u.cells[i].cached.len()).map(move |n| (i, n)))
-            .map(|(i, n)| if told(&u, i, n) { u.cells[i].cached[n].score + 1 } else { 0 })
+            .map(|(i, n)| {
+                if told(&u, i, n) {
+                    (u.cells[i].cached[n].score + 1).min(MOST_STRAY)
+                } else {
+                    u.cells[i].cached[n].score.saturating_sub(1)
+                }
+            })
             .collect();
         u.advance();
         let mut after: Vec<u32> = u.packets().map(|p| p.score).collect();
@@ -645,7 +651,46 @@ fn propose_a_cell_keeps_what_it_has_room_for() {
     }
 }
 
-/// Of two packets in the very same spot, moving alike, exactly one is told to move, and they come apart.
+/// The natives are those closest to the center of mass and slowest.
+#[test]
+fn propose_a_cell_picks_the_closest_and_slowest_as_natives() {
+    let physics = easing(Physics::new(9, 9)).with(|c| (c.dense, c.transfer) = (2.0, false));
+    let i = physics.space.at(4, 4).unwrap();
+    let c = physics.space.spot(i);
+    // Room for two of the four: around the center in pairs, one of each pair on the move or farther out.
+    let picked = |far: f32, speed: f32| {
+        let all = [(0.1, 0.0, 0.0), (-0.1, 0.0, 0.0), (0.0, far, speed), (0.0, -far, -speed)];
+        let one = |(k, (x, y, v)): (usize, &(f32, f32, f32))| Packet {
+            colour: k as u32,
+            ..packet(3.0, c.x + x, c.y + y, 0.0, *v)
+        };
+        let u = Universe::new(physics, &all.iter().enumerate().map(one).collect::<Vec<_>>());
+        let stays = |n: &usize| !senses(&u, i, *n).is_some_and(|s| s.stray);
+        let mut natives: Vec<u32> = (0..4).filter(stays).map(|n| u.cells[i].cached[n].colour).collect();
+        natives.sort();
+        natives
+    };
+    assert_eq!(picked(0.3, 0.0), [0, 1], "the closest");
+    assert_eq!(picked(0.1, 0.2), [0, 1], "of those as close, the slowest");
+    assert_eq!(picked(0.05, 0.2), [0, 1], "a fast one close by is on its way out");
+}
+
+/// Of the strays around, the one that has been one for longest goes first.
+#[test]
+fn evaluate_the_longest_stray_goes_first() {
+    let mut u = pile_up(easing(Physics::new(9, 9)).with(|c| c.dense = 3.0), 3.0, 12);
+    for _ in 0..5 {
+        u.advance();
+    }
+    let all: Vec<(u32, f32)> = (0..u.cells.len())
+        .flat_map(|i| (0..u.cells[i].cached.len()).map(move |n| (i, n)))
+        .filter_map(|(i, n)| senses(&u, i, n).filter(|s| s.stray).map(|s| (u.cells[i].cached[n].score, s.priority)))
+        .collect();
+    let most = u.packets().map(|p| p.score).max().unwrap();
+    assert!(all.iter().any(|a| a.0 == most) && all.iter().all(|a| (a.1 == 1.0) == (a.0 == most)), "{all:?}");
+}
+
+/// Of two packets in the very same spot, moving alike, exactly one is a stray, and they come apart.
 #[test]
 fn resolve_two_in_one_spot_come_apart() {
     for (vx, vy) in [(0.0, 0.0), (0.05, 0.0), (0.0, 0.05), (-0.03, -0.04)] {
@@ -654,7 +699,7 @@ fn resolve_two_in_one_spot_come_apart() {
         let mut u = Universe::new(physics, &[p, p]);
         u.advance();
         let both = (0..u.cells.len()).flat_map(|i| (0..u.cells[i].cached.len()).map(move |n| (i, n)));
-        assert_eq!(both.filter(|(i, n)| senses(&u, *i, *n).is_some_and(|s| s.unwanted)).count(), 1);
+        assert_eq!(both.filter(|(i, n)| senses(&u, *i, *n).is_some_and(|s| s.stray)).count(), 1);
         (0..40).for_each(|_| u.advance());
         let [a, b] = u.packets().collect::<Vec<_>>()[..] else { panic!("two") };
         assert!(a.position.distance(b.position) >= physics.constants.apart, "{vx} {vy}: {a:?} {b:?}");

@@ -559,7 +559,7 @@ impl Zoo {
         }
     }
 
-    /// The cells with more mass than they have room for, the packets told to move, and the ways picked by sense.
+    /// The cells with more mass than they have room for, its strays, and the ways picked by sense.
     fn draw_easing(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
         let k = a.scale;
         let at = |p: Pos| a.px(p + w.offset);
@@ -575,7 +575,7 @@ impl Zoo {
         }
         for f in w.u.cells.iter().flat_map(|c| &c.feedback).filter(|f| wants_out(f)) {
             // Next to none for one just tagged, up to all of it.
-            let bright = 0.25 + 0.75 * (1.0 - 1.0 / (1.0 + f.packet.score as f32 / 8.0));
+            let bright = 0.25 + 0.75 * f.packet.score as f32 / v4::MOST_STRAY as f32;
             ring(shapes, at(f.packet.position), k * WIDE * 0.62, rgba(CELL, bright), k * 0.03);
         }
         let Some(pane) = self.stage.panes.iter().find(|p| p.offset == w.offset) else { return };
@@ -1774,9 +1774,9 @@ impl Zoo {
                 let most = u.cells.iter().map(|c| c.density().value).fold(0.0, f32::max);
                 let room = 3.0 * p.constants.full * p.constants.dense;
                 row("most in one cell", format!("{}, room for {}", num(most), num(room)));
-                row("told to move", said().count().to_string());
-                let longest = said().map(|f| f.packet.score).max().unwrap_or(0);
-                row("told the longest", format!("{longest} phases"));
+                row("strays", said().count().to_string());
+                let most = said().map(|f| f.packet.score).max().unwrap_or(0);
+                row("highest score", format!("{most} of {}", v4::MOST_STRAY));
             }
             Walls | Straight | Slate => each(&mut row, &|_, q| format!("moving {}", pair(q.velocity() * RATE))),
             Pull => {
@@ -2099,7 +2099,7 @@ fn num1(v: f32) -> String {
 
 /// Whether the cell that gave this feedback told the packet to move.
 fn wants_out(f: &Feedback) -> bool {
-    f.mask.as_ref().is_some_and(|m| m.senses.as_ref().is_some_and(|s| s.unwanted))
+    f.mask.as_ref().is_some_and(|m| m.senses.as_ref().is_some_and(|s| s.stray))
 }
 
 /// Whether a cell has more mass than it aims for.
