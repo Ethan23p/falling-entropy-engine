@@ -21,7 +21,7 @@ use crate::ledger::Ledger;
 use crate::overlay::{self, BACKDROP, INK, MUTED, NOTE_INK, PANEL, SURFACE, hex_fill, hex_outline};
 use crate::view::Rect;
 use exhibits::{
-    CLOSE_UP, Exhibit, Item, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view, was_poured,
+    Exhibit, Item, LAYERS_NEAR, MENU, Picks, RATE, Stage, build, exhibit, is_subject, opening, view, was_poured,
 };
 
 const DENSITY: u32 = 0x4fbf7a;
@@ -61,7 +61,7 @@ fn layers(item: Item) -> Layers {
         Regions | IntoPool | Momentum | Resting | LedgerOne | LedgerThree | LedgerPool | Floorless | Slant => {
             Layers { held: true, ..PLAIN }
         }
-        IntoDense | ToRest | Cone | Overlay | Mask => PLAIN,
+        Tossed | OntoTwo | Beside | ToRest | Mask => PLAIN,
         _ => Layers { held: true, fields: true, ..PLAIN },
     }
 }
@@ -77,6 +77,7 @@ pub struct Zoo {
     played: f32,
     menu_hits: RefCell<Vec<(Rect, Item)>>,
     switch_hits: RefCell<Vec<(Rect, Switch)>>,
+    shades: RefCell<Shades>,
     menu: Scroll,
     details: Scroll,
     drag: Option<Drag>,
@@ -91,6 +92,9 @@ enum Switch {
     /// Which of the view's dials, and to which option.
     Dial(usize, usize),
 }
+
+/// A density worked out already: of which view and phase, drawn where and how large, and what to draw.
+type Shades = (Option<(Item, usize, Vec2, f32)>, Vec<(Vec2, Vec2, [f32; 4])>);
 
 /// An option of a switch: its text, whether it is on, and what tapping it does.
 type Choice = (&'static str, bool, Switch);
@@ -125,6 +129,9 @@ pub struct Areas {
     size: f32,
     scale: f32,
     origin: Vec2,
+    /// Where the close-up is, if there is one, and the part of the viewport it has to itself.
+    close: Rect,
+    beside: Rect,
 }
 
 impl Areas {
@@ -173,6 +180,7 @@ impl Default for Zoo {
             played: 0.0,
             menu_hits: RefCell::default(),
             switch_hits: RefCell::default(),
+            shades: RefCell::default(),
             menu: Scroll::default(),
             details: Scroll::default(),
             drag: None,
@@ -213,6 +221,7 @@ impl Zoo {
         self.stage = build(item, &self.picks(item));
         self.notch = self.stage.opens;
         self.details.at = 0.0;
+        *self.shades.borrow_mut() = Shades::default();
     }
 
     pub fn advance(&mut self, dt: f32) {
@@ -278,12 +287,30 @@ impl Zoo {
                 Rect::new(panel.min + Vec2::new(0.0, body.y), Vec2::new(body.x, slider_h)),
             )
         };
-        let room = 0.35;
+        let (room, mut close) = (0.35, Rect::new(view.min, Vec2::ZERO));
+        let mut kept = close;
         let (lo, hi) = (self.stage.least, self.stage.most);
         let span = Vec2::new(hi.x - lo.x + 2.0 * room, hi.y - lo.y + 2.0 * room);
+        let mut view = view;
+        if self.stage.close_up {
+            // A square beside the scene or above it, whichever leaves both the most room.
+            let (beside, above) = (view.size.x * 0.5, view.size.y * 0.52);
+            let wide = beside.min(view.size.y - 3.0 * size);
+            let tall = (above - 1.6 * size).min(view.size.x);
+            if wide > tall {
+                let min = Vec2::new(view.max().x - beside + (beside - wide) * 0.5, view.center().y - wide * 0.5);
+                close = Rect::new(min, Vec2::splat(wide));
+                view.size.x -= beside;
+                kept = Rect::new(Vec2::new(view.max().x, 0.0), Vec2::new(beside + g, s.size.y));
+            } else {
+                close = Rect::new(Vec2::new(view.center().x - tall * 0.5, view.min.y), Vec2::splat(tall));
+                kept = Rect::new(Vec2::ZERO, Vec2::new(view.max().x + g, view.min.y + above));
+                view = Rect::new(view.min + Vec2::new(0.0, above), view.size - Vec2::new(0.0, above));
+            }
+        }
         let scale = (view.size.x / span.x).min(view.size.y / span.y);
         let mid = Vec2::new(lo.x + hi.x, lo.y + hi.y) * 0.5;
-        Areas { panel, menu, details, slider, size, scale, origin: view.center() - mid * scale }
+        Areas { panel, menu, details, slider, size, scale, origin: view.center() - mid * scale, close, beside: kept }
     }
 
     /// Brings the selection into the menu's view after `open`.
@@ -448,7 +475,7 @@ impl Zoo {
                 }
             }
         }
-        let cones = matches!(self.selected, Item::IntoDense | Item::ToRest | Item::Cone | Item::Overlay | Item::Mask);
+        let cones = !self.stage.without.is_empty();
         if self.stage.live && !cones {
             // Where they just were, fading out.
             let pane = self.stage.panes.iter().find(|p| p.offset == w.offset);
@@ -640,57 +667,71 @@ impl Zoo {
         Some((u, i, u.physics.space.spot(i), n))
     }
 
-    /// Every outlined packet's cone, with whatever pulls laid over it, and where it lands.
-    fn draw_cones(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
-        let k = a.scale;
-        let pane = self.stage.panes.iter().find(|pane| pane.offset == w.offset);
-        let frames = &pane.expect("what is shown is one of the panes").frames;
-        let u = &frames[self.notch];
-        // The upper of the two that show an overlay is without it.
-        let bare = self.selected == Item::Overlay && w.offset == Pos::default();
-        for p in u.packets().filter(is_subject) {
-            let at = a.px(p.position + w.offset);
-            let laid = if bare { Pos::default() } else { p.impulse };
-            if laid != Pos::default() {
-                // Fuller the less it costs to go there.
-                const FAR: f32 = 0.5;
-                sheet(shapes, at, k, FAR, |q| Some((PULL, 0.04 + 0.36 * (0.5 + 0.5 * q.dot(laid.unit()) / FAR))));
+    /// Hands `draw` how dense a place is, as far as the outlined packet and its cell can know: in the three cells
+    /// the packet reads, just as they tell it; in the others next to its own cell, faint, since that cell reads
+    /// them and the packet doesn't yet. Farther off, nothing. Its own mass is left out.
+    fn with_known(&self, w: &Shown, draw: impl FnOnce(&dyn Fn(Pos) -> Option<(u32, f32)>)) {
+        let (Some((u, i, spot, n)), Some(without)) = (self.sight(w), self.stage.without.get(self.notch)) else {
+            return;
+        };
+        let (p, space) = (u.cells[i].cached[n], &u.physics.space);
+        let feedback = u.feedback_for(i, n);
+        let laid = p.laid(&feedback, &u.physics.constants);
+        let reads: Vec<usize> = laid.cells().iter().map(|way| space.region(spot + *way)).collect();
+        let next: Vec<usize> = space.neighbours(i).collect();
+        draw(&|q: Pos| {
+            let c = space.region(q);
+            if !space.holds(c, q) {
+                None
+            } else if reads.contains(&c) {
+                Some(shade(laid.saturation(q - spot)))
+            } else {
+                let (ink, much) = shade(without.saturation(q));
+                next.contains(&c).then_some((ink, much * 0.4))
             }
-            draw_cone(shapes, at, k, &p, laid, &u.physics.constants, |_| 1.0);
-            if self.selected == Item::Overlay && !bare {
-                let next = frames.get(self.notch + 1).and_then(|f| f.packets().find(is_subject));
-                if let Some(q) = next {
-                    ring(shapes, a.px(q.position + w.offset), k * 0.03, rgba(INK, 1.0), k * 0.012);
-                }
+        });
+    }
+
+    /// What the outlined packet and its cell know of the density around: worked out once for each phase.
+    fn draw_density(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
+        let mut kept = self.shades.borrow_mut();
+        let key = (self.selected, self.notch, a.origin, a.scale);
+        if kept.0 != Some(key) {
+            let mut fresh = Vec::new();
+            if let Some(p) = &w.subject {
+                // No farther than the cells next to its own reach.
+                let keep = |center, size, ink| fresh.push((center, size, ink));
+                self.with_known(w, |known| {
+                    let near = |q: Pos| known(p.position + q);
+                    shade_in(a.px(p.position), a.scale, Pos::new(2.1, 2.1), 220.0, near, keep);
+                });
+            }
+            *kept = (Some(key), fresh);
+        }
+        for (center, size, ink) in &kept.1 {
+            shapes.rect(*center, *size, *ink);
+        }
+    }
+
+    /// Where the density of each cell is centered: at its packets' center of mass, without the outlined one.
+    fn draw_centers(&self, shapes: &mut Shapes, px: impl Fn(Pos) -> Vec2, size: f32) {
+        let Some(u) = self.stage.without.get(self.notch) else { return };
+        for (i, c) in u.cells.iter().enumerate().filter(|(_, c)| c.density().value > 0.0) {
+            let at = px(c.density().origin + u.physics.space.spot(i));
+            for way in [Vec2::new(size, 0.0), Vec2::new(0.0, size)] {
+                overlay::line(shapes, at - way, at + way, size * 0.35, rgba(INK, 0.95));
             }
         }
     }
 
-    /// What the outlined packet's three cells tell it, all over their regions, by `full`: how saturated a place
-    /// is, from their center.
-    fn draw_told(&self, shapes: &mut Shapes, a: &Areas, w: &Shown, full: impl Fn(&Laid, Pos) -> f32) {
-        let Some((u, i, spot, n)) = self.sight(w) else { return };
-        let (p, space) = (u.cells[i].cached[n], &u.physics.space);
-        let feedback = u.feedback_for(i, n);
-        let laid = p.laid(&feedback, &u.physics.constants);
-        let cells: Vec<usize> = laid.cells().iter().map(|way| space.region(spot + *way)).collect();
-        let center = space.locale(p.position + spot).into_iter().fold(Pos::default(), |all, c| all + space.spot(c));
-        let center = center * (1.0 / 3.0);
-        let at = a.px(center + w.offset);
-        sheet(shapes, at, a.scale, 1.25, |q| {
-            let q = center + q;
-            cells.iter().any(|&c| space.holds(c, q)).then(|| shade(full(&laid, q - spot)))
-        });
-    }
-
-    /// What the outlined packet has to go by, and what it does with it: its cone over what its cells tell it,
-    /// the place it picks, and its way there. Drawn around `at`, `scale` pixels to a cell.
+    /// The outlined packet's cone over what its cells tell it, the way it picks, and how far it gets. Drawn around
+    /// `at`, `scale` pixels to a cell.
     fn draw_choice(&self, shapes: &mut Shapes, at: Vec2, scale: f32, w: &Shown, size: f32) {
         let Some((u, i, _, n)) = self.sight(w) else { return };
         let (p, constants) = (u.cells[i].cached[n], &u.physics.constants);
         let feedback = u.feedback_for(i, n);
         let laid = p.laid(&feedback, constants);
-        draw_cone(shapes, at, scale, &p, p.impulse, constants, |q| laid.odds(q));
+        draw_cone(shapes, (at, scale, size), &p, p.impulse, constants, Some(&laid));
         let path = p.path(&feedback, constants);
         let px = |q: Pos| at + Vec2::new(q.x - p.position.x, q.y - p.position.y) * scale;
         let end = path.stopped.first().map(|c| c.point);
@@ -698,11 +739,11 @@ impl Zoo {
         if let Some(end) = end {
             dashed(shapes, px(end), px(path.picked), size * 0.12, rgba(INK, 0.6));
         }
-        overlay::line(shapes, at, px(end.unwrap_or(path.to)), size * 0.14, ink);
-        overlay::line(shapes, px(end.unwrap_or(path.to)), px(path.to), size * 0.14, ink);
-        ring(shapes, px(path.picked), size * 0.55, ink, size * 0.14);
+        overlay::line(shapes, at, px(end.unwrap_or(path.to)), size * 0.16, ink);
+        overlay::line(shapes, px(end.unwrap_or(path.to)), px(path.to), size * 0.16, ink);
+        ring(shapes, px(path.picked), size * 0.5, ink, size * 0.14);
         if let Some(end) = end {
-            shapes.circle(px(end), size * 0.42, rgba(BLOCKED, 1.0)).outline(size * 0.12, ink);
+            shapes.circle(px(end), size * 0.4, rgba(BLOCKED, 1.0)).outline(size * 0.12, ink);
         }
     }
 
@@ -713,51 +754,70 @@ impl Zoo {
         let (k, at) = (a.scale, a.px(p.position + spot + w.offset));
         let feedback = u.feedback_for(i, n);
         let laid = p.laid(&feedback, constants);
+        let half = Pos::new(LAYERS_NEAR, LAYERS_NEAR);
+        let near = |shapes: &mut Shapes, ink: &dyn Fn(Pos) -> (u32, f32)| {
+            sheet(shapes, at, k, half, |q| Some(ink(p.position + q)));
+        };
         match self.notch {
-            0 | 6 => {}
-            many @ 1..=2 => self.draw_told(shapes, a, w, |laid, q| (0..many).map(|n| laid.cell(n, q)).sum()),
-            4 => {
+            0 => {}
+            1 => {
+                // Fuller the less it costs to go there.
+                let way = p.impulse.unit();
+                near(shapes, &|q| (PULL, 0.25 + 0.2 * (q - p.position).dot(way) / LAYERS_NEAR));
+            }
+            many @ 2..=3 => near(shapes, &|q| shade((0..many - 1).map(|n| laid.cell(n, q)).sum())),
+            5 => {
                 // Where it ends each way around, and between two of those, in between.
-                const WAYS: usize = 360;
-                const FAR: f32 = 1.6;
+                const WAYS: usize = 720;
                 let ways = (0..WAYS).map(|n| (n as f32 / WAYS as f32 * std::f32::consts::TAU).sin_cos());
                 let far = |(sin, cos): (f32, f32)| {
-                    let end = laid.end(p.position + Pos::new(cos, sin) * FAR);
+                    let end = laid.end(p.position + Pos::new(cos, sin) * (1.5 * LAYERS_NEAR));
                     end.map_or(f32::MAX, |e| e.distance(p.position))
                 };
                 let ends: Vec<f32> = ways.map(far).collect();
-                self.draw_told(shapes, a, w, |_, q| {
+                near(shapes, &|q| {
                     let from = q - p.position;
                     let turn = from.y.atan2(from.x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
                     let end = ends[(turn * WAYS as f32).round() as usize % WAYS];
-                    if from.length() < end { -1.0 } else { 1.0 }
+                    if from.length() < end { (INK, 0.3) } else { (BLOCKED, 0.5) }
                 });
             }
-            _ => self.draw_told(shapes, a, w, |laid, q| laid.saturation(q)),
+            _ => near(shapes, &|q| shade(laid.saturation(q))),
         }
         // The cells whose sheets are down.
-        for way in laid.cells().iter().take(if self.notch < 6 { self.notch } else { 0 }) {
-            hex_outline(shapes, a.px(spot + *way + w.offset), k * 0.98, k * 0.02, rgba(DENSITY, 0.9));
+        for way in laid.cells().iter().take(if self.notch < 7 { self.notch.saturating_sub(1) } else { 0 }) {
+            hex_outline(shapes, a.px(spot + *way + w.offset), k * 0.98, k * 0.012, rgba(DENSITY, 0.9));
         }
         for q in u.packets().filter(|q| !is_subject(q)) {
-            shapes.circle(a.px(q.position + w.offset), k * 0.05, rgba(q.colour, 0.9));
+            self.draw_other(shapes, a.px(q.position + w.offset), k * 0.04, &q);
         }
+        self.draw_centers(shapes, |q| a.px(q + w.offset), k * 0.03);
         match self.notch {
-            5 => self.draw_choice(shapes, at, k, w, k * 0.07),
-            6 => {
+            0 => draw_cone(shapes, (at, k, k * 0.05), &p, Pos::default(), constants, None),
+            5 | 6 => self.draw_choice(shapes, at, k, w, k * 0.05),
+            7 => {
                 if let Some(then) = self.stage.panes[0].frames[0].packets().find(is_subject) {
-                    dashed(shapes, a.px(then.position + w.offset), at, k * 0.01, rgba(INK, 0.6));
-                    let to = p.position + spot + p.velocity();
-                    overlay::arrow(shapes, at, a.px(to + w.offset), k * 0.02, rgba(VELOCITY, 1.0));
+                    dashed(shapes, a.px(then.position + w.offset), at, k * 0.01, rgba(INK, 0.8));
                 }
+                let to = p.position + spot + p.velocity();
+                overlay::arrow(shapes, at, a.px(to + w.offset), k * 0.015, rgba(VELOCITY, 1.0));
             }
-            _ => draw_cone(shapes, at, k, &p, p.impulse, constants, |_| 1.0),
+            _ => draw_cone(shapes, (at, k, k * 0.05), &p, p.impulse, constants, None),
         }
+        self.draw_outlined(shapes, at, k * 0.025, &p);
     }
 
-    /// The outlined packet close up, zoomed in until its cone fills the view.
+    fn draw_other(&self, shapes: &mut Shapes, at: Vec2, radius: f32, p: &Packet) {
+        shapes.circle(at, radius, rgba(p.colour, 1.0)).outline(radius * 0.25, rgba(BACKDROP, 1.0));
+    }
+
+    fn draw_outlined(&self, shapes: &mut Shapes, at: Vec2, radius: f32, p: &Packet) {
+        shapes.circle(at, radius, rgba(p.colour, 1.0)).outline(radius * 0.3, rgba(INK, 1.0));
+    }
+
+    /// The outlined packet close up, zoomed in until its cone fills a good part of the view.
     fn draw_close_up(&self, shapes: &mut Shapes, a: &Areas, w: &Shown) {
-        let Some((u, i, _, n)) = self.sight(w) else { return };
+        let Some((u, i, spot, n)) = self.sight(w) else { return };
         let p = u.cells[i].cached[n];
         let frames = &self.stage.panes[0].frames;
         // As far as its cone reaches these few phases, so that a turn doesn't make it jump.
@@ -768,18 +828,35 @@ impl Zoo {
             heading.distance(q.position) + reach
         });
         let far = reaches.fold(1e-4, f32::max);
-        let times = (0.8 * CLOSE_UP / far).log2().floor().exp2().max(1.0);
-        let middle = Pos::new(self.stage.most.x - CLOSE_UP, (self.stage.least.y + self.stage.most.y) * 0.5);
-        let (at, scale) = (a.px(middle), a.scale * times);
-        let feedback = u.feedback_for(i, n);
-        let laid = p.laid(&feedback, &u.physics.constants);
-        shapes.circle(at, a.scale * CLOSE_UP, rgba(PANEL, 1.0));
-        sheet(shapes, at, scale, CLOSE_UP / times, |q| Some(shade(laid.saturation(p.position + q))));
-        self.draw_choice(shapes, at, scale, w, a.scale * 0.1);
-        shapes.circle(at, a.scale * 0.05, rgba(p.colour, 1.0)).outline(a.scale * 0.015, rgba(INK, 1.0));
-        ring(shapes, at, a.scale * CLOSE_UP, rgba(INK, 0.6), a.scale * 0.02);
-        let under = at + Vec2::new(0.0, a.scale * (CLOSE_UP + 0.17));
-        shapes.text(under, a.scale * 0.17, &format!("{times} times as close"), rgba(INK, 0.9));
+        let (r, half) = (a.close, a.close.size.x * 0.5);
+        let times = (0.75 * half / (far * a.scale)).log2().floor().exp2().max(1.0);
+        let (at, scale, size) = (r.center(), a.scale * times, half * 0.09);
+        let px = |q: Pos| at + Vec2::new(q.x - p.position.x - spot.x, q.y - p.position.y - spot.y) * scale;
+        shapes.rect(a.beside.center(), a.beside.size, rgba(BACKDROP, 1.0));
+        shapes.rect(at, r.size, rgba(overlay::mix(BACKDROP, SURFACE, 0.75), 1.0));
+        shapes.clip = Some((r.min, r.max()));
+        let reach = half / scale;
+        self.with_known(w, |known| {
+            sheet(shapes, at, scale, Pos::new(reach, reach), |q| known(p.position + spot + q));
+        });
+        for c in 0..u.cells.len() {
+            let c = u.physics.space.spot(c);
+            if c.distance(p.position + spot) < 2.0 * reach + 1.0 {
+                hex_outline(shapes, px(c), scale, half * 0.008, rgba(MUTED, 0.6));
+            }
+        }
+        for q in u.packets().filter(|q| !is_subject(q)) {
+            self.draw_other(shapes, px(q.position), size * 0.7, &q);
+        }
+        self.draw_centers(shapes, px, size * 0.7);
+        self.draw_choice(shapes, at, scale, w, size);
+        self.draw_outlined(shapes, at, size * 0.5, &p);
+        shapes.clip = None;
+        let clear = [0.0; 4];
+        shapes.rect(at, r.size, clear).outline(half * 0.012, rgba(INK, 0.6));
+        let under = Vec2::new(at.x, r.max().y + a.size * 0.8);
+        let text = format!("{} times as close", num((times * 10.0).round() / 10.0));
+        shapes.text(under, a.size * 0.85, &text, rgba(INK, 0.9));
     }
 
     /// How gravity pushes the packet, and what the boundary pushes back with, at one scale.
@@ -1083,30 +1160,25 @@ impl Zoo {
                     self.draw_mass(shapes, a, w, p);
                 }
             }
-            Cone | Overlay | Mask => {
-                if self.selected == Mask {
-                    self.draw_layers(shapes, a, w);
-                } else {
-                    self.draw_cones(shapes, a, w);
+            Mask => self.draw_layers(shapes, a, w),
+            Tossed | OntoTwo | Beside | ToRest => {
+                self.draw_density(shapes, a, w);
+                // The cells it reads.
+                if let Some(p) = &w.subject {
+                    for c in u.physics.space.locale(p.position) {
+                        hex_outline(shapes, at(u.cells[c].position), k * 0.97, k * 0.018, rgba(DENSITY, 0.8));
+                    }
                 }
-                // Small, so as not to cover its cone.
-                for p in u.packets().filter(|p| is_subject(p)) {
-                    shapes.circle(at(p.position), k * 0.04, rgba(p.colour, 1.0)).outline(k * 0.012, rgba(INK, 1.0));
-                }
-            }
-            IntoDense | ToRest => {
-                self.draw_told(shapes, a, w, |laid, q| laid.saturation(q));
                 self.draw_path(shapes, a, w);
                 for p in u.packets().filter(|p| !is_subject(p)) {
-                    self.draw_packet(shapes, a, w.offset, p, 0.8);
+                    self.draw_other(shapes, at(p.position), k * 0.08, p);
                 }
+                self.draw_centers(shapes, at, k * 0.05);
                 if let Some(p) = &w.subject {
-                    self.draw_choice(shapes, at(p.position), k, w, k * 0.07);
-                    shapes.circle(at(p.position), k * 0.045, rgba(p.colour, 1.0)).outline(k * 0.014, rgba(INK, 1.0));
+                    self.draw_choice(shapes, at(p.position), k, w, k * 0.05);
+                    self.draw_outlined(shapes, at(p.position), k * 0.05, p);
                 }
-                if self.selected == ToRest {
-                    self.draw_close_up(shapes, a, w);
-                }
+                self.draw_close_up(shapes, a, w);
             }
             Pull => {
                 for p in u.packets() {
@@ -1627,7 +1699,7 @@ impl Zoo {
                 };
                 row("my placeholder", text);
             }
-            IntoDense | ToRest | Mask => {
+            Tossed | OntoTwo | Beside | ToRest | Mask => {
                 let Some((u, i, _, n)) = self.sight(w) else { return out };
                 let (q, constants) = (u.cells[i].cached[n], &u.physics.constants);
                 let (heading, reach) = q.cone_with(q.impulse, constants);
@@ -1646,7 +1718,7 @@ impl Zoo {
                         format!("stopped after {} of {} cells: {what}", fine(meets), fine(all))
                     }
                 };
-                row("the place it picks", does);
+                row("the way it picks", does);
                 // How dense, of what is too dense.
                 let share = |v: f32| format!("{:.0}%", v * 100.0);
                 let mut parts: Vec<String> =
@@ -1657,18 +1729,6 @@ impl Zoo {
                 let all = laid.saturation(path.picked);
                 row("how full its cells say that place is", format!("{} = {}", parts.join(" + "), share(all)));
                 row("", "at 100% it is too dense; its own mass is left out".into());
-            }
-            Cone | Overlay => {
-                let mut all: Vec<Packet> = u.packets().copied().collect();
-                all.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
-                for (n, q) in all.iter().enumerate() {
-                    let (heading, reach) = q.cone_with(q.impulse, &p.constants);
-                    let whose = match self.selected {
-                        Overlay => "with gravity",
-                        _ => ["the fast one", "the slower one", "the slowest"][n.min(2)],
-                    };
-                    row(whose, cone_text(q, heading, reach));
-                }
             }
             Regions | Density | Modes | Everything => {}
             CheckPhases => {
@@ -1732,41 +1792,48 @@ fn name(p: &Packet) -> &'static str {
     }
 }
 
-/// How saturated a place is, as it is shown: greener up to where it is too dense, and red from there. Below 0,
-/// all it says is that the place is open.
+/// How saturated a place is, as it is shown: greener up to where it is too dense, and red from there.
 fn shade(full: f32) -> (u32, f32) {
-    match full {
-        full if full < 0.0 => (INK, 0.3),
-        full if full < 1.0 => (DENSITY, 0.6 * full),
-        _ => (BLOCKED, 0.5),
-    }
+    if full < 1.0 { (DENSITY, 0.6 * full) } else { (BLOCKED, 0.5) }
 }
 
-/// Fills a circle of `far` cells around `at` with what `ink` says of every place in it, from its center: a colour
-/// and how strong. It is read off finely enough that no steps show.
-fn sheet(shapes: &mut Shapes, at: Vec2, scale: f32, far: f32, ink: impl Fn(Pos) -> Option<(u32, f32)>) {
+/// Fills `half` a width and height each way around `at` with what `ink` says of every place in it, from its
+/// center: a colour and how strong. It is read off finely enough that no steps show.
+fn sheet(shapes: &mut Shapes, at: Vec2, scale: f32, half: Pos, ink: impl Fn(Pos) -> Option<(u32, f32)>) {
+    shade_in(at, scale, half, 260.0, ink, |center, size, ink| {
+        shapes.rect(center, size, ink);
+    });
+}
+
+/// What `sheet` draws, as rectangles, about `fine` places across.
+fn shade_in(
+    at: Vec2,
+    scale: f32,
+    half: Pos,
+    fine: f32,
+    ink: impl Fn(Pos) -> Option<(u32, f32)>,
+    mut draw: impl FnMut(Vec2, Vec2, [f32; 4]),
+) {
     /// How many shades are told apart, so that places alike next to each other are one shape.
     const SHADES: f32 = 64.0;
-    let wide = far * scale;
+    let half = Vec2::new(half.x, half.y) * scale;
     // On whole pixels, so that no seams show.
-    let step = (wide / 130.0).ceil().max(1.0);
-    let count = (wide / step).ceil() as i32;
-    let first = (at - Vec2::splat(count as f32 * step)).round();
+    let step = (half.max_element() * 2.0 / fine).ceil().max(1.0);
+    let (first, count) = ((at - half).round(), (half * 2.0 / step).ceil().as_ivec2());
     let of = |x: i32, y: i32| {
         let q = (first + Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * step - at) / scale;
-        let q = Pos::new(q.x, q.y);
-        let found = if q.length() <= far { ink(q) } else { None };
+        let found = ink(Pos::new(q.x, q.y));
         found.map(|(color, much)| (color, (much * SHADES).round() as i32)).filter(|(_, much)| *much > 0)
     };
-    for y in 0..=2 * count {
+    for y in 0..count.y {
         let (mut from, mut last) = (0, None);
-        for x in 0..=2 * count + 1 {
-            let now = if x <= 2 * count { of(x, y) } else { None };
+        for x in 0..=count.x {
+            let now = if x < count.x { of(x, y) } else { None };
             if now != last {
                 if let Some((color, much)) = last {
                     let size = Vec2::new((x - from) as f32, 1.0) * step;
                     let corner = first + Vec2::new(from as f32, y as f32) * step;
-                    shapes.rect(corner + size * 0.5, size, rgba(color, much as f32 / SHADES));
+                    draw(corner + size * 0.5, size, rgba(color, much as f32 / SHADES));
                 }
                 (from, last) = (x, now);
             }
@@ -1774,31 +1841,105 @@ fn sheet(shapes: &mut Shapes, at: Vec2, scale: f32, far: f32, ink: impl Fn(Pos) 
     }
 }
 
-/// A packet's cone, `scale` pixels to a cell: its chance of going to each place, times what `odds` leaves of it.
+/// A packet's cone, `scale` pixels to a cell, its lines by `size`: every way it could go, brighter the likelier one leads there or
+/// farther. With what its cells laid over it, that is cut short where the mask ends: the rim is where it would
+/// stop, and what lies past it, faint, is out of reach. With an impulse, the thin outline is the cone without it.
 fn draw_cone(
     shapes: &mut Shapes,
-    at: Vec2,
-    scale: f32,
+    (at, scale, size): (Vec2, f32, f32),
     p: &Packet,
     impulse: Pos,
     constants: &v4::Constants,
-    odds: impl Fn(Pos) -> f32,
+    laid: Option<&Laid>,
 ) {
+    const WAYS: usize = 120;
+    const FAR: usize = 48;
     let (heading, reach) = p.cone_with(impulse, constants);
-    let (way, px) = (heading - p.position, |q: Pos| at + Vec2::new(q.x, q.y) * scale);
-    let long = way.length();
-    // Its sides, up to where they touch the places it could get to.
-    if long > reach * 1.01 {
-        let (sin, cos) = (reach / long, (1.0 - (reach / long).powi(2)).sqrt());
-        for side in [sin, -sin] {
-            let to = Pos::new(way.x * cos - way.y * side, way.x * side + way.y * cos) * cos;
-            overlay::line(shapes, at, px(to), 1.5, rgba(p.colour, 0.8));
+    let way = heading - p.position;
+    let (long, colour) = (way.length(), p.colour & 0xff_ffff);
+    if reach <= 0.0 || long <= 0.0 {
+        return;
+    }
+    let far = long + reach;
+    let wide = (reach / long).min(1.0).asin();
+    let ahead = way.y.atan2(way.x);
+    let turned = |n: usize| ahead + wide * (2.0 * n as f32 / WAYS as f32 - 1.0);
+    // For each way out, how much of its chance leads that far or farther, and where the mask ends.
+    let mut ways = Vec::with_capacity(WAYS + 1);
+    let mut most = 1e-9f32;
+    for n in 0..=WAYS {
+        let (sin, cos) = turned(n).sin_cos();
+        let to = |r: f32| p.position + Pos::new(cos, sin) * r;
+        let mut beyond = [0.0f32; FAR + 1];
+        for k in (0..FAR).rev() {
+            let r = far * (k as f32 + 0.5) / FAR as f32;
+            let odds = laid.map_or(1.0, |laid| laid.odds(to(r)));
+            beyond[k] = beyond[k + 1] + p.chance_of(to(r), impulse, constants) * odds * r / far;
+        }
+        most = most.max(beyond[0]);
+        let end = laid.and_then(|laid| laid.end(to(far))).map_or(f32::MAX, |e| e.distance(p.position));
+        ways.push((beyond, end));
+    }
+    let leads = |n: usize, r: f32| {
+        let k = (r / far * FAR as f32).min(FAR as f32);
+        let (low, part) = (k as usize, k.fract());
+        let all = &ways[n].0;
+        (all[low] * (1.0 - part) + all[(low + 1).min(FAR)] * part) / most
+    };
+    sheet(shapes, at, scale, Pos::new(far, far), |q| {
+        let r = q.length();
+        let off = (q.y.atan2(q.x) - ahead + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU);
+        let n = ((off - std::f32::consts::PI) / wide + 1.0) * 0.5 * WAYS as f32;
+        if r > far || n < 0.0 || n > WAYS as f32 {
+            return None;
+        }
+        let (low, part) = (n as usize, n.fract());
+        let next = (low + 1).min(WAYS);
+        let much = leads(low, r) * (1.0 - part) + leads(next, r) * part;
+        let end = ways[if part < 0.5 { low } else { next }].1;
+        (much > 0.0).then_some((colour, if r <= end { 0.12 + 0.75 * much } else { 0.35 * much }))
+    });
+    // Where it would stop.
+    let px = |n: usize| {
+        let (sin, cos) = turned(n).sin_cos();
+        at + Vec2::new(cos, sin) * ways[n].1 * scale
+    };
+    for n in 0..WAYS {
+        if ways[n].1.max(ways[n + 1].1) < far && (px(n) - px(n + 1)).length() < 0.2 * far * scale {
+            let much = leads(n, ways[n].1);
+            if much > 0.0 {
+                overlay::line(shapes, px(n), px(n + 1), size * 0.3, rgba(colour, 0.4 + 0.6 * much));
+            }
         }
     }
-    sheet(shapes, px(way), scale, reach, |q| {
-        let chance = p.chance_of(heading + q, impulse, constants) * odds(heading + q);
-        (chance > 0.0).then_some((p.colour & 0xff_ffff, 0.12 + 0.88 * chance))
-    });
+    if impulse != Pos::default() {
+        let (heading, reach) = p.cone(constants);
+        let way = heading - p.position;
+        outline_cone(shapes, at, Vec2::new(way.x, way.y) * scale, reach * scale, size * 0.07, rgba(INK, 0.55));
+    }
+}
+
+/// The outline of a cone with its likeliest place `way` from `at`.
+fn outline_cone(shapes: &mut Shapes, at: Vec2, way: Vec2, reach: f32, width: f32, color: [f32; 4]) {
+    const PARTS: usize = 32;
+    let long = way.length();
+    if long < 1.0 {
+        return;
+    }
+    // Around the far side, from where one side touches it to where the other does.
+    let half = std::f32::consts::FRAC_PI_2 + (reach / long).min(1.0).asin();
+    let ahead = way.y.atan2(way.x);
+    let on = |n: usize| {
+        let angle = ahead + half * (2.0 * n as f32 / PARTS as f32 - 1.0);
+        at + way + Vec2::from_angle(angle) * reach
+    };
+    for n in 0..PARTS {
+        overlay::line(shapes, on(n), on(n + 1), width, color);
+    }
+    if long > reach * 1.01 {
+        overlay::line(shapes, at, on(0), width, color);
+        overlay::line(shapes, at, on(PARTS), width, color);
+    }
 }
 
 /// How far a packet's cone reaches, and how wide.
