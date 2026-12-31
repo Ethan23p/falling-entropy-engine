@@ -82,7 +82,7 @@ pub fn physics(columns: usize, rows: usize) -> Physics {
     Physics::new(columns, rows).with(|c| {
         c.transfer = true;
         (c.dense, c.drag, c.friction, c.mass_effect) = (3.0, 0.0002, 0.006, 2.0);
-        (c.easing, c.standing) = (4.0, true);
+        c.easing = 4.0;
     })
 }
 

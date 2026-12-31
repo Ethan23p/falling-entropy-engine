@@ -4,15 +4,13 @@
 //! odds. The packet has the final say: it picks by chance. A place past the end of the mask is one it
 //! may well pick, and then it runs into what is there. Tipping the odds costs nothing and pushes nothing.
 
+use crate::strays::Senses;
 use std::sync::Arc;
 
 use crate::cell::{Constraint, first_met};
 use crate::density::{Share, first_over, first_saturated, saturation, shares, still};
 use crate::packet::FARTHEST;
 use crate::{Body, Constants, Feedback, Field, Impulse, Packet, Pos, Solid};
-
-/// What a packet at rest has at most, in grants of gravity's: twice the energy of one, so it may still hop on it.
-const RESTING: f32 = 2.0;
 
 /// How many places in its cone a packet draws before it takes the likeliest.
 const DRAWS: u32 = 16;
@@ -47,53 +45,55 @@ pub struct Mask {
     pub body: Option<Body>,
 }
 
-/// The density around a packet, as its cell perceives it: a value at every point, so between any two of them a way
-/// toward less dense. A pile of fields, worked out only where the packet asks.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Senses {
-    /// Whether it is a stray, which its cell directs out: there is no room for it with the natives, or it is in the
-    /// spot of one.
-    pub stray: bool,
-    /// How soon it goes, among the strays around: 1 for the one that has been a stray for longest.
-    pub priority: f32,
-    pub fields: Arc<[Field]>,
-    /// What nudges a native away from the others too close to it. It only makes ways toward them worth less: how dense it
-    /// is, and how far the packet may go, is up to `fields`.
-    pub nudges: Arc<[Field]>,
-}
-
 impl Mask {
     pub(crate) fn shifted(&self, by: Pos) -> Mask {
         Mask { by: self.by + by, density: self.density.shifted(by), ..self.clone() }
     }
 }
 
-/// The path a packet takes in a phase: as far as the masks go, and from there along what stops it, with
-/// the part of the movement that isn't heading into it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Path {
-    /// Where it picked to go.
-    pub picked: Pos,
-    /// Where it gets to.
-    pub to: Pos,
-    /// What stops it on the way there.
-    pub stopped: Vec<Constraint>,
-    /// What stops it again, as it moves along that.
-    pub then: Vec<Constraint>,
-    /// Whether it went by the density it senses: then its momentum follows the way it picked.
-    pub eased: bool,
-}
-
-/// The masks a packet has been given, laid over one another. It answers with the same functions that decide
-/// where the packet goes. There is no map behind it: a place is worked out when it is asked about.
+/// The masks a packet has been given, laid over one another: a pile of gradients. The ones that can be in its way add up
+/// to how saturated a place is, and the impulses, gravity's for now, lie over all of it. It answers with the same
+/// functions that decide where the packet goes. There is no map behind it: a place is worked out when it is asked about.
 pub struct Laid<'a> {
     packet: Packet,
+    pub(crate) masks: Vec<&'a Mask>,
+    /// All the impulses, each kind once, however many cells signal it.
+    impulse: Pos,
     /// The way to each cell a mask is from, in the order of their shares, which come first.
     cells: Vec<Pos>,
-    shares: Vec<Share<'a>>,
+    pub(crate) shares: Vec<Share<'a>>,
 }
 
-impl Laid<'_> {
+impl<'a> Laid<'a> {
+    pub(crate) fn new(packet: &Packet, feedback: &'a [Feedback], constants: &Constants) -> Laid<'a> {
+        let masks: Vec<&Mask> = feedback.iter().filter_map(|f| f.mask.as_ref()).collect();
+        let all: Vec<&Impulse> = masks.iter().flat_map(|m| &m.overlays).collect();
+        let first = |(n, i): (usize, &&Impulse)| !all[..n].iter().any(|o| o.kind == i.kind);
+        let once = all.iter().enumerate().filter(|(n, i)| first((*n, i)));
+        Laid {
+            packet: *packet,
+            impulse: once.fold(Pos::default(), |sum, (_, i)| sum + i.momentum),
+            cells: masks.iter().map(|m| m.by).collect(),
+            shares: shares(&masks, constants),
+            masks,
+        }
+    }
+
+    /// What its impulses push the packet with.
+    pub fn impulse(&self) -> Pos {
+        self.impulse
+    }
+
+    /// What it senses, where its cell lets it.
+    pub(crate) fn senses(&self) -> Option<&'a Senses> {
+        self.masks.iter().find_map(|m| m.senses.as_ref())
+    }
+
+    /// Whether its cell directs it out.
+    pub(crate) fn stray(&self) -> bool {
+        self.senses().is_some_and(|s| s.stray)
+    }
+
     /// The way to each cell a mask is from, the packet's own first.
     pub fn cells(&self) -> &[Pos] {
         &self.cells
@@ -131,6 +131,7 @@ impl Laid<'_> {
 /// region changes what gets picked, and there is always something to pick.
 pub struct Region<'a> {
     packet: Packet,
+    impulse: Pos,
     /// Its naive heading.
     ahead: Pos,
     /// How far it could go in a phase.
@@ -161,10 +162,15 @@ pub struct Ray {
 }
 
 impl<'a> Region<'a> {
-    fn new(packet: &Packet, senses: &Senses, solid: Vec<Share<'a>>, constants: &Constants) -> Region<'a> {
+    fn new(
+        (packet, impulse): (&Packet, Pos),
+        senses: &Senses,
+        solid: Vec<Share<'a>>,
+        constants: &Constants,
+    ) -> Region<'a> {
         // What gravity grants one that is held up goes into its way out, if it was told to go.
-        let has = if senses.stray { packet.granted() } else { *packet };
-        let ahead = has.cone_with(packet.impulse) - packet.position;
+        let has = if senses.stray { packet.granted(impulse) } else { *packet };
+        let ahead = has.cone_with(impulse) - packet.position;
         // A stray leans on it more, by its priority.
         let told = if senses.stray { MOST_LEAN * senses.priority } else { 1.0 };
         let fields: Vec<Share> = senses.fields.iter().map(|f| Share::of_cell(f.origin, *f, constants)).collect();
@@ -174,6 +180,7 @@ impl<'a> Region<'a> {
             && fields.iter().all(|s| s.out_of_reach(p, reach) || s.all_around(p, reach));
         let mut region = Region {
             packet: *packet,
+            impulse,
             ahead: ahead.unit(),
             reach,
             lean: constants.easing * told,
@@ -212,7 +219,7 @@ impl<'a> Region<'a> {
     /// hair, so that even at the bottom of a dip there is a little way to go.
     pub fn cast(&self, way: Pos) -> Pos {
         let p = self.packet.position;
-        let tug = self.packet.impulse.dot(way);
+        let tug = self.impulse.dot(way);
         let affords = if self.drag > 0.0 {
             (tug + (tug * tug + 4.0 * self.drag * self.held).sqrt()) / (2.0 * self.drag)
         } else if tug < 0.0 {
@@ -281,7 +288,7 @@ impl<'a> Region<'a> {
     }
 
     /// Where the ray it picks ends. Shut in by something solid on every side, it is where it can be.
-    fn pick(&self) -> Pos {
+    pub(crate) fn pick(&self) -> Pos {
         let all = self.rays();
         let mut left = self.packet.chance(SENSED);
         let mut passed = |chance: f32| {
@@ -294,7 +301,7 @@ impl<'a> Region<'a> {
 
 /// Where the masks end on `leg`: every hard constraint at the first point where any holds. One that it heads into
 /// by less than `graze` of its length doesn't.
-fn end_of(leg: &Packet, shares: &[Share], graze: f32) -> Vec<Constraint> {
+pub(crate) fn end_of(leg: &Packet, shares: &[Share], graze: f32) -> Vec<Constraint> {
     first_met(first_saturated(shares, leg, graze).into_iter())
 }
 
@@ -303,10 +310,6 @@ fn end_of(leg: &Packet, shares: &[Share], graze: f32) -> Vec<Constraint> {
 fn thinned(from: Pos, p: Pos, shares: &[Share]) -> f32 {
     let over = |p: Pos| (saturation(shares, p) - 1.0).max(0.0);
     1.0 / (1.0 + LEAN * (over(p) - over(from)).max(0.0))
-}
-
-pub(crate) fn masks(feedback: &[Feedback]) -> Vec<&Mask> {
-    feedback.iter().filter_map(|f| f.mask.as_ref()).collect()
 }
 
 impl Packet {
@@ -341,26 +344,24 @@ impl Packet {
     }
 
     /// Whether it has the momentum to move by `way`: moving costs, and so does going against its impulses.
-    fn affords(&self, way: Pos, impulse: Pos, constants: &Constants) -> bool {
+    pub(crate) fn affords(&self, way: Pos, impulse: Pos, constants: &Constants) -> bool {
         self.held() + (impulse - way * (constants.drag_on(self.mass) * self.mass)).dot(way) >= 0.0
     }
 
-    /// The masks its cells give it, laid over one another, for looking at them the way it does.
+    /// The masks its cells give it, laid over one another.
     pub fn laid<'a>(&self, feedback: &'a [Feedback], constants: &Constants) -> Laid<'a> {
-        let masks = masks(feedback);
-        let cells = masks.iter().map(|m| m.by).collect();
-        Laid { packet: *self, cells, shares: shares(&masks, constants) }
+        Laid::new(self, feedback, constants)
     }
 
     /// The hard constraints on the way to the likeliest place in its cone.
     pub fn stopped_by(&self, feedback: &[Feedback], constants: &Constants) -> Vec<Constraint> {
-        end_of(self, &self.laid(feedback, constants).shares, 0.0)
+        end_of(self, &Laid::new(self, feedback, constants).shares, 0.0)
     }
 
     /// Picks where to go by chance, out of its cone with everything its cells lay over it. With no
     /// capacity to turn that is the likeliest place.
-    fn pick(&self, shares: &[Share], constants: &Constants) -> Pos {
-        let likeliest = self.cone_with(self.impulse);
+    pub(crate) fn pick(&self, mask: &Laid, constants: &Constants) -> Pos {
+        let likeliest = self.cone_with(mask.impulse);
         let ahead = likeliest - self.position;
         let draw = |n: u32| {
             // Drawn as often as `chance_of` says.
@@ -370,68 +371,22 @@ impl Packet {
             self.position + Pos::new(ahead.x * cos - ahead.y * sin, ahead.x * sin + ahead.y * cos) * cos
         };
         let goes = |n: &u32, p: Pos| {
-            self.affords(p - self.position, self.impulse, constants)
-                && thinned(self.position, p, shares) > self.chance(3 * n + 2)
+            self.affords(p - self.position, mask.impulse, constants)
+                && thinned(self.position, p, &mask.shares) > self.chance(3 * n + 2)
         };
         let draws = if constants.turn > 0.0 { DRAWS } else { 0 };
         (0..draws).map(|n| (n, draw(n))).find(|(n, p)| goes(n, *p)).map_or(likeliest, |(_, p)| p)
     }
 
-    /// The packet with what gravity grants it this phase, if that is more than it has: what its cell turns toward its
-    /// way out. Never more than one grant, however long it has been held up.
-    pub(crate) fn granted(&self) -> Packet {
-        if self.held() >= 0.5 * self.impulse.dot(self.impulse) / self.mass {
-            return *self;
-        }
-        Packet { momentum: self.impulse, ..*self }
-    }
-
-    /// Whether it has next to nothing but what gravity grants it.
-    pub(crate) fn resting(&self) -> bool {
-        self.held() <= RESTING * 0.5 * self.impulse.dot(self.impulse) / self.mass
-    }
-
     /// Its region, where its cell lets it sense the density: None elsewhere.
     pub fn region<'a>(&self, feedback: &'a [Feedback], constants: &Constants) -> Option<Region<'a>> {
-        let masks = masks(feedback);
-        let senses = masks.iter().find_map(|m| m.senses.as_ref())?;
-        let solid = masks.iter().flat_map(|m| still(&m.solids, &m.slate, m.by, constants)).collect();
-        Some(Region::new(self, senses, solid, constants))
+        self.region_in(&self.laid(feedback, constants), constants)
     }
 
-    /// Where it goes this phase. What it picks may be past where the masks end: it goes as far as they do,
-    /// and on along what stops it, until something else is in the way, if it can afford to.
-    pub fn path(&self, feedback: &[Feedback], constants: &Constants) -> Path {
-        if let Some(region) = self.region(feedback, constants) {
-            let picked = region.pick();
-            return Path { picked, to: picked, eased: true, ..Path::default() };
-        }
-        let laid = self.laid(feedback, constants);
-        let picked = self.pick(&laid.shares, constants);
-        let leg = Packet { intention: picked, ..*self };
-        let stopped = end_of(&leg, &laid.shares, 0.0);
-        let Some(from) = stopped.first().map(|c| c.point) else {
-            return Path { picked, to: picked, ..Path::default() };
-        };
-        let rest = picked - from;
-        // Along one of them, where that doesn't head into another: between two there may be no way on.
-        let beside = |c: &Constraint| rest - c.toward * rest.dot(c.toward).max(0.0);
-        let clear = |way: &Pos| stopped.iter().all(|c| way.dot(c.toward) <= 1e-3 * way.length());
-        let ways = stopped.iter().map(beside).filter(|way| way.length() > 1e-6 && clear(way));
-        let along = ways.max_by(|a, b| a.length().total_cmp(&b.length())).and_then(|way| {
-            let leg = Packet { position: from, intention: from + way, ..*self };
-            // Only what the movement heads into can stop it, not what it is moving along.
-            let mut then = end_of(&leg, &laid.shares, 1e-3);
-            // It is up against what stopped it, which takes any push back into it: what is left goes along that.
-            for c in &mut then {
-                let along = |toward: Pos, by: &Constraint| toward - by.toward * toward.dot(by.toward).min(0.0);
-                c.toward = stopped.iter().fold(c.toward, along).unit();
-            }
-            let to = then.first().map_or(leg.intention, |c| c.point);
-            self.affords(to - self.position, self.impulse, constants).then_some((to, then))
-        });
-        let (to, then) = along.unwrap_or((from, Vec::new()));
-        Path { picked, to, stopped, then, eased: false }
+    pub(crate) fn region_in<'a>(&self, mask: &Laid<'a>, constants: &Constants) -> Option<Region<'a>> {
+        let senses = mask.senses()?;
+        let solid = mask.masks.iter().flat_map(|m| still(&m.solids, &m.slate, m.by, constants)).collect();
+        Some(Region::new((self, mask.impulse), senses, solid, constants))
     }
 
     /// What it draws where two are alike in everything a cell goes by.

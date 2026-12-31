@@ -189,7 +189,7 @@ impl Zoo {
         let laid = p.laid(&feedback, constants);
         // It takes the likeliest way here, and its whole cone shows.
         let even = v4::Constants { turn: 1.0, ..*constants };
-        draw_cone(shapes, (px(p.position), k, 0.0), &p, p.impulse, &even, Some(&laid));
+        draw_cone(shapes, (px(p.position), k, 0.0), &p, laid.impulse(), &even, Some(&laid));
         self.draw_way(shapes, px(p.position), k, &p, &p.path(&feedback, constants), k * 0.026);
         self.draw_outlined(shapes, px(p.position), k * 0.018, &p);
         let path = p.path(&feedback, constants);

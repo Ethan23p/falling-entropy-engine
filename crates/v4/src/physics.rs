@@ -237,9 +237,6 @@ pub struct Constants {
     /// Whether a density field passes on what bounces off it to the packets making it. If not, it
     /// stands as firm as a boundary.
     pub transfer: bool,
-    /// Whether gravity grants a packet its momentum where its way is refused, too, so that at rest it
-    /// has something to push with. That is worth starting from a standstill, whatever the packet had already.
-    pub standing: bool,
     /// Whether a cell throws when it comes to add up two packets in the same spot, for finding out how
     /// they got there.
     pub one_to_a_spot: bool,
@@ -285,7 +282,6 @@ impl Physics {
             nudge: 0.3,
             blur: 0.25,
             transfer: false,
-            standing: false,
             one_to_a_spot: false,
         };
         Physics { space, constants }

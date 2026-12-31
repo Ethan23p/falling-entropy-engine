@@ -150,11 +150,6 @@ const ALL: &[(&str, &str, Change)] = &[
     ("Sim: Shallow cells (v4.55)", "Cells hold about half as much, just room for one violet. Piles are taller.", |c| {
         c.constants.dense = 5.0 / 3.0
     }),
-    (
-        "Sim: No grant at rest (v4.53)",
-        "Gravity gives nothing to a packet that is held up. Pools come to rest completely, and stay there.",
-        |c| c.constants.standing = false,
-    ),
     ("Sim: Exact test constants (v4.33)", "What the exact tests of the model run on: high costs, firm fields.", |c| {
         c.constants = v4::Physics::new(3, 3).constants
     }),

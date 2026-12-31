@@ -494,7 +494,6 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         follow: if own.follow != usual.follow { own.follow } else { tuned.follow },
         blur: pick(own.blur, usual.blur, tuned.blur),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
-        standing: if own.standing != usual.standing { own.standing } else { tuned.standing },
         contentment: pick(own.contentment, usual.contentment, tuned.contentment),
         ..*own
     }
@@ -542,7 +541,6 @@ mod tests {
             ("no transfer", |c| c.transfer = false),
             ("nothing burns", |c| c.burn = 0.0),
             ("all burns", |c| c.burn = 100.0),
-            ("standing grant", |c| c.standing = true),
             ("wild", |c| (c.gravity, c.drag, c.friction, c.turn) = (0.5, 0.0, 0.0, 1.0)),
         ];
         let scene = Source::Scene(scene::ALL.iter().find(|s| s.name == "Heavy into a pool").expect("the pool"));
