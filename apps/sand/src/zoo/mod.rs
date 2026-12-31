@@ -475,7 +475,7 @@ impl Zoo {
                 }
             }
         }
-        let cones = !self.stage.without.is_empty();
+        let cones = self.stage.follows;
         if self.stage.live && !cones {
             // Where they just were, fading out.
             let pane = self.stage.panes.iter().find(|p| p.offset == w.offset);
@@ -551,8 +551,7 @@ impl Zoo {
         for iy in 0..count(most.y - least.y) {
             for ix in 0..count(most.x - least.x) {
                 let q = least + Pos::new(ix as f32 + 0.5, iy as f32 + 0.5) * step;
-                let met = w.subject.as_ref().map_or_else(|| w.u.local_density(q), |p| w.u.density_met(p, q));
-                if met > limit {
+                if w.u.local_density(q) > limit {
                     let size = Vec2::new(a.scale * step * 0.8, a.scale * 0.015);
                     shapes.rect(a.px(q + w.offset), size, rgba(BLOCKED, 0.8)).rotate(-0.8);
                 }
@@ -708,11 +707,9 @@ impl Zoo {
 
     /// Hands `draw` how dense a place is, as far as anything read to update the outlined packet says: its cell
     /// reads itself and every neighbour. In the three cells whose masks it is given it is just as those tell it.
-    /// Farther off, nothing. Its own mass is left out.
+    /// Farther off, nothing.
     fn with_known(&self, w: &Shown, draw: impl FnOnce(&dyn Fn(Pos) -> Option<(u32, f32)>)) {
-        let (Some((u, i, spot, n)), Some(without)) = (self.sight(w), self.stage.without.get(self.notch)) else {
-            return;
-        };
+        let Some((u, i, spot, n)) = self.sight(w).filter(|_| self.stage.follows) else { return };
         let (p, space) = (u.cells[i].cached[n], &u.physics.space);
         let feedback = u.feedback_for(i, n);
         let laid = p.laid(&feedback, &u.physics.constants);
@@ -725,7 +722,7 @@ impl Zoo {
             } else if reads.contains(&c) {
                 Some(shade(laid.saturation(q - spot)))
             } else {
-                next.contains(&c).then(|| shade(without.saturation(q)))
+                next.contains(&c).then(|| shade(u.saturation(q)))
             }
         });
     }
@@ -751,9 +748,12 @@ impl Zoo {
         }
     }
 
-    /// Where the density of a cell with several packets is centered: at their center of mass, without the outlined one.
-    fn draw_centers(&self, shapes: &mut Shapes, px: impl Fn(Pos) -> Vec2, size: f32) {
-        let Some(u) = self.stage.without.get(self.notch) else { return };
+    /// Where the density of a cell with several packets is centered: at their center of mass.
+    fn draw_centers(&self, shapes: &mut Shapes, w: &Shown, px: impl Fn(Pos) -> Vec2, size: f32) {
+        if !self.stage.follows {
+            return;
+        }
+        let u = &w.u;
         for (i, c) in u.cells.iter().enumerate().filter(|(_, c)| c.cached.len() > 1) {
             let at = px(c.density().origin + u.physics.space.spot(i));
             for way in [Vec2::new(size, 0.0), Vec2::new(0.0, size)] {
@@ -819,7 +819,7 @@ impl Zoo {
         for q in u.packets().filter(|q| !is_subject(q)) {
             self.draw_other(shapes, a.px(q.position + w.offset), k * 0.05, &q);
         }
-        self.draw_centers(shapes, |q| a.px(q + w.offset), k * 0.035);
+        self.draw_centers(shapes, w, |q| a.px(q + w.offset), k * 0.035);
         match first {
             "cone" => draw_cone(shapes, (at, k, k * 0.06), &p, Pos::default(), constants, None),
             "mask" | "pick" => self.draw_choice(shapes, at, k, w, k * 0.06, first == "pick"),
@@ -876,7 +876,7 @@ impl Zoo {
         for q in u.packets().filter(|q| !is_subject(q)) {
             self.draw_other(shapes, px(q.position), size * 0.7, &q);
         }
-        self.draw_centers(shapes, px, size * 0.7);
+        self.draw_centers(shapes, w, px, size * 0.7);
         self.draw_choice(shapes, at, scale, w, size, true);
         self.draw_outlined(shapes, at, size * 0.5, &p);
         shapes.clip = None;
@@ -1259,7 +1259,7 @@ impl Zoo {
                 for p in u.packets().filter(|p| !is_subject(p)) {
                     self.draw_other(shapes, at(p.position), k * 0.08, p);
                 }
-                self.draw_centers(shapes, at, k * 0.05);
+                self.draw_centers(shapes, w, at, k * 0.05);
                 if let Some(p) = &w.subject {
                     self.draw_choice(shapes, at(p.position), k, w, k * 0.05, true);
                     self.draw_outlined(shapes, at(p.position), k * 0.05, p);
@@ -1763,7 +1763,7 @@ impl Zoo {
             }
             Dense => {
                 each(&mut row, &|s, q| {
-                    let (here, limit) = (s.u.density_met(q, q.position), s.u.physics.constants.dense);
+                    let (here, limit) = (s.u.local_density(q.position), s.u.physics.constants.dense);
                     format!("local density {}, too dense above {}", num1(here), num1(limit))
                 });
             }
@@ -1825,7 +1825,7 @@ impl Zoo {
                 }
                 let all = laid.saturation(path.picked);
                 row("how full its cells say that place is", format!("{} = {}", parts.join(" + "), share(all)));
-                row("", "at 100% it is too dense; its own mass is left out".into());
+                row("", "at 100% it is too dense".into());
             }
             Regions | Density | Modes | Everything => {}
             CheckPhases => {

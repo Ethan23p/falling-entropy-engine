@@ -66,16 +66,6 @@ impl Map {
         self.cells.iter().flat_map(|c| &c.cached)
     }
 
-    /// The local density `packet` meets at `p`: the others', its own mass left out.
-    pub fn density_met(&self, packet: &Packet, p: Pos) -> f32 {
-        let home = self.physics.space.region(packet.position);
-        let field = |i: usize| {
-            let all = *self.cells[i].density();
-            if i == home { all.without(packet.mass, packet.position) } else { all }
-        };
-        self.physics.space.locale(p).into_iter().map(|i| field(i).at(p).max(0.0)).sum::<f32>() / 3.0
-    }
-
     /// The local density at `p`: the average of the density fields of the three cells nearest it,
     /// each counting for nothing where it has fallen to 0.
     pub fn local_density(&self, p: Pos) -> f32 {

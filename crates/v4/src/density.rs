@@ -216,10 +216,13 @@ fn first_of(near: &[&Along], leg: &Packet, path: Pos, graze: f32, limit: f32) ->
                 let refuse = |obstruction, toward: Pos| {
                     (toward.dot(path) > graze * long).then_some(Constraint { obstruction, point: at, toward, along: t })
                 };
+                let packets: f32 = here().filter(|s| matches!(s, Share::Cell(..))).map(|s| s.at(at)).sum();
                 let (mut refused, mut slate) = (Vec::new(), Pos::default());
                 for s in here() {
                     let toward = s.grows(at, path).1;
                     match s {
+                        // On its way out of something solid's blur the way is open, unless packets make it too dense.
+                        Share::Cell(..) if grows <= 0.0 && packets < limit => {}
                         Share::Cell(way, _) => refused.extend(refuse(Obstruction::Density(*way), toward)),
                         Share::Solid(..) => refused.extend(refuse(Obstruction::Boundary, toward)),
                         Share::Slate(_) => slate += toward,

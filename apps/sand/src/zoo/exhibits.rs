@@ -178,8 +178,11 @@ const fn mass_effect(opens: usize) -> Dial {
     let options = &[("the same share", 0.0), ("a larger share", 1.0), ("far larger", 2.0)];
     d(Set::MassEffect, "of heavy packets, burn takes", options, opens)
 }
-const LIMITS: &[(&str, f32)] = &[("0.2", 0.2), ("0.3", 0.3), ("0.5", 0.5), ("0.75", 0.75), ("1", 1.0)];
-const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 0);
+/// A packet by itself makes a third of its mass where it is, so a limit under that is too low for it.
+const LIMITS: &[(&str, f32)] = &[("1", 1.0), ("1.7", 5.0 / 3.0), ("2", 2.0), ("3", 3.0)];
+const DENSE: Dial = d(Set::Dense, "too dense above", LIMITS, 1);
+/// Low enough to turn a packet away before it is in the other's cell.
+const SHALLOW: Dial = d(Set::Dense, "too dense above", LIMITS, 0);
 const TURN: Dial = d(
     Set::Turn,
     "capacity to turn, cells per phase",
@@ -187,8 +190,7 @@ const TURN: Dial = d(
     2,
 );
 /// For the scenes with a cone.
-const DENSER: Dial =
-    d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0), ("2", 2.0), ("3", 3.0)], 0);
+const DENSER: Dial = d(Set::Dense, "too dense above", LIMITS, 3);
 const TRANSFER: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 0);
 const FIRM: Dial = d(Set::Transfer, "passing momentum on", &[("on", 1.0), ("off", 0.0)], 1);
 const MASSES: &[(&str, f32)] = &[("1", YELLOW), ("2", CYAN), ("3", GREEN), ("4", PINK), ("5", VIOLET)];
@@ -207,7 +209,7 @@ const THROWN: &[Dial] = &[COUNTS, mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const FALLS: &[Dial] = &[mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const ALONE: &[Dial] = &[TURN, GRAVITY, DRAG, FRICTION];
 const fn easing(opens: usize) -> Dial {
-    d(Set::Easing, "packets sense the density", &[("no", 0.0), ("a little", 0.3), ("yes", 1.0)], opens)
+    d(Set::Easing, "packets sense the density", &[("no", 0.0), ("a little", 1.0), ("yes", 4.0)], opens)
 }
 const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("stop there", 1.0)], 0);
 const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
@@ -215,7 +217,7 @@ const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
 const WIDER: Dial = d(Set::Turn, TURN.name, &[("0.02", 0.02), ("0.05", 0.05), ("0.1", 0.1)], 1);
 const PULLED: Dial = d(Set::Gravity, "gravity", &[("0.005", 0.005), ("0.01", 0.01), ("0.02", 0.02)], 1);
 const PACE: Dial = d(Set::Pace, "phases a second", &[("1", 1.0), ("3", 3.0), ("8", 8.0), ("20", 20.0)], 2);
-const LIMIT: Dial = d(Set::Dense, "too dense above", &[("0.5", 0.5), ("1", 1.0), ("2", 2.0), ("3", 3.0)], 1);
+const LIMIT: Dial = d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 1);
 const TOSSED: &[Dial] = &[
     d(Set::Speed, "tossed up at, cells per phase", &[("0.1", 0.1), ("0.15", 0.15), ("0.18", 0.18)], 1),
     mass(1),
@@ -250,7 +252,7 @@ const RESTS: &[Dial] = &[
     FRICTION,
     PACE,
 ];
-const LAYERS: &[Dial] = &[others(1), LIMIT, PULLED, WIDER];
+const LAYERS: &[Dial] = &[others(3), LIMIT, PULLED, WIDER];
 
 /// The options picked for a view's dials, in order.
 pub struct Picked<'a> {
@@ -313,7 +315,7 @@ pub const MENU: &[Exhibit] = &[
                 d(Set::Mass, "packets", &[("five masses", 0.0), ("all mass 5", VIOLET)], 0),
                 TURN,
                 DENSER,
-                easing(0),
+                easing(2),
                 HALT,
                 TRANSFER,
                 d(Set::Apart, "start", &[("close", 0.5), ("spread out", 0.85)], 0),
@@ -345,7 +347,7 @@ pub const MENU: &[Exhibit] = &[
                     d(Set::Others, "mass of each", MASSES, 4),
                     d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
                     d(Set::Standing, "at rest, gravity grants", &[("nothing", 0.0), ("as ever, on trial", 1.0)], 1),
-                    d(Set::Dense, "too dense above", LIMITS, 4),
+                    DENSE,
                     TRANSFER,
                     d(Set::Pace, "shown at", &[("a quarter of the speed", 0.25), ("full speed", 1.0)], 1),
                 ],
@@ -412,7 +414,7 @@ pub const MENU: &[Exhibit] = &[
                     ),
                     mass_effect(2),
                     d(Set::Drag, "drag", &[("0", 0.0), ("0.0001", 0.0001), ("0.001", 0.001)], 1),
-                    d(Set::Dense, "too dense above", &[("0.2", 0.2), ("0.5", 0.5), ("1", 1.0)], 1),
+                    DENSE,
                     d(Set::Flow, "momentum passed on", &[("shown", 1.0), ("hidden", 0.0)], 0),
                     d(Set::Rate, "packets a second", &[("1.5", 1.5), ("2.5", 2.5), ("5", 5.0)], 1),
                     d(Set::Count, "packets poured", &[("5", 5.0), ("20", 20.0), ("40", 40.0)], 1),
@@ -481,7 +483,7 @@ pub const MENU: &[Exhibit] = &[
                 &[
                     d(Set::Others, "mass of each", MASSES, 4),
                     d(Set::Speed, "the top one starts at, cells per second", &[("0", 0.0), ("3", 3.0), ("9", 9.0)], 1),
-                    d(Set::Dense, "too dense above", LIMITS, 4),
+                    DENSE,
                     d(Set::Standing, "at rest, gravity grants", &[("nothing", 0.0), ("as ever, on trial", 1.0)], 0),
                     TRANSFER,
                     GRAVITY,
@@ -626,7 +628,7 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Dense,
                 "of packets",
-                "Yellow meets the field that four pink packets make. Where that is too dense (hatched), it can't go farther in and turns away; the way out is always open. A packet's own mass is left out of the density it meets. How dense is too dense is the same for every packet, whatever its mass.",
+                "Yellow meets the field that four pink packets make. Where that is too dense (hatched), it can't go farther in and turns away; the way out is always open. A packet reads the density as it is, with its own mass in it. How dense is too dense is the same for every packet, whatever its mass.",
                 &[TURN, DENSE, mass(0), others(3), FIRM],
             ),
             v(
@@ -634,7 +636,7 @@ pub const MENU: &[Exhibit] = &[
                 "of everything",
                 "One density decides every collision. The edges, the slab, the slate and the packets each add to it, fading out over a little way (green). Packets run into where it all comes to 1 (red), whatever it is made of: near the pink ones, slate or an edge reaches a little farther.",
                 &[
-                    d(Set::Dense, "too dense above", DENSER.options, 4),
+                    DENSER,
                     d(Set::Blur, "blur, in cells", &[("0.125", 0.125), ("0.25", 0.25), ("0.5", 0.5), ("1", 1.0)], 2),
                     others(3),
                     TURN,
@@ -704,13 +706,13 @@ pub const MENU: &[Exhibit] = &[
                 Passing,
                 "into one",
                 "A packet leaves momentum with the field it bounces off (red). One phase later that field's cell passes it to the packets making the field (green). Two alike trade places: one stops, the other goes on. Shown at a fifth of the speed.",
-                &[TURN, DENSE, NO_FRICTION],
+                &[TURN, SHALLOW, NO_FRICTION],
             ),
             v(
                 PassingFew,
                 "into three",
                 "The cell shares what was left with it by mass, so the three move off together, and the field with them.",
-                &[TURN, DENSE, mass(1), others(1), NO_FRICTION],
+                &[TURN, SHALLOW, mass(1), others(1), NO_FRICTION],
             ),
         ],
     ),
@@ -778,8 +780,8 @@ pub struct Stage {
     pub live: bool,
     /// Whether the outlined packet is shown close up, too.
     pub close_up: bool,
-    /// The same frames without the outlined packet: the density it goes by, everywhere.
-    pub without: Vec<Universe>,
+    /// Whether it follows the outlined packet by what it reads: its cone and mask.
+    pub follows: bool,
     /// The notch it opens on.
     pub opens: usize,
     pub least: Pos,
@@ -1065,15 +1067,13 @@ fn falls(p: Physics, solids: Vec<v4::Solid>, others: &[Packet], start: Packet, n
     packets.push(mark(start));
     // From when its cells have first told it anything.
     let frames = follow(laid(&packets), n + 1).split_off(1);
-    let rest = |u: &Universe| laid(&u.packets().filter(|q| !is_subject(q)).collect::<Vec<_>>());
-    let without = frames.iter().map(rest).collect();
     let mut s = stage(p, &[], 0);
     s.notches = vec![""; frames.len()];
     s.panes[0].frames = frames;
     // Not its outermost cells: there is nothing to see there but the edge.
     let (least, most) = (Pos::new(0.6, 1.2), Pos::new(s.most.x - 1.1, FLOOR + 0.35));
     let rate = on.find(Set::Pace).unwrap_or(1.0);
-    Stage { live: true, opens: 0, rate, close_up: true, without, least, most, ..s }
+    Stage { live: true, opens: 0, rate, close_up: true, follows: true, least, most, ..s }
 }
 
 /// Two packets at rest in one cell, and one falling between them.
@@ -1222,7 +1222,7 @@ fn stage(physics: Physics, packets: &[Packet], cell: usize) -> Stage {
         counts: 30,
         books: Vec::new(),
         close_up: false,
-        without: Vec::new(),
+        follows: false,
     }
 }
 
@@ -1403,14 +1403,14 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
         }
         OntoTwo => onto_two(on),
         Beside => {
-            let p = on.tune(Physics::new(5, 5)).with(|c| c.dense = 1.0);
+            let p = on.tune(Physics::new(5, 5)).with(|c| c.dense = 2.0);
             let end = 2.2;
             let corners = [(-1.0, 2.0), (end, 2.0), (end, 4.0), (-1.0, 4.0)].map(|(x, y)| Pos::new(x, y));
             let start = packet(on.get(Set::Mass), end + on.get(Set::Apart), 2.2);
             falls(p, vec![v4::Solid::with_corners(&corners)], &[], start, 90, on)
         }
         ToRest => {
-            let p = on.tune(Physics::new(5, 5)).with(|c| c.dense = 1.0);
+            let p = on.tune(Physics::new(5, 5)).with(|c| c.dense = 2.0);
             let start = |k: usize| packet(PINK, 0.8 + 0.6 * k as f32, FLOOR - 0.1 - 0.2 * (k % 2) as f32);
             let others: Vec<Packet> = (0..if on.on(Set::Onto) { 6 } else { 0 }).map(start).collect();
             falls(p, Vec::new(), &others, packet(on.get(Set::Mass), 2.2, 1.7), 120, on)
@@ -1422,9 +1422,8 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let two = [-0.2, 0.2].map(|x| packet(on.get(Set::Others), c.x + x, c.y));
             let start = mark(thrown(YELLOW, c.x + 0.08, c.y - 1.1, 0.0, 0.22));
             let frames = follow(Universe::new(p, &[two[0], two[1], start]), 12).split_off(1);
-            let rest = |u: &Universe| Universe::new(p, &u.packets().filter(|q| !is_subject(q)).collect::<Vec<_>>());
             let mut s = stage(p, &[], 0);
-            s.without = frames.iter().map(rest).collect();
+            s.follows = true;
             s.panes[0].frames = frames;
             // The first time something is in its way.
             let meets = |u: &Universe| {
@@ -1437,11 +1436,10 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             let n = frames.iter().position(|u| meets(u).is_some()).unwrap_or(0).min(frames.len() - 2);
             // All at one moment, but for the last notch.
             let at = |k: usize| if k + 1 < LAYER_NAMES.len() { n } else { n + 1 };
-            let (now, without) =
-                (0..LAYER_NAMES.len()).map(|k| (frames[at(k)].clone(), s.without[at(k)].clone())).unzip();
+            let now = (0..LAYER_NAMES.len()).map(|k| frames[at(k)].clone()).collect();
             let p =
                 frames[n].packets().fold(Pos::default(), |all, q| all + q.position * (1.0 / 3.0)) - Pos::new(0.0, 0.1);
-            (s.panes[0].frames, s.without) = (now, without);
+            s.panes[0].frames = now;
             let around = Pos::new(LAYERS_NEAR, LAYERS_NEAR);
             Stage {
                 notches: LAYER_NAMES.to_vec(),
@@ -1559,7 +1557,8 @@ mod tests {
     fn exhibits_the_packet_rests_until_the_floor_goes_and_falls_at_once() {
         let stage = build(Item::Floorless, &opening(Item::Floorless));
         let y = |k: usize| stage.panes[0].frames[k].packets().next().unwrap().position.y;
-        assert!((GOES - 60..=GOES).all(|k| (y(k) - 2.2).abs() < 1e-3), "{}", y(GOES));
+        // Its own density adds to the floor's, so it rests that much above it.
+        assert!((GOES - 60..=GOES).all(|k| (y(k) - y(GOES)).abs() < 1e-3) && y(GOES) > 2.1, "{}", y(GOES));
         assert!((GOES..GOES + 40).all(|k| y(k + 1) > y(k)) && y(GOES + 40) > 4.0, "{}", y(GOES + 40));
     }
 

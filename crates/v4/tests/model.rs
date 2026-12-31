@@ -34,6 +34,11 @@ fn passing(physics: Physics) -> Physics {
     physics.with(|c| c.transfer = true)
 }
 
+/// Each cell has room for one packet of this mass, so that anything else runs into it.
+fn room_for(mass: f32, physics: Physics) -> Physics {
+    physics.with(|c| c.dense = mass / 3.0)
+}
+
 /// Straight ahead, or not at all: the simple form, for what is worked out to the last digit.
 fn straight(physics: Physics) -> Physics {
     physics.with(|c| c.turn = 0.0)
@@ -228,10 +233,13 @@ fn boundary_deflects_and_friction_burns() {
 #[test]
 fn fall_a_lone_packet_lands_bounces_lower_and_stays_on_the_floor() {
     let path = alone(Physics::of(Space::column(7)), packet(2.0, 0.0, 0.0, 0.0, 0.0), 480);
-    let landed = path.iter().position(|p| p.position.y > 6.499).expect("it lands");
-    let top = path[landed..].iter().map(|p| p.position.y).fold(6.5, f32::min);
+    // Its own density adds to the floor's, so it stops that much short of it.
+    let floor = path.iter().map(|p| p.position.y).fold(0.0, f32::max);
+    assert!(floor > 6.4 && floor < 6.5, "{floor}");
+    let landed = path.iter().position(|p| p.position.y > floor - 1e-3).expect("it lands");
+    let top = path[landed..].iter().map(|p| p.position.y).fold(floor, f32::min);
     assert!(top > 2.0 && top < 6.0, "bounces to {top}");
-    assert!(path[420..].iter().all(|p| (p.position.y - 6.5).abs() < 0.01), "{:?}", path.last());
+    assert!(path[420..].iter().all(|p| (p.position.y - floor).abs() < 0.03), "{:?}", path.last());
 }
 
 #[test]
@@ -323,12 +331,13 @@ fn momentum_rest_covers_nothing_so_nothing_is_given() {
 }
 
 /// Rest is the same for a packet held up by others' fields as for one on the floor. When exactly it comes is
-/// down to chance, and to how a machine rounds, so this gives it time.
+/// down to chance, and to how a machine rounds, so this gives it time. Two of them may share a spot: nothing keeps
+/// packets of one cell apart here.
 #[test]
 fn momentum_rest_comes_to_every_packet_of_a_pool() {
     for masses in [[5.0; 5], [4.0, 1.0, 5.0, 2.0, 3.0]] {
         let mut phase = 0;
-        pool(None, masses, 1200, |u| {
+        pool(Some(3.0), masses, 1200, |u| {
             phase += 1;
             for p in u.packets().filter(|_| phase > 1180) {
                 assert!(p.outcome.covered.length() < 1e-3, "still moving in phase {phase}: {p:?}");
@@ -417,8 +426,8 @@ fn hit(physics: Physics, mass: f32, into: &[f32], phases: usize) -> Vec<Vec<Pack
 
 #[test]
 fn transfer_what_a_packet_leaves_with_a_field_reaches_its_packets_a_phase_later() {
-    let physics = passing(frictionless(Physics::new(9, 5)));
     for (mass, into) in [(1.0, vec![4.0]), (2.0, vec![4.0]), (1.0, vec![2.0, 2.0, 1.0]), (1.0, vec![4.0; 4])] {
+        let physics = room_for(into.iter().sum(), passing(frictionless(Physics::new(9, 5))));
         let path = hit(physics, mass, &into, 60);
         let total = |all: &[Packet]| all.iter().fold(Pos::default(), |a, p| a + p.momentum);
         let held = |all: &[Packet]| all.iter().map(|p| p.held()).sum::<f32>();
@@ -452,7 +461,7 @@ fn conservation_a_crowd_passing_energy_around_keeps_all_of_it() {
 /// How fast each of `n` packets goes after bouncing off one resting packet, from either side in the same
 /// phase, and the energy left with it.
 fn together(n: usize) -> (Vec<f32>, f32) {
-    let physics = passing(frictionless(Physics::new(9, 5)));
+    let physics = passing(frictionless(Physics::new(9, 5))).with(|c| c.dense = 1.0);
     let c = physics.space.spot(physics.space.at(2, 4).unwrap());
     // Dense enough to turn them back before they are in its cell, and part of its field themselves.
     let mut packets = vec![packet(5.0, c.x, c.y, 0.0, 0.0)];
@@ -525,7 +534,7 @@ fn pool(dense: Option<f32>, masses: [f32; 5], phases: usize, mut each: impl FnMu
 #[test]
 fn cone_ten_packets_alike_in_one_spot_come_apart() {
     let start = vec![packet(1.0, 4.5, 0.3, 0.0, 0.05); 10];
-    let mut u = Universe::new(passing(Physics::new(9, 9)), &start);
+    let mut u = Universe::new(easing(passing(Physics::new(9, 9))).with(|c| c.standing = true), &start);
     for _ in 0..200 {
         u.advance();
     }
@@ -616,7 +625,7 @@ fn propose_a_region_always_has_a_ray_to_pick() {
 fn propose_a_cell_keeps_what_it_has_room_for() {
     let physics = easing(Physics::new(9, 9)).with(|c| (c.dense, c.apart) = (3.0, 0.0));
     let told = |u: &Universe, i: usize, n: usize| senses(u, i, n).is_some_and(|s| s.unwanted);
-    for (mass, n, keeps) in [(1.0, 9, 9), (1.0, 14, 10), (3.0, 3, 3), (3.0, 12, 4), (5.0, 2, 2), (5.0, 8, 2)] {
+    for (mass, n, keeps) in [(1.0, 9, 9), (1.0, 14, 9), (3.0, 3, 3), (3.0, 12, 3), (5.0, 1, 1), (5.0, 8, 1)] {
         let u = pile_up(physics, mass, n);
         let i = u.physics.space.at(4, 4).unwrap();
         assert_eq!(u.cells[i].cached.len(), n);
@@ -702,7 +711,7 @@ fn resolve_a_crowd_settles_less_squeezed() {
         let mut u = Universe::new(physics, &crowd(&physics, 150));
         (0..2400).for_each(|_| u.advance());
         let map = u.map();
-        let over = |p: &Packet| (map.density_met(p, p.position) / physics.constants.dense - 1.0).max(0.0);
+        let over = |p: &Packet| (map.local_density(p.position) / physics.constants.dense - 1.0).max(0.0);
         let moving = u.packets().filter(|p| p.outcome.covered.length() > 0.01).count();
         (u.packets().map(|p| over(&p)).sum::<f32>() / 150.0, moving)
     };
@@ -717,13 +726,13 @@ fn resolve_a_crowd_settles_less_squeezed() {
 /// Somewhere dense is as likely as anywhere, up to where it is too dense and the mask ends.
 #[test]
 fn density_leaves_the_odds_alone_up_to_where_it_is_too_dense() {
-    let physics = Physics::new(7, 5);
+    let physics = room_for(4.0, Physics::new(7, 5));
     let c = physics.space.spot(physics.space.at(2, 4).unwrap());
-    let u = Universe::new(physics, &[packet(1.0, c.x, c.y, 0.0, 0.0), packet(1.0, c.x - 0.9, c.y, 0.3, 0.0)]);
+    let u = Universe::new(physics, &[packet(4.0, c.x, c.y, 0.0, 0.0), packet(1.0, c.x - 0.9, c.y, 0.3, 0.0)]);
     let i = physics.space.region(Pos::new(c.x - 0.9, c.y));
     let (p, feedback) = (u.cells[i].cached[0], u.feedback_for(i, 0));
     let laid = p.laid(&feedback, &physics.constants);
-    let odds: Vec<f32> = (0..60)
+    let odds: Vec<f32> = (0..90)
         .map(|k| p.position + Pos::new(0.01 * k as f32, 0.0))
         .map(|q| if laid.end(q).is_none() { laid.odds(q) } else { 0.0 })
         .collect();
@@ -764,14 +773,14 @@ fn overlap_finds_every_pair() {
 
 /// A row at rest on a floor and one packet coming in, with no costs: each one's velocity along it.
 fn cradle(mass: f32, others: f32, turn: f32) -> Vec<f32> {
-    let physics = frictionless(passing(Physics::new(11, 3))).with(|c| c.turn = turn);
-    let floor = physics.space.spot(11).y;
-    let mut row = vec![packet(mass, 1.5, floor, 0.1, 0.0)];
-    row.extend((0..4).map(|k| packet(others, 3.5 + k as f32, floor, 0.0, 0.0)));
+    let physics = room_for(mass.max(others), frictionless(passing(Physics::new(18, 3)))).with(|c| c.turn = turn);
+    let floor = physics.space.spot(18).y;
+    let mut row = vec![packet(mass, 5.5, floor, 0.1, 0.0)];
+    row.extend((0..4).map(|k| packet(others, 7.5 + k as f32, floor, 0.0, 0.0)));
     let mut u =
         Universe::new(physics, &row.iter().zip(0..).map(|(p, k)| Packet { colour: k, ..*p }).collect::<Vec<_>>());
     u.lay(Pos::new(0.0, floor), Pos::new(0.0, 1.0));
-    (0..45).for_each(|_| u.advance());
+    (0..75).for_each(|_| u.advance());
     let mut after: Vec<Packet> = u.packets().collect();
     after.sort_by_key(|p| p.colour);
     after.iter().map(|p| p.velocity().x).collect()
@@ -1157,10 +1166,10 @@ fn cone_ways_may_cross() {
 /// Three packets in a column, a little apart, the topmost already on its way down.
 fn column_of_three() -> Universe {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.dense, c.drag, c.friction, c.mass_effect) = (1.0, 0.0002, 0.006, 2.0);
+        (c.dense, c.drag, c.friction, c.mass_effect) = (5.0 / 3.0, 0.0002, 0.006, 2.0);
     });
     let start = |colour, y, speed| Packet { colour, ..packet(5.0, 0.0, y, 0.0, speed) };
-    Universe::new(physics, &[start(0, 4.3, 0.0), start(1, 3.6, 0.0), start(2, 2.4, 0.05)])
+    Universe::new(physics, &[start(0, 5.2, 0.0), start(1, 4.2, 0.0), start(2, 1.8, 0.05)])
 }
 
 /// Those, phase by phase, the bottom one first.
@@ -1191,7 +1200,7 @@ fn column_a_landing_goes_down_to_the_floor_and_comes_back_weaker() {
     let gave = |at: &[Packet; 3]| -at[2].outcome.exchanged;
     let lies = (0..300).rfind(|t| all[*t][0].outcome.covered.length() > 1e-3).unwrap();
     let lands = (lies..300).max_by(|a, b| gave(&all[*a]).total_cmp(&gave(&all[*b]))).unwrap();
-    let floor = (lands..300).find(|t| all[*t][0].outcome.arrived.y > 0.1 && all[*t][0].momentum.y < 0.0).unwrap();
+    let floor = (lands..300).find(|t| all[*t][0].momentum.y < -0.1).unwrap();
     let down = all[lands][2].outcome.arrived.y;
     let back = (floor..300).find(|t| all[*t][2].momentum.y < -0.1 * down).unwrap();
     assert!(back - lands < 12, "{lands}, {floor}, {back}");
@@ -1233,7 +1242,7 @@ fn column_nothing_hangs_in_place_on_its_way_down() {
 #[test]
 fn standing_a_column_falls_by_moving_and_rests_by_changing_velocity() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.standing, c.dense, c.drag, c.friction, c.mass_effect) = (true, 1.0, 0.0002, 0.006, 2.0);
+        (c.standing, c.dense, c.drag, c.friction, c.mass_effect) = (true, 5.0 / 3.0, 0.0002, 0.006, 2.0);
     });
     let start = |y, speed| packet(5.0, 0.0, y, 0.0, speed);
     let mut u = Universe::new(physics, &[start(4.3, 0.0), start(3.6, 0.0), start(2.4, 0.05)]);
@@ -1289,6 +1298,7 @@ fn friction_is_paid_once_as_the_momentum_crosses() {
     // Into a lighter one, one alike, which takes all there is, and a heavier one.
     for into in [1.0, 2.0, 5.0] {
         let physics = passing(straight(Physics::new(9, 5))).with(|c| (c.gravity, c.drag) = (0.0, 0.0));
+        let physics = room_for(f32::max(into, 2.0), physics);
         let mut u = Universe::new(physics, &[packet(2.0, 2.0, 2.0, 0.1, 0.0), packet(into, 4.5, 2.0, 0.0, 0.0)]);
         let (mut bounced, mut took) = (false, false);
         for _ in 0..60 {
@@ -1339,13 +1349,13 @@ fn burn_is_all_the_resistance_there_is() {
 #[test]
 fn standing_a_packet_at_rest_keeps_pushing_and_being_pushed_back() {
     let physics = straight(passing(Physics::of(Space::column(6)))).with(|c| {
-        (c.standing, c.dense, c.drag, c.friction, c.mass_effect) = (true, 1.0, 0.0002, 0.006, 2.0);
+        (c.standing, c.dense, c.drag, c.friction, c.mass_effect) = (true, 5.0 / 3.0, 0.0002, 0.006, 2.0);
     });
     let all = alone(physics, packet(5.0, 0.0, 4.0, 0.0, 0.0), 3000);
     let (late, grant) = (&all[2000..], 5.0 * physics.constants.gravity);
     let floor = late.iter().map(|p| -p.outcome.pushed.y).sum::<f32>() / late.len() as f32;
     assert!((floor / grant - 1.0).abs() < 0.25, "the floor pushes back {} grants a phase", floor / grant);
-    assert!(late.iter().all(|p| p.momentum.length() < 2.5 * grant && p.position.y > 5.48), "it trembles, no more");
+    assert!(late.iter().all(|p| p.momentum.length() < 2.5 * grant && p.position.y > 5.23), "it trembles, no more");
     for (b, a) in all.iter().zip(&all[1..]) {
         let o = a.outcome;
         let sum = b.held() + o.entered + o.exchanged - o.moving - o.turning;
@@ -1369,5 +1379,32 @@ fn propose_a_ray_never_goes_too_far() {
     for _ in 0..600 {
         u.advance();
         assert!(u.packets().all(|p| p.outcome.covered.length() < 1.0));
+    }
+}
+
+/// A packet reads the density as it is, with its own mass in it.
+#[test]
+fn density_a_packet_perceives_its_own_mass_too() {
+    let turned = |dense: f32, mass: f32| {
+        let physics = Physics::of(Space::column(7)).with(|c| c.dense = dense);
+        alone(physics, packet(mass, 0.0, 0.0, 0.0, 0.0), 120).last().unwrap().position.y
+    };
+    // One alone falls all the way where there is room for it, and a heavier one stops farther from the floor.
+    let (light, heavy) = (turned(3.0, 1.0), turned(3.0, 5.0));
+    assert!(light < 6.5 && light > heavy && heavy > 5.0, "{light} {heavy}");
+}
+
+/// In a corner a ray ends at the nearer of the two walls.
+#[test]
+fn propose_a_ray_in_a_corner_ends_at_the_nearer_wall() {
+    let wall = |x: [f32; 2], y: [f32; 2]| {
+        Solid::with_corners(&[(x[0], y[0]), (x[1], y[0]), (x[1], y[1]), (x[0], y[1])].map(|(x, y)| Pos::new(x, y)))
+    };
+    let near = |k: usize| packet(5.0, 2.95 - 0.05 * k as f32, 2.95 - 0.03 * k as f32, 0.02, 0.03);
+    let mut u = Universe::new(easing(Physics::new(6, 6)), &(0..8).map(near).collect::<Vec<_>>());
+    u.set_solids(vec![wall([3.0, 9.0], [-9.0, 9.0]), wall([-9.0, 9.0], [3.0, 9.0])]);
+    for phase in 0..200 {
+        u.advance();
+        assert!(u.packets().all(|p| p.position.x < 3.001 && p.position.y < 3.001), "phase {phase}");
     }
 }

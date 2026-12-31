@@ -305,11 +305,11 @@ impl Cell {
         Cell { feedback: around.filter_map(answer).collect(), ..self.clone() }
     }
 
-    /// Which packets this cell would rather have elsewhere, in the order it has them cached.
+    /// Which packets this cell would rather have elsewhere, in the order it has them cached. The rest are its natives.
     ///
-    /// It aims for as much mass as its limit has room for, and keeps packets up to that: those it is the happiest with
-    /// first, then the nearest to its center of mass. As ever, a packet meets the density of the others, so one is
-    /// too many when what is kept already fills the cell without it. The cell never tries to get denser.
+    /// It aims for as much mass as its limit has room for, and picks its natives up to that: those it is the happiest with
+    /// first, then the nearest to its center of mass. One is too many when there is no room for all of it with what
+    /// is kept already. A packet by itself stays, however heavy it is. The cell never tries to get denser.
     fn extra(&self, neighbours: &[Neighbour], constants: &Constants) -> Vec<bool> {
         let mut extra = vec![false; self.cached.len()];
         let mine = Field::local_density(&self.cached);
@@ -325,7 +325,7 @@ impl Cell {
         });
         let mut kept = 0.0;
         for (k, p) in all {
-            extra[k] = kept > room;
+            extra[k] = kept > 0.0 && kept + p.mass > room;
             kept += if extra[k] { 0.0 } else { p.mass };
         }
         extra
@@ -346,22 +346,16 @@ impl Cell {
         self.and(neighbours).find_map(near)
     }
 
-    /// What one of its packets senses of the density around it: every density field this cell reads, without the
-    /// packet's own mass, and never flattened, however dense it is. Only where that matters: in a place that is too
+    /// What one of its packets senses of the density around it: every density field this cell reads, just as they are,
+    /// with the packet in them, and never flattened, however dense it is. Only where that matters: in a place that is too
     /// dense, for a packet too many, or for one that shares its spot.
     fn senses(&self, neighbours: &[Neighbour], packet: &Packet, extra: bool, constants: &Constants) -> Option<Senses> {
         let beside = self.beside(neighbours, packet, constants);
-        // One at rest that may stay only wants down: it is held up, and keeps out of the way of those told to go.
+        // A native at rest is where it belongs. One on the move still reads which way it gets less dense.
         if !extra && beside.is_none() && packet.resting() {
             return None;
         }
-        // Its mass is where it was in the fields, which are a phase old.
-        let was = packet.position - packet.outcome.covered;
-        let home = self.region(was);
-        let field = |n: Neighbour| {
-            let f = n.cell.density().shifted(n.way);
-            if n.way == home { f.without(packet.mass, was) } else { f }
-        };
+        let field = |n: Neighbour| n.cell.density().shifted(n.way);
         let mut fields: Vec<Field> = self.and(neighbours).map(field).filter(|f| f.value > 0.0).collect();
         let here = fields.iter().map(|f| f.at(packet.position).max(0.0)).sum::<f32>() / 3.0;
         let inside = here >= constants.full * constants.dense;
@@ -379,12 +373,11 @@ impl Cell {
     fn mask(&self, packet: &Packet, own: bool, body: Option<Body>) -> Mask {
         let gravity = self.fields.iter().filter(|f| f.kind == Kind::Gravity && f.slope != 0.0);
         let impulse = |f: &Field| Impulse { kind: f.kind, momentum: f.rises * -(f.slope * packet.mass) };
-        let density = met_by(packet, Pos::default(), *self.density());
         Mask {
             by: Pos::default(),
             solids: if own { self.solids_near.clone() } else { Arc::default() },
             slate: if own { self.slate_near.clone() } else { Arc::default() },
-            density,
+            density: *self.density(),
             senses: None,
             overlays: gravity.map(impulse).collect(),
             body,
@@ -439,14 +432,6 @@ fn nearer(p: Pos, a: &Pos, b: &Pos) -> Ordering {
     let by = |c: &Pos| (c.distance(p), c.y, c.x);
     let (a, b) = (by(a), by(b));
     a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2))
-}
-
-/// The density field of the cell that `way` as `packet` meets it: with its own mass left out, if it is
-/// part of it. The fields a cell reads are a phase old, so its mass is in them where it was then.
-fn met_by(packet: &Packet, way: Pos, field: Field) -> Field {
-    let was = packet.position - packet.outcome.covered;
-    let home = packet.locale.cells().min_by(|a, b| nearer(was, a, b));
-    if home == Some(way) { field.without(packet.mass, was) } else { field }
 }
 
 /// The hard constraints that hold: every one at the first point on the trajectory where any does.
