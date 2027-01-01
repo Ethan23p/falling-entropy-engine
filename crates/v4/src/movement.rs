@@ -1,6 +1,6 @@
 //! Packet movement. A packet's cells give it their masks, and it lays them over its cone: everywhere it could go. It
 //! intends to go somewhere in there, encounters what is in the way, deflects, and follows the path that leaves it. All it
-//! has converts into that movement and into changes in velocity.
+//! has converts into that movement and into changes in velocity. Inside a too dense cell, the cell turns its heading first.
 
 use crate::cell::{Constraint, Feedback, Obstruction};
 use crate::cone::{Laid, end_of};
@@ -19,15 +19,18 @@ pub struct Path {
     pub stopped: Vec<Constraint>,
     /// What stops it again, as it moves along that.
     pub then: Vec<Constraint>,
-    /// Whether it went by the density it senses: then its momentum follows the way it picked.
-    pub eased: bool,
 }
 
 impl Laid<'_> {
+    /// The mass that makes the density field of the cell this way.
+    fn body_of(&self, way: Pos) -> Option<Body> {
+        self.masks.iter().find(|m| m.by == way)?.body
+    }
+
     /// The mass behind a constraint, as the cell whose field it is says. None behind a boundary.
     fn body(&self, c: &Constraint) -> Option<Body> {
         match c.obstruction {
-            Obstruction::Density(way) => self.masks.iter().find(|m| m.by == way)?.body,
+            Obstruction::Density(way) => self.body_of(way),
             Obstruction::Boundary => None,
         }
     }
@@ -38,11 +41,12 @@ impl Packet {
     /// only by the movement it covered and by what it ran into, as `Outcome` lists.
     pub fn resolve(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
         let mask = self.laid(feedback, constants);
-        let path = self.path_in(&mask, constants);
         let passed = feedback.iter().fold(Impact::default(), |a, f| a + f.passed);
 
-        let mut moving = Moving::new(self, &path);
-        moving.follow_the_cell(&mask, &path, constants);
+        let mut moving = Moving::new(self);
+        moving.turn(&mask, constants);
+        let path = moving.now.path_in(&mask, constants);
+        moving.go(&path);
         moving.travel(&mask, &path, constants);
         moving.take_up(&passed);
         moving.deflect(&mask, &path, constants);
@@ -57,17 +61,19 @@ impl Packet {
         next
     }
 
+    /// The packet as its cell turns it, where that is too dense: what it goes on with this phase.
+    pub fn turned(&self, feedback: &[Feedback], constants: &Constants) -> Packet {
+        let mut moving = Moving::new(self);
+        moving.turn(&self.laid(feedback, constants), constants);
+        Packet { bounces: self.bounces, ..moving.now }
+    }
+
     /// Where it goes this phase, and what it encounters on the way.
     pub fn path(&self, feedback: &[Feedback], constants: &Constants) -> Path {
-        self.path_in(&self.laid(feedback, constants), constants)
+        self.turned(feedback, constants).path_in(&self.laid(feedback, constants), constants)
     }
 
     fn path_in(&self, mask: &Laid, constants: &Constants) -> Path {
-        // Inside a too dense cell, the cell directs it.
-        if let Some(region) = self.region_in(mask, constants) {
-            let picked = region.pick();
-            return Path { picked, to: picked, eased: true, ..Path::default() };
-        }
         let intended = self.pick(mask, constants);
         self.encounter(intended, mask, constants)
     }
@@ -98,7 +104,7 @@ impl Packet {
             self.affords(to - self.position, mask.impulse(), constants).then_some((to, then))
         });
         let (to, then) = along.unwrap_or((from, Vec::new()));
-        Path { picked, to, stopped, then, eased: false }
+        Path { picked, to, stopped, then }
     }
 
     /// Takes up a push and the energy it gives, less the `tax` on it.
@@ -136,13 +142,13 @@ struct Moving {
 }
 
 impl Moving {
-    fn new(packet: &Packet, path: &Path) -> Moving {
+    fn new(packet: &Packet) -> Moving {
         let off = |n: usize| packet.locale.0[n].unwrap_or_default();
         let bounces = std::array::from_fn(|n| Bounce { off: off(n), left: Impact::default() });
         Moving {
             was: *packet,
-            now: Packet { position: path.to, bounces, ..*packet },
-            covered: path.to - packet.position,
+            now: Packet { bounces, ..*packet },
+            covered: Pos::default(),
             entered: 0.0,
             drag: 0.0,
             exchanged: 0.0,
@@ -154,20 +160,24 @@ impl Moving {
         }
     }
 
-    /// Where its cell directed it, its momentum follows. That is an exchange with its cell, as if it had run into
-    /// something: all it has goes that way, with what gravity grants it, less the tax on the change.
-    fn follow_the_cell(&mut self, mask: &Laid, path: &Path, constants: &Constants) {
-        if !path.eased || !constants.follow {
+    /// Inside a too dense cell, the cell's repulsive force turns its heading toward less dense (`Packet::headed`). That
+    /// is an exchange with the cell itself, so friction taxes the change. No other packet in there is pushed by it.
+    fn turn(&mut self, mask: &Laid, constants: &Constants) {
+        if mask.senses().is_none() {
             return;
         }
-        let (was, mass) = (self.was, self.was.mass);
-        if mask.stray() {
-            self.now.momentum = was.granted(mask.impulse()).momentum;
-        }
-        self.entered += self.now.held() - was.held();
-        let way = ((path.picked - was.position) * mass - mask.impulse() * 0.5).unit();
-        let by = way * self.now.momentum.length() - self.now.momentum;
+        let granted = if mask.stray() { self.was.granted(mask.impulse()) } else { self.was };
+        let by = granted.headed(mask, constants) - granted.momentum;
+        let mass = self.was.mass;
+        self.now.momentum = granted.momentum;
+        self.entered += granted.held() - self.was.held();
         self.turning += self.now.turn(by, 0.0, constants.friction_on(mass) * 0.5 * by.dot(by) / mass);
+    }
+
+    /// It goes where the path ends.
+    fn go(&mut self, path: &Path) {
+        self.now.position = path.to;
+        self.covered = path.to - self.was.position;
     }
 
     /// It moves, gravity pushes it, and drag, the efficiency of movement, pushes against that. Gravity is a constant

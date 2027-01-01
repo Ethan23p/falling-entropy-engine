@@ -5,6 +5,7 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+use crate::cone::{Laid, SENSED};
 use crate::{Cell, Constants, Field, Neighbour, Packet, Pos};
 
 /// As high as a stray's score counts. Past that they are all alike.
@@ -22,10 +23,9 @@ pub struct Senses {
     pub stray: bool,
     /// How soon it goes, among the strays around: 1 for the one that has been a stray for longest.
     pub priority: f32,
+    /// Little fields of its own, in shares of what is too dense: what nudges a native away from the others too close to
+    /// it, and the spot it shares with a better native.
     pub fields: Arc<[Field]>,
-    /// What nudges a native away from the others too close to it. It only makes ways toward them worth less: how dense it
-    /// is, and how far the packet may go, is up to `fields`.
-    pub nudges: Arc<[Field]>,
 }
 
 impl Cell {
@@ -85,7 +85,7 @@ impl Cell {
         let others = self.cached.iter().enumerate().filter(|(n, _)| *n != k && !strays[*n]);
         let nudge = |(_, q): (usize, &Packet)| {
             let far = half(q) + half(packet);
-            let value = 3.0 * constants.dense * constants.nudge;
+            let value = constants.nudge;
             let near = value > 0.0 && q.position.distance(packet.position) < far;
             near.then(|| Field { value, slope: value / far, origin: q.position, ..Field::local_density([]) })
         };
@@ -109,25 +109,38 @@ impl Cell {
         if !stray && nudges.is_empty() && packet.resting(self.impulse_on(packet)) {
             return None;
         }
-        let field = |n: Neighbour| n.cell.density().shifted(n.way);
-        let mut fields: Vec<Field> = self.and(neighbours).map(field).filter(|f| f.value > 0.0).collect();
-        let here = fields.iter().map(|f| f.at(packet.position).max(0.0)).sum::<f32>() / 3.0;
-        let inside = here >= constants.full * constants.dense;
+        let here =
+            self.and(neighbours).map(|n| n.cell.density().shifted(n.way).at(packet.position).max(0.0)).sum::<f32>();
+        let inside = here >= 3.0 * constants.full * constants.dense;
         if !inside && !stray && nudges.is_empty() {
             return None;
         }
-        // One more little field, only in this packet's mask: the spot that is taken.
-        let taken = 3.0 * constants.dense;
-        let spot = |p| Field { value: taken, slope: taken / constants.apart, origin: p, ..Field::local_density([]) };
-        fields.extend(beside.map(spot));
+        // One more little field, only for this packet: the spot that is taken.
+        let value = 1.0;
+        let spot = |p| Field { value, slope: value / constants.apart, origin: p, ..Field::local_density([]) };
+        let fields: Vec<Field> = nudges.into_iter().chain(beside.map(spot)).collect();
         // Which of the strays goes first is between it and those around: the ones that have been strays for longest.
         let most = self.and(neighbours).flat_map(|n| &n.cell.cached).map(|q| q.score).max().unwrap_or(0);
         let priority = (1 + packet.score) as f32 / (1 + most) as f32;
-        Some(Senses { stray, priority, fields: fields.into(), nudges: nudges.into() })
+        Some(Senses { stray, priority, fields: fields.into() })
     }
 }
 
 impl Packet {
+    /// Its momentum turned toward less dense: the more the steeper the slope of the density is where it is, and never past
+    /// straight down it. There is as much of it as before. If it heads straight up the slope, chance picks the side.
+    pub(crate) fn headed(&self, mask: &Laid, constants: &Constants) -> Pos {
+        let (slope, ahead) = (mask.slope(), self.momentum.unit());
+        let down = slope.unit() * -1.0;
+        let priority = mask.senses().map_or(0.0, |s| s.priority);
+        let side = ahead.x * down.y - ahead.y * down.x;
+        let all = side.abs().atan2(ahead.dot(down));
+        let side = if side.abs() > 1e-4 { side } else { self.chance(SENSED) - 0.5 };
+        let by = all.min(constants.easing * priority * slope.length()) * side.signum();
+        let (sin, cos) = by.sin_cos();
+        Pos::new(ahead.x * cos - ahead.y * sin, ahead.x * sin + ahead.y * cos) * self.momentum.length()
+    }
+
     /// The packet with what gravity grants it this phase, if that is more than it has: what its cell turns toward its
     /// way out. Never more than one grant, however long it has been held up.
     pub(crate) fn granted(&self, impulse: Pos) -> Packet {
