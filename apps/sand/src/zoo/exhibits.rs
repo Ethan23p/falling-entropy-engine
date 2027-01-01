@@ -50,7 +50,7 @@ pub enum Item {
     Dense,
     Everything,
     Easing,
-    OneRegion,
+    OneStray,
     Natives,
     Tossed,
     OntoTwo,
@@ -111,8 +111,6 @@ pub enum Set {
     Easing,
     /// Which way the packets start: 0 at rest, 1 toward the middle, 2 away from it, 3 every way.
     Start,
-    /// Whether a packet's velocity follows the way it picked by what it senses.
-    Follow,
     /// The set distance between natives, and how strongly they are nudged apart.
     Between,
     Nudge,
@@ -153,7 +151,6 @@ const OVERFULL: &[Dial] = &[
         1,
     ),
     easing(2),
-    d(Set::Follow, "velocity follows the way picked", &[("yes", 1.0), ("no", 0.0)], 0),
     d(Set::Mass, "mass of each", MASSES, 2),
     d(Set::Count, "packets", &[("6", 6.0), ("12", 12.0), ("24", 24.0)], 1),
     d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 2),
@@ -165,12 +162,11 @@ const CLOSE: &[Dial] = &[
         Set::Start,
         "packets start",
         &[("at rest", 0.0), ("heading in", 1.0), ("heading out", 2.0), ("every way", 3.0)],
-        0,
+        1,
     ),
     easing(2),
-    d(Set::Follow, "velocity follows the way picked", &[("yes", 1.0), ("no", 0.0)], 0),
     d(Set::Mass, "mass of each", MASSES, 2),
-    d(Set::Count, "packets", &[("6", 6.0), ("12", 12.0), ("24", 24.0)], 1),
+    d(Set::Count, "packets", &[("4", 4.0), ("12", 12.0), ("24", 24.0)], 0),
     d(Set::Dense, "too dense above", &[("1", 1.0), ("2", 2.0), ("3", 3.0)], 2),
     GRAVITY,
     d(Set::Pace, "shown at", &[("a fortieth of the speed", 0.025), ("a tenth", 0.1), ("a quarter", 0.25)], 0),
@@ -218,7 +214,7 @@ const THROWN: &[Dial] = &[COUNTS, mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const FALLS: &[Dial] = &[mass(1), TURN, GRAVITY, DRAG, FRICTION];
 const ALONE: &[Dial] = &[TURN, GRAVITY, DRAG, FRICTION];
 const fn easing(opens: usize) -> Dial {
-    d(Set::Easing, "packets sense the density", &[("no", 0.0), ("a little", 1.0), ("yes", 4.0)], opens)
+    d(Set::Easing, "cells turn strays", &[("no", 0.0), ("a little", 0.5), ("yes", 4.0)], opens)
 }
 const HALT: Dial = d(Set::Halt, "when packets overlap", &[("say so", 0.0), ("stop there", 1.0)], 0);
 const COLUMN: &[Dial] = &[HALT, TURN, DENSE, TRANSFER, GRAVITY, DRAG, FRICTION];
@@ -298,7 +294,6 @@ impl Picked<'_> {
             set(&mut c.easing, Set::Easing);
             set(&mut c.spacing, Set::Between);
             set(&mut c.nudge, Set::Nudge);
-            c.follow = self.find(Set::Follow).map_or(c.follow, |on| on != 0.0);
             c.transfer = self.find(Set::Transfer).map_or(c.transfer, |on| on != 0.0);
         })
     }
@@ -691,13 +686,13 @@ pub const MENU: &[Exhibit] = &[
             v(
                 Easing,
                 "the cell",
-                "One cell on the ground starts with far more mass than it has room for. Red cells have too much. A cell has room for some natives: the packets closest to its center of mass, and the slowest. The rest are strays (ringed), and it directs them toward less dense (white arrow). The longer one has been a stray, the brighter its ring, and the sooner it goes. Switch the sense off to see packets halted by the density instead.",
+                "One cell on the ground starts with far more mass than it has room for. Red cells have too much. A cell has room for some natives: the packets closest to its center of mass, and the slowest. The rest are strays (ringed), and it turns them toward less dense (white arrow). The longer one has been a stray, the brighter its ring, and the more it turns. Switch the turning off to compare.",
                 OVERFULL,
             ),
             v(
-                OneRegion,
-                "one packet's region",
-                "The same cell, very slowly, with one packet up close. The lit area is its region: everywhere it could go next, brighter where a way is worth more. Ways are worth the most straight ahead, and where it gets less dense. The packet casts rays all around. Each ends where the packet can't afford to go farther, at something solid, or where it gets too dense. It picks one by chance (ringed), thicker rays being likelier. Watch the region change shape as the density around it does. Once it is somewhere with room it just goes ahead, and there is nothing to weigh.",
+                OneStray,
+                "one stray, turned",
+                "A cell with room for three packets has four, so one of them is a stray. Up close, the density is a landscape, brighter where it is denser, and the arrow points down its slope. The dashed line is where the stray was heading. The force of its overfull cell turns it toward less dense. It gains no speed from that, and loses a little to friction. Its cone is around the new heading, and it picks from it as anywhere. Once it is somewhere with room, nothing turns it.",
                 CLOSE,
             ),
             v(
@@ -1414,7 +1409,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
             packets.push(mark(thrown(on.get(Set::Mass), 0.5, 0.2, 0.026, 0.017)));
             play(p, &packets)
         }
-        Easing | OneRegion => {
+        Easing | OneStray => {
             let p = on.tune(Physics::new(7, 5)).with(|c| {
                 c.transfer = true;
                 (c.drag, c.friction, c.mass_effect) = (0.0002, 0.006, 2.0);
@@ -1434,7 +1429,7 @@ pub fn build(item: Item, picks: &[usize]) -> Stage {
                 thrown(on.get(Set::Mass), c.x + far * out.x, c.y + far * out.y, v.x, v.y)
             };
             let mut packets: Vec<Packet> = (0..count as usize).map(place).collect();
-            let close_up = item == OneRegion;
+            let close_up = item == OneStray;
             if close_up {
                 // One near the edge of the cell: it has the farthest to its center of mass, so it is a stray.
                 let last = packets.pop().expect("at least one");

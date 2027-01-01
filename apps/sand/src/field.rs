@@ -491,7 +491,6 @@ fn chosen(own: &Constants, tuned: &Constants) -> Constants {
         apart: pick(own.apart, usual.apart, tuned.apart),
         spacing: pick(own.spacing, usual.spacing, tuned.spacing),
         nudge: pick(own.nudge, usual.nudge, tuned.nudge),
-        follow: if own.follow != usual.follow { own.follow } else { tuned.follow },
         blur: pick(own.blur, usual.blur, tuned.blur),
         transfer: if own.transfer != usual.transfer { own.transfer } else { tuned.transfer },
         contentment: pick(own.contentment, usual.contentment, tuned.contentment),

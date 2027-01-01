@@ -214,11 +214,9 @@ pub struct Constants {
     /// more of a turn a way is, and the lower, the sooner they do. At 0 it always goes straight ahead. It doesn't change
     /// where the packet could go.
     pub turn: f32,
-    /// How much a packet somewhere too dense leans toward less dense, by how steeply that falls off. At 0 packets
-    /// don't sense it, and cells tell none to move.
+    /// How far a cell turns a packet toward less dense where it is too dense: the angle for a slope of one time too dense
+    /// per cell. At 0 cells turn none, and have no strays.
     pub easing: f32,
-    /// Whether a packet's velocity follows the way it picked by what it senses, or only its position does.
-    pub follow: bool,
     /// How much mass a cell aims for, as a share of what its limit, `dense`, has room for. It keeps packets up to that
     /// and eases out the rest.
     pub full: f32,
@@ -275,7 +273,6 @@ impl Physics {
             contentment: 0.0,
             turn: 0.07,
             easing: 0.0,
-            follow: true,
             full: 1.0,
             apart: 0.05,
             spacing: 1.0,

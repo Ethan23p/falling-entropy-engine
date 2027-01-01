@@ -40,7 +40,7 @@ mod strays;
 mod universe;
 
 pub use cell::{Body, Cell, Constraint, Feedback, Impulse, Neighbour, Obstruction, STEPS, Step};
-pub use cone::{Laid, Mask, Ray, Region};
+pub use cone::{Laid, Mask};
 pub use field::{Field, Kind, Mode};
 pub use map::{Map, Placed};
 pub use movement::Path;

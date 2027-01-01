@@ -628,39 +628,52 @@ fn senses(u: &Universe, i: usize, n: usize) -> Option<v4::Senses> {
     u.feedback_for(i, n).iter().filter_map(|f| f.mask.as_ref()).find_map(|m| m.senses.clone())
 }
 
-/// Where a packet senses the density there is always a way to pick, it picks one of the rays it casts, and it gets to its
-/// end, whatever its cell is full of. No ray leads to where it is too dense and denser than here, but by a hair, and most
-/// of the time the packet ends up somewhere less dense.
+/// Where it is too dense, a cell turns a stray's heading toward less dense. It never turns past straight down the slope,
+/// the more the steeper that is, and adds nothing: friction is all that changes how much momentum there is.
 #[test]
-fn propose_a_region_always_has_a_ray_to_pick() {
-    let mut u = pile_up(easing(Physics::new(9, 9)), 3.0, 16);
-    let (mut all, mut down) = (0, 0);
-    for _ in 0..200 {
+fn propose_a_stray_is_turned_down_the_slope_and_goes_as_fast() {
+    let angle = |a: Pos, b: Pos| (a.x * b.y - a.y * b.x).atan2(a.dot(b));
+    for easing_by in [0.1, 4.0] {
+        let physics = easing(Physics::new(9, 9)).with(|c| (c.easing, c.friction, c.gravity) = (easing_by, 0.0, 0.0));
+        let mut u = pile_up(physics, 3.0, 16);
+        for p in u.cells.iter_mut().flat_map(|c| &mut c.cached) {
+            p.momentum = Pos::new((p.position.x * 40.0).sin(), (p.position.y * 40.0).cos()) * 0.1;
+        }
+        u.advance();
+        let (mut turned, mut all_the_way) = (0, 0);
         for i in 0..u.cells.len() {
             for (n, p) in u.cells[i].cached.iter().enumerate() {
                 let feedback = u.feedback_for(i, n);
-                let path = p.path(&feedback, &u.physics.constants);
-                let Some(region) = p.region(&feedback, &u.physics.constants) else {
-                    assert!(!path.eased);
+                let now = p.turned(&feedback, &physics.constants);
+                let Some(senses) = senses(&u, i, n) else {
+                    assert_eq!(now.momentum, p.momentum, "only where it is too dense: {p:?}");
                     continue;
                 };
-                // One that nothing has set in motion yet has nothing to go on.
-                if region.reach() == 0.0 {
-                    continue;
-                }
-                let rays = region.rays();
-                assert!((rays.iter().map(|r| r.chance).sum::<f32>() - 1.0).abs() < 1e-3, "{p:?}");
-                assert!(rays.iter().any(|r| r.to == path.picked && r.to != p.position), "{p:?}");
-                assert!(path.eased && path.to == path.picked && path.stopped.is_empty(), "{p:?}");
-                let limit = region.dense(p.position).max(1.0) + 0.01;
-                assert!(rays.iter().all(|r| r.to.distance(p.position) <= region.reach() * 1.001));
-                assert!(rays.iter().all(|r| region.dense(r.to) <= limit), "{p:?}");
-                (all, down) = (all + 1, down + usize::from(region.dense(path.to) < region.dense(p.position)));
+                assert!((now.momentum.length() / p.momentum.length() - 1.0).abs() < 1e-3, "{p:?} to {now:?}");
+                let slope = p.laid(&feedback, &physics.constants).slope();
+                let (due, by) = (angle(p.momentum, slope * -1.0).abs(), angle(p.momentum, now.momentum).abs());
+                let most = (easing_by * senses.priority * slope.length()).min(due);
+                assert!((by - most).abs() < 2e-3, "turned by {by}, {most} due: {p:?}");
+                (turned, all_the_way) = (turned + 1, all_the_way + usize::from((by - due).abs() < 2e-3));
             }
         }
-        u.advance();
+        assert!(turned > 8 && (all_the_way == turned) == (easing_by == 4.0), "{all_the_way} of {turned}");
     }
-    assert!(all > 100 && down * 10 > all * 6, "{down} of {all}");
+}
+
+/// What turns a packet is the force of its too dense cell, and it adds no energy.
+#[test]
+fn conservation_a_turn_adds_no_energy() {
+    let physics = easing(Physics::new(9, 9)).with(|c| (c.friction, c.gravity) = (0.0, 0.0));
+    let pile = pile_up(physics, 3.0, 4);
+    let packets = pile.packets().map(|p| Packet { momentum: Pos::new(0.03, 0.0), ..p });
+    let u = Universe::new(physics, &packets.collect::<Vec<_>>());
+    let i = physics.space.at(4, 4).unwrap();
+    let turned = |n: usize| u.cells[i].cached[n].turned(&u.feedback_for(i, n), &physics.constants);
+    assert!((0..4).any(|n| turned(n).momentum.distance(u.cells[i].cached[n].momentum) > 1e-3));
+    for (n, p) in u.cells[i].cached.iter().enumerate() {
+        assert!((turned(n).held() - p.held()).abs() < 1e-6);
+    }
 }
 
 /// A cell has as many natives as its limit has room for, whatever they are made of, and the rest are strays. One with
